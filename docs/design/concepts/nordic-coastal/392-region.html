@@ -1,0 +1,1268 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#392 · Район — LOD2 Living Map — предварительный концепт</title>
+<style>
+  :root {
+    --bg: #F3ECDF;
+    --panel: #FFF9EF;
+    --ink: #30271F;
+    --dim: #69594C;
+    --accent: #86551E;
+    --accent-hover: #6E4519;
+    --success: #42613E;
+    --warning: #805316;
+    --critical: #A13D32;
+    --border: rgba(48, 39, 31, 0.14);
+    --line: rgba(48, 39, 31, 0.12);
+    --focus: rgba(134, 85, 30, 0.45);
+    --warm: rgba(134, 85, 30, 0.12);
+    --shadow-panel: 0 12px 32px rgba(48, 39, 31, 0.16), 0 2px 8px rgba(48, 39, 31, 0.10);
+    --shadow-soft: 0 2px 8px rgba(48, 39, 31, 0.14);
+    --r-panel: 12px;
+    --r-control: 8px;
+    --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: Georgia, "Times New Roman", serif;
+    --sea-deep: #2C5F7F;
+    --sea-shallow: #4F879B;
+    --land: #939E6B;
+    --coast: #C7BE92;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font-body); }
+  h1, h2, h3, h4 { margin: 0; font-family: var(--font-head); font-weight: 400; line-height: 1.18; }
+  h1 { font-size: clamp(30px, 4vw, 44px); }
+  h2 { font-size: 30px; }
+  h3 { font-size: 22px; }
+  h4 { font-size: 17px; font-family: var(--font-body); font-weight: 700; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--warm); font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button {
+    min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: inherit; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); background: var(--warm); }
+  button:focus-visible, [tabindex]:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button[aria-pressed="true"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .concept-flag {
+    position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; gap: 8px 12px;
+    align-items: center; justify-content: center; padding: 8px 16px;
+    border-bottom: 1px solid rgba(161, 61, 50, 0.32); background: #F8E8DC; color: #6B2A22;
+    font-size: 13px; line-height: 1.35; text-align: center;
+  }
+  .concept-flag strong { letter-spacing: 0.02em; }
+
+  .sheet { width: min(1320px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+  .sheet-header { display: grid; gap: 20px; padding: 28px 0 24px; border-bottom: 1px solid var(--line); }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+  .lede { max-width: 84ch; color: var(--dim); font-size: 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill-meta { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 13px; }
+  .pill-meta strong { color: var(--ink); font-weight: 600; }
+  .note { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 14px; }
+  .note strong { color: var(--ink); }
+  .note-critical { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .note-success { border-left-color: var(--success); background: rgba(66, 97, 62, 0.08); }
+  .note-warning { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+
+  .toolbar {
+    position: sticky; top: 40px; z-index: 40; display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; justify-content: space-between; margin: 20px 0; padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .toolbar-label { color: var(--dim); font-size: 13px; }
+  .toolbar button { padding: 8px 14px; font-size: 14px; }
+
+  .section { display: grid; gap: 12px; margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .section-head { display: grid; gap: 8px; max-width: 88ch; }
+  .section-head p { color: var(--dim); }
+
+  .viewport-stage { display: flex; gap: 20px; align-items: flex-start; width: 100%; overflow: auto; padding: 4px 0 8px; --scale: 1; }
+  .viewport-stage[data-view="desktop"] .frame-mobile,
+  .viewport-stage[data-view="mobile"] .frame-desktop { display: none; }
+  .viewport-stage[data-view="mobile"] { justify-content: center; }
+  .frame-wrap {
+    position: relative; flex: 0 0 auto; width: calc(var(--fw) * var(--scale)); height: calc(var(--fh) * var(--scale) + 22px);
+    overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--bg); box-shadow: var(--shadow-panel);
+  }
+  .frame-wrap.frame-desktop { --fw: 1440px; --fh: 900px; }
+  .frame-wrap.frame-mobile { --fw: 390px; --fh: 844px; }
+  .frame { width: var(--fw); height: var(--fh); overflow: hidden; transform: scale(var(--scale)); transform-origin: top left; background: var(--bg); }
+  .frame-slot { width: 100%; height: 100%; }
+  .frame-label { position: static; display: block; height: 22px; line-height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; pointer-events: none; }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .rule-card { display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .rule-card ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; }
+  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border); color: var(--dim); background: var(--bg); }
+  .tag-ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.1); }
+  .tag-warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+
+  .gherkin { display: grid; gap: 10px; }
+  .gherkin h4 { font-family: var(--font-body); font-size: 15px; }
+  .gherkin pre {
+    margin: 0; padding: 12px 14px; overflow: auto; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14px; background: var(--panel); border-radius: var(--r-panel); overflow: hidden; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+
+  .footer { display: grid; gap: 6px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+  .footer strong { color: var(--ink); }
+
+  /* ======== simulated game shell ======== */
+  .app { width: 100%; height: 100%; display: grid; grid-template-rows: 72px 1fr; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--font-body); }
+  .app-top {
+    display: grid; grid-template-columns: 300px 1fr 64px; align-items: center; gap: 12px;
+    padding: 0 16px 0 20px; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  .brand { display: grid; line-height: 1.15; }
+  .brand b { font-family: var(--font-head); font-size: 24px; font-weight: 400; }
+  .brand span { color: var(--dim); font-size: 12px; }
+  .lod { justify-self: center; display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); }
+  .lod button { min-height: 44px; padding: 6px 18px; border: 0; border-radius: 999px; background: transparent; color: var(--dim); font-size: 14px; }
+  .lod button:hover { background: var(--warm); color: var(--ink); }
+  .lod button[aria-pressed="true"] { background: var(--accent); color: var(--panel); }
+  .gear {
+    justify-self: end; display: grid; place-items: center; width: 44px; height: 44px;
+    border: 1px solid var(--border); border-radius: 50%; background: var(--panel); color: var(--accent);
+  }
+  .gear:hover { border-color: var(--accent); background: var(--warm); }
+
+  .app-body { display: grid; grid-template-columns: 300px 1fr; min-height: 0; }
+  .side { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
+
+  .hero-card { display: grid; grid-template-columns: 44px 1fr; gap: 10px; align-items: center; }
+  .avatar { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: var(--warm); color: var(--accent); font-size: 13px; font-weight: 700; }
+  .who { display: grid; line-height: 1.25; min-width: 0; }
+  .who b { font-size: 15px; }
+  .who span { color: var(--dim); font-size: 12px; }
+  .thought { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-control); background: var(--bg); color: var(--dim); font-size: 12px; }
+  .thought b { color: var(--ink); font-weight: 600; }
+  .mini-tag { display: inline-block; margin-right: 5px; padding: 1px 6px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--accent); font-size: 10px; letter-spacing: 0.04em; text-transform: uppercase; }
+
+  .status { padding: 8px 10px; border-left: 3px solid var(--accent); border-radius: 0 var(--r-control) var(--r-control) 0; background: var(--warm); color: var(--ink); font-size: 13px; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+  .status.tone-bad { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .status.tone-warn { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+
+  .log-card { display: grid; gap: 6px; min-height: 0; }
+  .log-card h4 { font-family: var(--font-body); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); }
+  .log { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+  .log li { padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--r-control); background: var(--bg); color: var(--ink); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+  .log li:first-child { border-color: rgba(134, 85, 30, 0.35); background: var(--warm); }
+
+  .concierge { border: 1px solid var(--border); border-radius: var(--r-control); background: var(--bg); font-size: 12px; }
+  .concierge summary { min-height: 44px; padding: 10px; cursor: pointer; color: var(--accent); font-weight: 600; }
+  .concierge p { padding: 0 10px 10px; color: var(--dim); }
+
+  .map-col { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--sea-deep); }
+  .map-viewport { position: absolute; inset: 0; overflow: hidden; background: radial-gradient(120% 100% at 50% 40%, #356d8c 0%, var(--sea-deep) 68%); }
+  .map-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+  .geo, .overlay { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+  .district-zone { fill: rgba(134, 85, 30, 0.06); stroke: rgba(134, 85, 30, 0.68); stroke-width: 2.5; stroke-dasharray: 10 8; vector-effect: non-scaling-stroke; }
+  .map-world:not([data-level="island"]) .district-zone { display: none; }
+  .map-world[data-level="island"] .local-only { opacity: 0; }
+  .map-world[data-level="island"] .major-road-group { opacity: 0.85; }
+  .local-only, .major-road-group { transition: opacity 180ms ease; }
+
+  .road-under { fill: none; stroke: #75654E; stroke-width: 14; stroke-linecap: round; stroke-linejoin: round; opacity: 0.55; }
+  .road { fill: none; stroke: #DCCCA7; stroke-width: 8; stroke-linecap: round; stroke-linejoin: round; }
+  .road-under.major { stroke-width: 20; }
+  .road.major { stroke-width: 12; }
+  .bld rect { fill: #BCAA8C; stroke: #6B5A45; stroke-width: 1.2; }
+  .bld path { fill: #6E5A45; opacity: 0.92; }
+  .bld circle { fill: #A9B7A8; stroke: #5B6B60; stroke-width: 1.2; }
+  .tree circle { fill: #5E6D4C; opacity: 0.9; }
+  .tree rect { fill: #5A4A38; }
+  .tree:nth-child(even) circle { fill: #526141; }
+
+  .marker {
+    position: absolute; z-index: 3; display: inline-flex; gap: 5px; align-items: center;
+    padding: 0; border: 0; background: transparent; color: var(--ink);
+    font: 11px/1.2 var(--font-body); cursor: pointer;
+    transform: translate(-9px, -50%) scale(var(--inv, 1)); transform-origin: 9px 50%;
+  }
+  .marker::after { content: ""; position: absolute; inset: -13px; border-radius: 999px; pointer-events: none; }
+  .marker .m-dot {
+    display: grid; place-items: center; flex: 0 0 auto; width: 18px; height: 18px;
+    border: 1px solid var(--border); border-radius: 50%; background: var(--panel);
+    color: var(--accent); font-size: 9px; font-weight: 700; box-shadow: 0 2px 6px rgba(20, 30, 30, 0.22);
+  }
+  .marker .m-label {
+    display: inline-flex; gap: 4px; align-items: center; padding: 2px 7px;
+    border: 1px solid var(--border); border-radius: 999px; background: rgba(255, 249, 239, 0.94);
+    box-shadow: 0 2px 6px rgba(20, 30, 30, 0.18); white-space: nowrap;
+  }
+  .marker .m-badge { padding: 0 4px; border-radius: 999px; background: var(--warm); color: var(--accent); font-size: 9px; letter-spacing: 0.02em; }
+  .marker:hover .m-label, .marker.on .m-label { border-color: var(--accent); background: var(--panel); }
+  .marker.on { z-index: 5; }
+  .marker.on .m-dot { background: var(--accent); color: var(--panel); border-color: var(--accent); }
+  .marker.left { transform: translate(calc(-100% + 9px), -50%) scale(var(--inv, 1)); transform-origin: calc(100% - 9px) 50%; }
+  .marker.district-marker .m-label { color: var(--dim); }
+  .marker.district-marker.on .m-label { color: var(--ink); }
+  .marker.place-marker .m-dot { background: var(--success); color: var(--panel); border-color: var(--success); }
+  .marker.place-marker.on .m-label { border-color: var(--success); box-shadow: 0 0 0 2px rgba(66, 97, 62, 0.28); }
+  .marker.group-marker .m-dot { background: var(--warning); color: var(--panel); border-color: var(--warning); }
+  .marker.landscape-marker .m-dot { background: var(--panel); color: var(--warning); }
+
+  .hero-marker {
+    position: absolute; z-index: 4; transform: translate(-50%, -50%) scale(var(--inv, 1)); transform-origin: center;
+    display: grid; place-items: center; padding: 0; border: 0; background: transparent; cursor: pointer;
+  }
+  .hero-marker::after { content: ""; position: absolute; inset: -14px; border-radius: 999px; }
+  .hero-dot { width: 16px; height: 16px; border: 3px solid var(--panel); border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--accent), 0 2px 6px rgba(20, 30, 30, 0.3); }
+  .hero-pulse { position: absolute; width: 34px; height: 34px; border: 2px solid rgba(255, 249, 239, 0.85); border-radius: 50%; animation: hero-pulse 3.2s ease-out infinite; }
+  .hero-tag { position: absolute; left: 24px; top: 50%; transform: translateY(-50%); white-space: nowrap; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: rgba(255, 249, 239, 0.96); color: var(--accent); font-size: 10px; font-weight: 700; letter-spacing: 0.04em; }
+  .hero-marker.on .hero-tag { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(134, 85, 30, 0.24); }
+  @keyframes hero-pulse { 0% { opacity: 0.8; transform: scale(0.7); } 70% { opacity: 0; transform: scale(1.6); } 100% { opacity: 0; transform: scale(1.6); } }
+  .poi-halo { fill: rgba(134, 85, 30, 0.12); stroke: rgba(134, 85, 30, 0.62); stroke-width: 2; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; }
+
+  .map-badge { position: absolute; z-index: 6; left: 14px; top: 12px; max-width: calc(100% - 28px); padding: 5px 10px; border: 1px solid var(--border); border-radius: 999px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; }
+  .map-badge b { color: var(--ink); }
+  .map-legend { position: absolute; z-index: 6; left: 14px; bottom: 72px; max-width: 46%; padding: 4px 9px; border-radius: 6px; background: rgba(255, 249, 239, 0.88); color: var(--dim); font-size: 10px; line-height: 1.35; }
+  .map-loading, .map-error { position: absolute; z-index: 6; left: 50%; bottom: 72px; transform: translateX(-50%); width: min(520px, calc(100% - 40px)); padding: 8px 12px; border-radius: var(--r-control); font-size: 12px; text-align: center; }
+  .map-loading { border: 1px dashed rgba(128, 83, 22, 0.5); background: rgba(255, 249, 239, 0.94); color: var(--warning); }
+  .map-error { border: 1px solid rgba(161, 61, 50, 0.45); background: rgba(255, 249, 239, 0.96); color: var(--critical); }
+
+  .ctx-card {
+    position: absolute; z-index: 7; right: 16px; bottom: 76px; display: grid; gap: 8px; width: 300px;
+    padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: var(--panel); box-shadow: var(--shadow-panel);
+  }
+  .ctx-card h4 { font-family: var(--font-head); font-size: 22px; }
+  .ctx-kind { justify-self: start; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--dim); font-size: 11px; letter-spacing: 0.03em; }
+  .ctx-kind.k-district { color: var(--accent); }
+  .ctx-kind.k-group { color: var(--warning); }
+  .ctx-kind.k-place { color: var(--success); }
+  .ctx-kind.k-landscape { color: var(--warning); }
+  .ctx-kind.k-current { color: var(--accent); }
+  .ctx-note { color: var(--dim); font-size: 12px; }
+  .ctx-facts { display: grid; gap: 2px; padding: 7px 9px; border: 1px solid var(--border); border-radius: var(--r-control); background: var(--bg); color: var(--dim); font-size: 11px; }
+  .ctx-facts b { color: var(--ink); }
+  .ctx-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .ctx-actions button { min-height: 44px; padding: 8px 12px; font-size: 13px; }
+  .ctx-actions .primary { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  .ctx-actions .primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .ctx-empty {
+    position: absolute; z-index: 7; right: 16px; bottom: 76px; width: 260px; padding: 10px 12px;
+    border: 1px dashed rgba(255, 249, 239, 0.7); border-radius: var(--r-panel); background: rgba(44, 95, 127, 0.55); color: #F4ECDE; font-size: 12px;
+  }
+  .ctx-foot { color: var(--dim); font-size: 11px; }
+
+  .pill {
+    position: absolute; z-index: 8; left: 50%; bottom: 12px; transform: translateX(-50%);
+    display: flex; gap: 2px; padding: 4px; border: 1px solid var(--border); border-radius: 999px;
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .pill button { min-height: 44px; padding: 4px 10px; border: 0; border-radius: 999px; background: transparent; color: var(--dim); font-size: 11px; }
+  .pill button:hover { background: var(--warm); color: var(--ink); }
+  .pill button[aria-current="page"] { background: var(--warm); color: var(--accent); font-weight: 700; }
+
+  .dock { display: none; }
+
+  /* mobile */
+  .app.m { grid-template-columns: 1fr; grid-template-rows: auto 1fr 62px; }
+  .app.m .app-top { grid-template-columns: 1fr 48px; grid-template-rows: auto auto; gap: 5px; padding: 8px 12px; }
+  .app.m .brand { display: none; }
+  .app.m .gear { grid-column: 2; grid-row: 1; width: 44px; height: 44px; }
+  .app.m .lod { grid-column: 1 / -1; grid-row: 2; justify-self: stretch; justify-content: space-between; padding: 2px; }
+  .app.m .lod button { flex: 1 1 0; min-width: 0; padding: 6px 4px; font-size: 13px; }
+  .app.m .app-body { display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+  .app.m .map-col { order: 0; flex: 0 0 auto; overflow: visible; background: var(--sea-deep); }
+  .app.m .map-viewport { position: relative; inset: auto; height: 250px; flex: 0 0 auto; }
+  .app.m .side { order: 1; border-right: 0; border-top: 1px solid var(--line); overflow: visible; padding: 12px; gap: 8px; }
+  .app.m .ctx-card { position: static; width: auto; margin: 0 12px 10px; }
+  .app.m .ctx-empty { position: static; width: auto; margin: 0 12px 10px; background: rgba(44, 95, 127, 0.55); }
+  .app.m .map-badge { left: 10px; top: 8px; font-size: 10px; }
+  .app.m .map-legend { left: 10px; bottom: 8px; max-width: 70%; font-size: 9px; }
+  .app.m .map-loading, .app.m .map-error { bottom: 10px; width: calc(100% - 24px); }
+  .app.m .pill { display: none; }
+  .app.m .marker { font-size: 9px; }
+  .app.m .marker .m-label { padding: 2px 5px; gap: 3px; }
+  .app.m .marker .m-dot { width: 16px; height: 16px; font-size: 8px; }
+  .app.m .marker .m-badge { font-size: 8px; padding: 0 3px; }
+  .app.m .hero-tag { font-size: 9px; left: 18px; }
+  .app.m .log li { font-size: 12px; }
+  .app.m .dock {
+    display: grid; grid-template-columns: repeat(9, 1fr); align-items: center; gap: 0;
+    padding: 4px 2px; border-top: 1px solid var(--line); background: var(--panel);
+  }
+  .app.m .dock button { display: grid; justify-items: center; min-height: 44px; padding: 2px; border: 0; background: transparent; color: var(--dim); font-size: 9px; }
+  .app.m .dock button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+
+  .stage[data-reduced="true"] .hero-pulse { animation: none; opacity: 0; }
+  .stage[data-reduced="true"] * { transition: none !important; animation: none !important; }
+
+  [hidden] { display: none !important; }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+  @media (max-width: 720px) {
+    table, tbody, tr, th, td { display: block; width: 100%; }
+    thead { display: none; }
+    tr { margin-bottom: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 6px; }
+    th, td { border: 0; padding: 3px 5px; overflow-wrap: anywhere; }
+    td::before { content: attr(data-label) ": "; color: var(--accent); font-weight: 700; }
+  }
+
+  /* LOD overlay sheet */
+  .lod-sheet { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+  .lod-map-wrap { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .lod-map { display: block; width: 100%; height: auto; border-radius: var(--r-control); background: radial-gradient(120% 100% at 50% 40%, #356d8c 0%, var(--sea-deep) 68%); }
+  .lod-map .roi { fill: none; stroke-width: 3; stroke-dasharray: 12 8; vector-effect: non-scaling-stroke; }
+  .lod-map .roi-1 { stroke: var(--accent); }
+  .lod-map .roi-2 { stroke: var(--warning); }
+  .lod-map .roi-3 { stroke: var(--success); }
+  .lod-map text { fill: var(--panel); font: 700 28px var(--font-body); paint-order: stroke; stroke: rgba(44, 95, 127, 0.9); stroke-width: 5px; }
+  .lod-map .anchor { fill: var(--panel); stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+  .lod-map .anchor.hero { fill: var(--accent); stroke: var(--panel); }
+  .lod-caption { color: var(--dim); font-size: 12px; }
+  .lod-rules { display: grid; gap: 10px; }
+  .lod-rules table { font-size: 13px; }
+  .lod-anchors { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-control); background: var(--panel); color: var(--dim); font-size: 12px; line-height: 1.5; }
+  .lod-anchors b { color: var(--ink); }
+  @media (max-width: 900px) { .lod-sheet { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="concept-flag" role="note">
+  <strong>ПРЕДВАРИТЕЛЬНЫЙ КОНЦЕПТ, НЕ УТВЕРЖДЁННЫЙ PRODUCTION-АССЕТ</strong>
+  <span>Issue #392 · Living Map LOD2 · волна 3 · design handoff, не код и не игровой факт</span>
+</div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div class="eyebrow">#392 · Район · Living Map LOD2 · волна 3</div>
+    <h1>Район: поселение в ландшафте на той же основе</h1>
+    <p class="lede">
+      Одно районное представление на упрощённом контуре утверждённой основы LOD1: группы зданий,
+      местные дороги и тропы, лес и берег, шесть иллюстративных акцентов и отдельный маркер героя.
+      Выбор, масштаб и осмотр не перемещают героя; явный переход предлагается только доступной локации.
+    </p>
+    <div class="meta-row">
+      <span class="pill-meta"><strong>Канон:</strong> §27, §27.1, §36–41</span>
+      <span class="pill-meta"><strong>Основа:</strong> контур LOD1 (#393), coords проекта</span>
+      <span class="pill-meta"><strong>Уровни:</strong> #391–#393</span>
+      <span class="pill-meta"><strong>Handoff:</strong> #394 «Место»</span>
+    </div>
+    <div class="note">
+      <strong>Граница артефакта.</strong> Это дизайн-концепт композиции и визуальной иерархии, а не
+      production-код и не утверждение игровых фактов. Береговая линия — тот же упрощённый контур
+      утверждённой основы LOD1 (#393). Здания, дороги, тропы и лес — схема по подтверждённым
+      координатам проекта (<code>coords.json</code>); их точная форма условна и не является
+      production-геометрией. Шесть акцентов помечены как композиционные образцы
+      («схема» / «демо» / «усл.») и не являются подтверждёнными POI или списком реальных мест.
+      Внешний PNG из issue — образец композиции, а не источник географии.
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Управление просмотром макета — не игровые режимы">
+    <div class="toolbar-group">
+      <span class="toolbar-label">Композиция:</span>
+      <button type="button" data-view="desktop" aria-pressed="true">Desktop 1440×900</button>
+      <button type="button" data-view="mobile" aria-pressed="false">Mobile 390×844</button>
+      <button type="button" data-view="both" aria-pressed="false">Оба рядом</button>
+    </div>
+    <div class="toolbar-group">
+      <span class="toolbar-label">Проверка состояний:</span>
+      <button type="button" data-state="normal" aria-pressed="true">Обычное</button>
+      <button type="button" data-state="group" aria-pressed="false">Выбрана группа</button>
+      <button type="button" data-state="location" aria-pressed="false">Выбрана локация</button>
+      <button type="button" data-state="current" aria-pressed="false">Текущее место</button>
+      <button type="button" data-state="loading" aria-pressed="false">Загрузка</button>
+      <button type="button" data-state="error" aria-pressed="false">Ошибка</button>
+      <button type="button" data-state="unavailable" aria-pressed="false">Путь недоступен</button>
+      <button type="button" data-state="reduced" aria-pressed="false">Reduced motion</button>
+      <button type="button" id="reg-reset">Сбросить демо</button>
+    </div>
+  </div>
+
+  <section class="section" id="screen">
+    <div class="section-head">
+      <h2>Экран</h2>
+      <p>
+        Активен уровень «Район». Близкие места сведены в группы без дублей: «Жилые дома» (×2) и
+        «Кухня и колодец» (×2). Группа раскрывается кнопкой «Показать места» на LOD3; карточка
+        доступной локации показывает «Осмотреть» и «Пойти сюда», текущее место — «Войти».
+        Маркер героя остаётся в точке поселения при любом выборе и масштабе.
+      </p>
+    </div>
+    <div class="viewport-stage stage" data-view="desktop" id="stage" data-reduced="false">
+      <div class="frame-wrap frame-desktop">
+        <span class="frame-label">DESKTOP · 1440×900 · логический размер</span>
+        <div class="frame"><div class="frame-slot" data-frame="desktop"></div></div>
+      </div>
+      <div class="frame-wrap frame-mobile">
+        <span class="frame-label">MOBILE · 390×844</span>
+        <div class="frame"><div class="frame-slot" data-frame="mobile"></div></div>
+      </div>
+    </div>
+    <div class="note note-critical">
+      <strong>Главное правило.</strong> Выбор района, группы, локации или масштаба — это навигация,
+      а не перемещение. Герой не двигается; «Открыть район» и «Показать места» меняют только масштаб,
+      а «Пойти сюда» доступно только подтверждённо доступной локации и только после ответа мира.
+      Для области, группы и ориентира цели MOVE нет.
+    </div>
+  </section>
+
+  <section class="section" id="rules">
+    <div class="section-head">
+      <h2>Правила, которым следует макет</h2>
+      <p>Навигация, масштаб и переход — разные вещи. Ниже их границы и связь с LOD1 и LOD3.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Выбор акцента <span class="tag">select</span></h3>
+        <ul>
+          <li>выделяет мягкий контур и открывает карточку;</li>
+          <li>не перемещает героя и не меняет подтверждённое место;</li>
+          <li>не делает группу или ландшафт целью MOVE;</li>
+          <li>«Пойти сюда» для группы не существует.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Группировка <span class="tag">×2</span></h3>
+        <ul>
+          <li>близкие места — одна точка и одна карточка;</li>
+          <li>«Показать места» раскрывает группу на LOD3;</li>
+          <li>раскрытая группа скрывает свой групповой маркер;</li>
+          <li>дочерние точки не дублируют друг друга.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Масштаб <span class="tag">LOD1 → LOD3</span></h3>
+        <ul>
+          <li>«Остров / Район / Поселение» — только масштаб;</li>
+          <li>маркер героя остаётся в той же точке;</li>
+          <li>LOD2 показывает район целиком, LOD3 — выбранную группу;</li>
+          <li>возврат не меняет выбор героя.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Переход <span class="tag tag-ok">move</span></h3>
+        <ul>
+          <li>только для подтверждённо доступной локации;</li>
+          <li>только после подтверждения мира;</li>
+          <li>осмотр не запускает переход;</li>
+          <li>недоступный маршрут объяснён, герой на месте.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-success">
+      <strong>Нет переключателя режимов.</strong> Отдельного пользовательского выбора
+      AUTONOMOUS / GUIDED / DIRECT нет — управление принадлежит игроку (#397). Переключатель
+      «Остров / Район / Поселение» меняет только масштаб карты. Технических ярлыков качества
+      (High / Balanced / Low) в постоянном HUD нет: они относятся к настройкам #383.
+    </div>
+    <div class="gherkin">
+      <h4>Примеры приёмки</h4>
+      <pre>Feature: Район LOD2
+  Rule: Выбор группы не перемещает героя
+    Scenario: Игрок выбирает «Жилые дома»
+      Given открыт район LOD2
+      When игрок выбирает группу «Жилые дома»
+      Then карточка открыта, доступно «Показать места»
+      And маркер героя остаётся в точке 50.69 / 46.8
+      And «Пойти сюда» не предлагается
+
+  Rule: Группа раскрывается без дублей
+    Scenario: «Показать места»
+      Given выбрана группа «Кухня и колодец» (×2)
+      When игрок нажимает «Показать места»
+      Then активен уровень «Поселение»
+      And видны две дочерние точки, групповой маркер скрыт
+      And герой не перемещён
+
+  Rule: Переход только в доступную локацию
+    Scenario: Магазин
+      Given выбрана доступная локация «Магазин»
+      When игрок нажимает «Пойти сюда»
+      Then запрос ждёт подтверждения мира
+      And до подтверждения герой остаётся на месте
+
+  Rule: Скрытый кадр получает размер
+    Scenario: Переключение desktop / mobile
+      Given макет открыт в desktop
+      When проверяющий переключает на mobile
+      Then setView вызывает fitFrames, затем layoutWorlds
+      And карта не остаётся пустой</pre>
+    </div>
+  </section>
+
+  <section class="section" id="overlay">
+    <div class="section-head">
+      <h2>Лист наложения LOD1–LOD3</h2>
+      <p>
+        Одна географическая основа 1600×900 и одни координаты для всех уровней. Ниже — зоны
+        масштабирования, якоря, видимость маркеров и правила переходов. Мини-карта и экран выше
+        строятся из одних и тех же констант.
+      </p>
+    </div>
+    <div id="lod-sheet" class="lod-sheet"></div>
+  </section>
+
+  <section class="section" id="map">
+    <div class="section-head">
+      <h2>Что где лежит</h2>
+      <p>Короткая карта поведения, чтобы проверяющий не искал элементы наугад.</p>
+    </div>
+    <table>
+      <thead><tr><th>Элемент</th><th>Поведение</th><th>Изменения мира</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Элемент">Клик по группе</td><td data-label="Поведение">мягкий контур + карточка, «Показать места» / «Осмотреть»</td><td data-label="Изменения мира">0, герой не двигается</td></tr>
+        <tr><td data-label="Элемент">«Показать места»</td><td data-label="Поведение">масштаб LOD3, дочерние точки выбранной группы</td><td data-label="Изменения мира">0, герой в той же точке</td></tr>
+        <tr><td data-label="Элемент">Клик по доступной локации</td><td data-label="Поведение">«Осмотреть» + «Пойти сюда»</td><td data-label="Изменения мира">только после ответа мира; в макете ответ не имитируется</td></tr>
+        <tr><td data-label="Элемент">Клик по недоступной локации</td><td data-label="Поведение">только «Осмотреть»; причина в карточке</td><td data-label="Изменения мира">0, MOVE не предлагается</td></tr>
+        <tr><td data-label="Элемент">Клик по герою</td><td data-label="Поведение">карточка текущего места, «Войти» (вход)</td><td data-label="Изменения мира">0, это вход, не MOVE</td></tr>
+        <tr><td data-label="Элемент">Переключатель уровней</td><td data-label="Поведение">Остров / Район / Поселение</td><td data-label="Изменения мира">0, только масштаб</td></tr>
+        <tr><td data-label="Элемент">Шестерёнка</td><td data-label="Поведение">переход в настройки #383</td><td data-label="Изменения мира">0, карта и герой не меняются</td></tr>
+        <tr><td data-label="Элемент">Журнал событий</td><td data-label="Поведение">один список, новые сверху, без дублей</td><td data-label="Изменения мира">0, только запись навигации</td></tr>
+      </tbody>
+    </table>
+    <div class="note note-warning">
+      <strong>Иллюстративные акценты.</strong> Шесть акцентов на экране — композиционные образцы,
+      помеченные на карте. Это не утверждение их наличия, положения, высоты, водоёмов, руин или
+      береговой линии. Дороги, тропы, здания и лес — условная схема по координатам проекта;
+      точная форма ждёт отдельной приёмки. Внешний PNG из issue — образец композиции, а не источник
+      географии и не список реальных POI.
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span><strong>#392 · Район.</strong> Предварительный концепт, не утверждённый production-ассет. Приёмка владельцем — отдельный шаг.</span>
+    <span>Источники: docs/VISUAL-BIBLE.md §27, §27.1, §30, §36–41, §43.1; основа LOD1 — #393 / #308; уровни #391–#393; осмотр конкретной локации — #394; настройки — #383; механика — specs/026-living-personality/spec.md (#397).</span>
+    <span>География и world coordinates не переописаны; backend, тесты, симуляция и production-код не затронуты.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var stage = document.getElementById("stage");
+  var viewButtons = Array.prototype.slice.call(document.querySelectorAll("button[data-view]"));
+  var stateButtons = Array.prototype.slice.call(document.querySelectorAll("button[data-state]"));
+
+  var NAV = ["Мир", "Чат", "Люди", "Инвентарь", "Рынок", "Дела", "Цель", "Профиль", "Образ"];
+  var LEVELS = [
+    { id: "island", label: "Остров" },
+    { id: "region", label: "Район" },
+    { id: "settlement", label: "Поселение" }
+  ];
+  var HERO = { name: "Алиса Морозова", role: "житель", place: "Главное поселение", x: 50.69, y: 46.8 };
+
+  // Тот же упрощённый контур береговой линии, что в утверждённой основе LOD1 (#393).
+  var ISLAND = "M 888.0 100.0 L 892.0 100.0 L 888.0 108.0 L 892.0 136.0 L 920.0 168.0 L 952.0 188.0 L 972.0 192.0 L 1008.0 208.0 L 1040.0 208.0 L 1080.0 188.0 L 1084.0 184.0 L 1084.0 176.0 L 1100.0 184.0 L 1100.0 196.0 L 1092.0 204.0 L 1092.0 236.0 L 1096.0 240.0 L 1096.0 248.0 L 1080.0 276.0 L 1080.0 284.0 L 1092.0 292.0 L 1092.0 308.0 L 1080.0 316.0 L 1080.0 332.0 L 1072.0 340.0 L 1064.0 360.0 L 1076.0 384.0 L 1100.0 400.0 L 1100.0 408.0 L 1112.0 416.0 L 1116.0 424.0 L 1116.0 452.0 L 1124.0 460.0 L 1132.0 460.0 L 1124.0 464.0 L 1128.0 472.0 L 1124.0 476.0 L 1136.0 488.0 L 1140.0 508.0 L 1128.0 524.0 L 1132.0 528.0 L 1132.0 552.0 L 1128.0 556.0 L 1136.0 568.0 L 1140.0 564.0 L 1144.0 568.0 L 1140.0 572.0 L 1144.0 576.0 L 1144.0 588.0 L 1152.0 592.0 L 1144.0 600.0 L 1144.0 620.0 L 1128.0 628.0 L 1124.0 612.0 L 1116.0 604.0 L 1096.0 600.0 L 1076.0 608.0 L 1064.0 620.0 L 1060.0 628.0 L 1064.0 636.0 L 1056.0 632.0 L 1056.0 616.0 L 1052.0 612.0 L 1044.0 608.0 L 1024.0 608.0 L 988.0 624.0 L 972.0 624.0 L 928.0 644.0 L 916.0 644.0 L 904.0 652.0 L 904.0 660.0 L 876.0 668.0 L 852.0 684.0 L 832.0 688.0 L 784.0 712.0 L 760.0 736.0 L 760.0 752.0 L 752.0 768.0 L 756.0 776.0 L 744.0 784.0 L 744.0 800.0 L 740.0 796.0 L 740.0 788.0 L 732.0 780.0 L 708.0 776.0 L 700.0 720.0 L 688.0 708.0 L 680.0 708.0 L 672.0 696.0 L 652.0 688.0 L 648.0 696.0 L 644.0 696.0 L 636.0 692.0 L 628.0 680.0 L 624.0 684.0 L 608.0 684.0 L 604.0 680.0 L 600.0 688.0 L 596.0 688.0 L 588.0 680.0 L 580.0 684.0 L 552.0 668.0 L 540.0 668.0 L 536.0 664.0 L 528.0 668.0 L 520.0 664.0 L 496.0 664.0 L 492.0 672.0 L 484.0 668.0 L 480.0 636.0 L 484.0 632.0 L 488.0 608.0 L 496.0 600.0 L 500.0 588.0 L 532.0 560.0 L 548.0 536.0 L 564.0 476.0 L 588.0 460.0 L 600.0 444.0 L 600.0 400.0 L 616.0 368.0 L 616.0 348.0 L 608.0 340.0 L 616.0 332.0 L 612.0 328.0 L 612.0 320.0 L 604.0 316.0 L 608.0 312.0 L 600.0 308.0 L 604.0 296.0 L 612.0 288.0 L 612.0 280.0 L 604.0 272.0 L 600.0 260.0 L 592.0 256.0 L 576.0 236.0 L 552.0 220.0 L 520.0 216.0 L 512.0 224.0 L 504.0 224.0 L 492.0 232.0 L 492.0 228.0 L 480.0 220.0 L 480.0 204.0 L 476.0 200.0 L 468.0 200.0 L 464.0 192.0 L 444.0 192.0 L 440.0 188.0 L 432.0 192.0 L 428.0 184.0 L 432.0 172.0 L 464.0 144.0 L 464.0 136.0 L 468.0 132.0 L 480.0 132.0 L 488.0 124.0 L 500.0 120.0 L 508.0 108.0 L 520.0 108.0 L 524.0 112.0 L 528.0 108.0 L 540.0 108.0 L 548.0 116.0 L 552.0 128.0 L 568.0 140.0 L 572.0 148.0 L 600.0 144.0 L 616.0 136.0 L 620.0 128.0 L 644.0 140.0 L 660.0 132.0 L 688.0 132.0 L 692.0 136.0 L 712.0 136.0 L 736.0 148.0 L 748.0 148.0 L 752.0 144.0 L 760.0 152.0 L 776.0 152.0 L 780.0 148.0 L 800.0 144.0 L 828.0 124.0 L 836.0 124.0 L 840.0 120.0 L 856.0 124.0 L 876.0 104.0 L 884.0 104.0 Z";
+
+  // Зоны LOD2/LOD3 в координатах master 1600×900 (утверждённый арт #308).
+  var ROI = {
+    lod2: { x: 320, y: 240, w: 960, h: 540 },
+    lod3: { x: 480, y: 330, w: 480, h: 240 }
+  };
+  var VIEWS = {
+    island: { z: 1, cx: 50, cy: 50 },
+    region: { z: 1600 / 960, cx: (ROI.lod2.x + ROI.lod2.w / 2) / 16, cy: (ROI.lod2.y + ROI.lod2.h / 2) / 9 },
+    settlement: { z: 1600 / 480, cx: (ROI.lod3.x + ROI.lod3.w / 2) / 16, cy: (ROI.lod3.y + ROI.lod3.h / 2) / 9 }
+  };
+
+  // Подтверждённые точки проекта (coords.json → image_space), проценты основы.
+  var PLACES = {
+    home: { id: "home", name: "Дом", x: 42.54, y: 51.4, left: true, note: "Жилая точка проекта; форма и доступность — схема." },
+    houses: { id: "houses", name: "Дома у опушки", x: 39.9, y: 42.2, left: false, note: "Жилая точка проекта у западной опушки; форма условна." },
+    kitchen: { id: "kitchen", name: "Общая кухня", x: 47.83, y: 51.4, left: false, note: "Точка проекта; текущая доступность миром не подтверждена." },
+    well: { id: "well", name: "Колодец", x: 50.47, y: 51.4, left: false, note: "Точка проекта; текущая доступность миром не подтверждена." },
+    shop: { id: "shop", name: "Магазин", x: 53.11, y: 56.0, left: true, available: true, note: "Доступность показана как демонстрационная; это не подтверждение состояния мира." },
+    workshop: { id: "workshop", name: "Мастерская", x: 45.18, y: 56.0, left: false, note: "Точка проекта; текущая доступность миром не подтверждена." },
+    storage: { id: "storage", name: "Склад", x: 53.11, y: 51.4, left: false, note: "Точка проекта; текущая доступность миром не подтверждена." }
+  };
+
+  // Шесть значимых акцентов: две группы (×2), три локации и один ландшафтный образец.
+  var ACCENTS = [
+    { id: "g-homes", kind: "group", name: "Жилые дома", x: 41.2, y: 46.8, left: true, children: ["home", "houses"],
+      note: "Две близкие жилые точки сведены в одну группу; одна точка, без дублей." },
+    { id: "g-kitchen", kind: "group", name: "Кухня и колодец", x: 49.15, y: 51.4, left: true, children: ["kitchen", "well"],
+      note: "Кухня и колодец рядом; на LOD2 показаны одной группой." },
+    { id: "shop", kind: "place", name: "Магазин", x: 53.11, y: 56.0, left: false,
+      note: "Композиционный акцент на точке проекта; доступность — демо." },
+    { id: "workshop", kind: "place", name: "Мастерская", x: 45.18, y: 56.0, left: true,
+      note: "Композиционный акцент на точке проекта; доступность не подтверждена." },
+    { id: "storage", kind: "place", name: "Склад", x: 53.11, y: 51.4, left: false,
+      note: "Композиционный акцент на точке проекта; доступность не подтверждена." },
+    { id: "g-trail", kind: "landscape", name: "Тропа к причалу", x: 46.6, y: 64.5, left: false,
+      note: "Берег и тропа — композиционный образец; причал за нижней границей кадра." }
+  ];
+
+  var DISTRICT = { id: "central", kind: "district", name: "Центральный район", x: 50, y: 56.67,
+    note: "Зона LOD2 в координатах основы; граница района — UI-слой, не география." };
+  var CURRENT = { id: "current", kind: "current", name: "Главное поселение", x: HERO.x, y: HERO.y,
+    note: "Текущее место героя. Вход доступен здесь; MOVE для текущего места не требуется." };
+
+  var ROADS = [
+    { d: "M 680.6 462.6 L 807.5 462.6 L 849.8 462.6", major: true },
+    { d: "M 722.9 504 C 760 496, 792 512, 849.8 504", major: false },
+    { d: "M 807.5 462.6 C 822 480, 836 496, 849.8 504", major: false },
+    { d: "M 765.3 462.6 C 738 434, 690 405, 638.4 379.8", major: false },
+    { d: "M 722.9 504 C 700 552, 710 612, 735 662 C 750 704, 748 760, 745.6 804", major: false }
+  ];
+  var BUILDINGS = [
+    { x: 42.54, y: 51.4, w: 15, h: 9, type: "house" },
+    { x: 39.9, y: 42.2, w: 10, h: 7, type: "cluster" },
+    { x: 47.83, y: 51.4, w: 17, h: 9, type: "house" },
+    { x: 50.47, y: 51.4, w: 8, h: 8, type: "well" },
+    { x: 45.18, y: 56.0, w: 16, h: 10, type: "house" },
+    { x: 53.11, y: 51.4, w: 14, h: 9, type: "barn" },
+    { x: 53.11, y: 56.0, w: 16, h: 10, type: "shop" }
+  ];
+  var FORESTS = [
+    { cx: 1005, cy: 355, n: 7 },
+    { cx: 945, cy: 570, n: 6 },
+    { cx: 660, cy: 560, n: 5 },
+    { cx: 780, cy: 322, n: 4 }
+  ];
+  var TREE_OFFSETS = [[-30, -10], [-10, -25], [8, -8], [26, -20], [18, 12], [-2, 18], [-24, 10], [36, 4]];
+
+  var S = {
+    level: "region",
+    sel: null,
+    expanded: null,
+    events: [],
+    status: "",
+    tone: "",
+    hint: false,
+    reduced: false,
+    loading: false,
+    error: false,
+    picks: 0,
+    blocked: false,
+    demo: "normal",
+    focus: null,
+    focusFrame: null
+  };
+
+  function resetState() {
+    S.level = "region";
+    S.sel = null;
+    S.expanded = null;
+    S.events = [
+      "Карта открыта на уровне «Район» (LOD2).",
+      "Основа — тот же контур LOD1; акценты помечены как композиционные образцы."
+    ];
+    S.status = "Район LOD2: поселение в окружающем ландшафте. Герой закреплён в точке поселения.";
+    S.tone = "";
+    S.hint = false;
+    S.reduced = false;
+    S.loading = false;
+    S.error = false;
+    S.picks = 0;
+    S.blocked = false;
+    S.demo = "normal";
+  }
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function logEvent(text) {
+    if (S.events[0] === text) return;
+    S.events.unshift(text);
+    if (S.events.length > 6) S.events.length = 6;
+  }
+  function setStatus(text, tone) {
+    S.status = text;
+    S.tone = tone || "";
+  }
+
+  function groupById(id) {
+    for (var i = 0; i < ACCENTS.length; i++) if (ACCENTS[i].id === id) return ACCENTS[i];
+    return null;
+  }
+  function placeById(id) { return PLACES[id] || null; }
+  function byId(id) {
+    if (id === "central") return DISTRICT;
+    if (id === "current") return CURRENT;
+    if (PLACES[id]) return PLACES[id];
+    return groupById(id);
+  }
+  function selectedObject() {
+    if (!S.sel) return null;
+    if (S.sel.type === "group" || S.sel.type === "landscape") return groupById(S.sel.id);
+    if (S.sel.type === "place") return placeById(S.sel.id);
+    return byId(S.sel.id);
+  }
+  function selectedVisible() {
+    if (!S.sel) return false;
+    if (S.sel.type === "district") return S.level === "island";
+    if (S.sel.type === "current") return true;
+    return S.level !== "island";
+  }
+  function levelLabel(id) {
+    for (var i = 0; i < LEVELS.length; i++) if (LEVELS[i].id === id) return LEVELS[i].label;
+    return id;
+  }
+  function viewTransform() {
+    return VIEWS[S.level] || VIEWS.region;
+  }
+
+  function houseGlyph(x, y, w, h) {
+    return '<g class="bld"><rect x="' + (x - w / 2) + '" y="' + (y - h / 2) + '" width="' + w + '" height="' + h + '" rx="1.5"/>' +
+      '<path d="M ' + (x - w / 2 - 1.5) + ' ' + (y - h / 2) + ' L ' + x + ' ' + (y - h / 2 - 4.5) + ' L ' + (x + w / 2 + 1.5) + ' ' + (y - h / 2) + ' Z"/></g>';
+  }
+  function buildingSvg(b) {
+    var x = b.x * 16, y = b.y * 9;
+    if (b.type === "well") {
+      return '<g class="bld"><circle cx="' + x + '" cy="' + y + '" r="5"/><path d="M ' + (x - 6) + ' ' + (y - 3) + ' L ' + x + ' ' + (y - 8) + ' L ' + (x + 6) + ' ' + (y - 3) + ' Z"/></g>';
+    }
+    if (b.type === "cluster") {
+      return houseGlyph(x - 9, y, 9, 6) + houseGlyph(x + 8, y - 4, 10, 7) + houseGlyph(x + 2, y + 7, 8, 6);
+    }
+    return houseGlyph(x, y, b.w, b.h);
+  }
+  function buildingsSvg() {
+    return '<g class="buildings">' + BUILDINGS.map(buildingSvg).join("") + '</g>';
+  }
+  function treeGlyph(x, y) {
+    return '<g class="tree"><circle cx="' + x + '" cy="' + y + '" r="5.5"/><rect x="' + (x - 1) + '" y="' + (y + 3) + '" width="2" height="6"/></g>';
+  }
+  function forestSvg() {
+    var out = '<g class="forest">';
+    FORESTS.forEach(function (f) {
+      for (var i = 0; i < f.n; i++) {
+        var o = TREE_OFFSETS[i % TREE_OFFSETS.length];
+        out += treeGlyph(f.cx + o[0], f.cy + o[1]);
+      }
+    });
+    return out + '</g>';
+  }
+  function roadSvg(major) {
+    return ROADS.filter(function (r) { return !!r.major === major; }).map(function (r) {
+      return '<path class="road-under' + (r.major ? " major" : "") + '" d="' + r.d + '"/><path class="road' + (r.major ? " major" : "") + '" d="' + r.d + '"/>';
+    }).join("");
+  }
+
+  function topBar() {
+    var levels = LEVELS.map(function (l) {
+      return '<button type="button" data-act="level" data-level="' + l.id + '" aria-pressed="' +
+        (S.level === l.id) + '" data-focus="level-' + l.id + '">' + l.label + "</button>";
+    }).join("");
+    return '<header class="app-top">' +
+      '<div class="brand"><b>ВЛ1: Рейнеке</b><span>Северный остров · Тёплый вечер</span></div>' +
+      '<div class="lod" role="group" aria-label="Уровень карты">' + levels + "</div>" +
+      '<a class="gear" href="../unified-ui/383-settings.html" target="_blank" rel="noopener" data-focus="gear" aria-label="Настройки графики и движения — экран #383">' +
+      '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' +
+      '<circle cx="12" cy="12" r="3.2"/><path d="M12 3.2v2.2M12 18.6v2.2M3.2 12h2.2M18.6 12h2.2M5.8 5.8l1.6 1.6M16.6 16.6l1.6 1.6M18.2 5.8l-1.6 1.6M7.4 16.6l-1.6 1.6"/></svg>' +
+      "</a></header>";
+  }
+
+  function sidePanel() {
+    var events = S.events.map(function (e) { return "<li>" + esc(e) + "</li>"; }).join("");
+    return '<aside class="side">' +
+      '<div class="hero-card"><span class="avatar" aria-hidden="true">АМ</span>' +
+      '<span class="who"><b>' + esc(HERO.name) + "</b><span>" + esc(HERO.role) + " · вы здесь: " + esc(HERO.place) + " (демо)</span></span></div>" +
+      '<p class="thought"><span class="mini-tag">мысль · демо</span>«Дойти до магазина, пока светло»</p>' +
+      '<p class="status ' + (S.tone ? "tone-" + S.tone : "") + '" role="status" aria-live="polite">' + esc(S.status) + "</p>" +
+      '<div class="log-card"><h4>События района · один журнал</h4><ol class="log">' + events + "</ol></div>" +
+      '<details class="concierge"' + (S.hint ? " open" : "") + '><summary data-focus="hint">Подсказка консьержа</summary>' +
+      "<p>Выберите группу, чтобы раскрыть её на LOD3, или локацию для осмотра. Выбор и масштаб не перемещают героя; «Пойти сюда» — только для доступной локации.</p></details>" +
+      "</aside>";
+  }
+
+  function markerButton(kind, o, selected) {
+    var cls = "marker " + kind + "-marker" + (selected ? " on" : "") + (o.left ? " left" : "");
+    var badge = kind === "district" ? "схема" : kind === "group" ? "×" + o.children.length :
+      kind === "landscape" ? "усл." : "демо";
+    var dot = kind === "district" ? "≈" : kind === "group" ? "▣" : kind === "landscape" ? "◆" : "●";
+    return '<button type="button" class="' + cls + '" style="left:' + o.x + "%;top:" + o.y + '%" ' +
+      'data-act="select" data-type="' + kind + '" data-id="' + o.id + '" aria-pressed="' + selected + '" ' +
+      'data-focus="' + kind + "-" + o.id + '">' +
+      '<span class="m-dot" aria-hidden="true">' + dot + "</span>" +
+      '<span class="m-label">' + esc(o.name) + '<span class="m-badge">' + badge + "</span></span></button>";
+  }
+
+  function heroMarker() {
+    var selected = S.sel && S.sel.type === "current";
+    return '<button type="button" class="hero-marker' + (selected ? " on" : "") + '" style="left:' + HERO.x + "%;top:" + HERO.y + '%" ' +
+      'data-act="select" data-type="current" data-id="current" data-focus="current" aria-pressed="' + selected + '" ' +
+      'aria-label="Маркер героя в поселении; текущее место, вход доступен; положение не меняется при выборе и смене масштаба">' +
+      '<span class="hero-pulse" aria-hidden="true"></span><span class="hero-dot" aria-hidden="true"></span>' +
+      '<span class="hero-tag">Герой · вы здесь</span></button>';
+  }
+
+  function mapMarkers() {
+    var out = "";
+    if (S.level === "island") {
+      out += markerButton("district", DISTRICT, S.sel && S.sel.id === "central");
+    } else if (S.level === "settlement" && S.expanded && groupById(S.expanded)) {
+      var open = groupById(S.expanded);
+      open.children.forEach(function (pid) {
+        var p = PLACES[pid];
+        if (p) out += markerButton("place", p, S.sel && S.sel.id === p.id);
+      });
+      ACCENTS.forEach(function (a) {
+        if (a.id !== open.id) out += markerButton(a.kind, a, S.sel && S.sel.id === a.id);
+      });
+    } else {
+      ACCENTS.forEach(function (a) {
+        out += markerButton(a.kind, a, S.sel && S.sel.id === a.id);
+      });
+    }
+    return out;
+  }
+
+  function cardActions(type, o) {
+    if (type === "district") {
+      if (S.level === "island") {
+        return '<button type="button" class="primary" data-act="open" data-focus="open">Открыть район</button>' +
+          '<button type="button" data-act="inspect" data-focus="inspect">Осмотреть</button>';
+      }
+      return '<button type="button" class="primary" data-act="settle" data-focus="settle">Показать поселение</button>' +
+        '<button type="button" data-act="inspect" data-focus="inspect">Осмотреть</button>';
+    }
+    if (type === "group") {
+      return '<button type="button" class="primary" data-act="expand" data-focus="expand">Показать места</button>' +
+        '<button type="button" data-act="inspect" data-focus="inspect">Осмотреть</button>';
+    }
+    if (type === "current") {
+      return '<button type="button" class="primary" data-act="enter" data-focus="enter">Войти</button>' +
+        '<button type="button" data-act="inspect" data-focus="inspect">Осмотреть</button>';
+    }
+    if (type === "landscape") {
+      return '<button type="button" data-act="inspect" data-focus="inspect">Осмотреть</button>';
+    }
+    if (o && o.available && !S.blocked) {
+      return '<button type="button" data-act="inspect" data-focus="inspect">Осмотреть</button>' +
+        '<button type="button" class="primary" data-act="go" data-focus="go">Пойти сюда</button>';
+    }
+    return '<button type="button" data-act="inspect" data-focus="inspect">Осмотреть</button>';
+  }
+
+  function cardFoot(type, o) {
+    if (type === "district") return "Район — область: меняется только масштаб, MOVE недоступен.";
+    if (type === "group") return "Группа: раскрывается в LOD3 кнопкой «Показать места»; MOVE для группы недоступен.";
+    if (type === "current") return "Текущее место героя: вход доступен здесь; MOVE не требуется.";
+    if (type === "landscape") return "Ландшафтный образец, не подтверждённая локация и не цель MOVE.";
+    if (o && o.available && !S.blocked) return "«Пойти сюда» доступно только после подтверждения мира; в макете ответ не имитируется.";
+    return "Доступность не подтверждена миром; «Пойти сюда» не предлагается.";
+  }
+
+  function ctxCard() {
+    if (!S.sel) {
+      return '<p class="ctx-empty">Выберите группу, локацию или героя. Выбор не перемещает героя.</p>';
+    }
+    var o = selectedObject();
+    if (!o) return "";
+    var type = S.sel.type;
+    var kind;
+    if (type === "district") kind = "Район · область";
+    else if (type === "group") kind = "Группа · " + o.children.length + " места";
+    else if (type === "current") kind = "Текущее место · вход";
+    else if (type === "landscape") kind = "Ландшафт · условно";
+    else kind = o.available ? "Локация · доступна (демо)" : "Локация · статус не подтверждён";
+    var facts = '<span>Герой: <b>та же точка</b></span><span>Масштаб: <b>' + levelLabel(S.level) + "</b></span>";
+    if (type === "group") facts += "<span>Точек в группе: <b>" + o.children.length + "</b></span>";
+    return '<aside class="ctx-card" aria-label="Карточка выбранного объекта">' +
+      '<span class="ctx-kind k-' + type + '">' + kind + "</span>" +
+      "<h4>" + esc(o.name) + "</h4>" +
+      '<p class="ctx-note">' + esc(o.note || "") + "</p>" +
+      '<div class="ctx-facts">' + facts + "</div>" +
+      '<div class="ctx-actions">' + cardActions(type, o) + "</div>" +
+      '<p class="ctx-foot">' + cardFoot(type, o) + "</p></aside>";
+  }
+
+  function navButtons() {
+    return NAV.map(function (n) {
+      var active = n === "Мир" ? ' aria-current="page"' : "";
+      return '<button type="button" data-act="nav" data-nav="' + n + '"' + active + ' data-focus="nav-' + n + '">' + n + "</button>";
+    }).join("");
+  }
+
+  function mapPanel(mobile) {
+    var haloSvg = "";
+    if (S.sel && selectedVisible()) {
+      var o = selectedObject();
+      if (o && o.x != null) {
+        var r = S.sel.type === "current" ? 28 : 36;
+        haloSvg = '<circle class="poi-halo" cx="' + (o.x * 16) + '" cy="' + (o.y * 9) + '" r="' + r + '"/>';
+      }
+    }
+    var overlays = "";
+    if (S.loading) overlays += '<div class="map-loading">Основа карты загружается — показана последняя подтверждённая схема; герой и подписи сохранены.</div>';
+    if (S.error) overlays += '<div class="map-error">Основа недоступна — показана упрощённая схема берега; герой и подписи сохранены.</div>';
+    return '<main class="map-col">' +
+      '<div class="map-viewport">' +
+      '<div class="map-world" data-world data-level="' + S.level + '">' +
+      '<svg class="geo" viewBox="0 0 1600 900" preserveAspectRatio="none" aria-hidden="true">' +
+      '<rect width="1600" height="900" fill="transparent"/>' +
+      '<path d="' + ISLAND + '" fill="none" stroke="#4F879B" stroke-width="46" stroke-linejoin="round"/>' +
+      '<path d="' + ISLAND + '" fill="#939E6B" stroke="#C7BE92" stroke-width="8" stroke-linejoin="round"/>' +
+      '<g class="major-road-group">' + roadSvg(true) + '</g>' +
+      '<g class="local-only">' + roadSvg(false) + buildingsSvg() + forestSvg() + '</g>' +
+      '<rect class="district-zone" x="' + ROI.lod2.x + '" y="' + ROI.lod2.y + '" width="' + ROI.lod2.w + '" height="' + ROI.lod2.h + '" rx="18"/>' +
+      "</svg>" +
+      '<svg class="overlay" viewBox="0 0 1600 900" preserveAspectRatio="none" aria-hidden="true">' + haloSvg + "</svg>" +
+      mapMarkers() + heroMarker() +
+      "</div>" +
+      '<div class="map-badge">' + (mobile
+        ? '<b>' + levelLabel(S.level) + "</b> · герой закреплён"
+        : 'Масштаб: <b>' + levelLabel(S.level) + "</b> · герой закреплён · действий: <b>" + S.picks + "</b>") + "</div>" +
+      '<div class="map-legend">Основа LOD1 · дороги, здания и лес — схема по coords · группы ×2 без дублей · акценты иллюстративны</div>' +
+      overlays +
+      "</div>" +
+      ctxCard() +
+      '<nav class="pill" aria-label="Разделы">' + navButtons() + "</nav>" +
+      "</main>";
+  }
+
+  function appHtml(mobile) {
+    return '<div class="app' + (mobile ? " m" : "") + '">' + topBar() +
+      '<div class="app-body">' + sidePanel() + mapPanel(mobile) + "</div>" +
+      '<nav class="dock" aria-label="Разделы">' + navButtons() + "</nav></div>";
+  }
+
+  function layoutWorlds() {
+    Array.prototype.forEach.call(document.querySelectorAll(".map-viewport"), function (vp) {
+      var w = vp.clientWidth, h = vp.clientHeight;
+      if (!w || !h) return;
+      var bw = Math.min(w, h * 16 / 9), bh = bw * 9 / 16;
+      var world = vp.querySelector("[data-world]");
+      if (!world) return;
+      world.style.width = bw + "px";
+      world.style.height = bh + "px";
+      world.style.left = ((w - bw) / 2) + "px";
+      world.style.top = ((h - bh) / 2) + "px";
+      var t = viewTransform();
+      world.style.transform = "translate(" + (50 - t.z * t.cx) + "%, " + (50 - t.z * t.cy) + "%) scale(" + t.z + ")";
+      world.style.setProperty("--inv", String(1 / t.z));
+    });
+  }
+
+  function bindDetails() {
+    Array.prototype.forEach.call(document.querySelectorAll(".concierge"), function (d) {
+      d.addEventListener("toggle", function () { S.hint = d.open; });
+    });
+  }
+
+  function render() {
+    stage.setAttribute("data-reduced", S.reduced ? "true" : "false");
+    ["desktop", "mobile"].forEach(function (frame) {
+      var slot = document.querySelector('[data-frame="' + frame + '"]');
+      if (slot) slot.innerHTML = appHtml(frame === "mobile");
+    });
+    layoutWorlds();
+    bindDetails();
+    if (S.focus && S.focusFrame) {
+      var root = document.querySelector('[data-frame="' + S.focusFrame + '"]');
+      var el = root && root.querySelector('[data-focus="' + S.focus + '"]');
+      if (el) el.focus();
+    }
+    S.focus = null;
+    S.focusFrame = null;
+  }
+
+  function select(type, id) {
+    S.sel = { type: type, id: id };
+    S.picks += 1;
+    S.loading = false;
+    S.error = false;
+    S.blocked = false;
+    var o = selectedObject();
+    if (!o) return;
+    if (type === "district") {
+      setStatus("Выбран район «" + o.name + "». Показана зона LOD2; герой не перемещён, MOVE для области недоступен.", "");
+      logEvent("Выбран район «" + o.name + "» — герой не перемещён.");
+    } else if (type === "group") {
+      setStatus("Выбрана группа «" + o.name + "» (×" + o.children.length + "). Близкие точки сведены в одну; герой не перемещён.", "");
+      logEvent("Выбрана группа «" + o.name + "» — без дублей, герой не перемещён.");
+    } else if (type === "landscape") {
+      setStatus("Выбран ландшафтный образец «" + o.name + "»: условно, не подтверждённая локация. Герой не перемещён.", "warn");
+      logEvent("Выбран ландшафт «" + o.name + "» — иллюстративно, не цель MOVE.");
+    } else if (type === "current") {
+      setStatus("Выбрано текущее место героя «" + o.name + "». Вход доступен здесь; герой не перемещён.", "");
+      logEvent("Текущее место «" + o.name + "» — доступен вход, не MOVE.");
+    } else if (o.available) {
+      setStatus("Выбрана доступная локация «" + o.name + "». «Пойти сюда» доступно только после подтверждения мира; герой пока на месте.", "");
+      logEvent("Выбрана локация «" + o.name + "» — герой не перемещён.");
+    } else {
+      setStatus("Выбрана локация «" + o.name + "»: статус мира не подтверждён, «Пойти сюда» не предлагается. Герой на месте.", "warn");
+      logEvent("Выбрана локация «" + o.name + "» — доступность не подтверждена.");
+    }
+  }
+
+  function openDistrict() {
+    if (!S.sel || S.sel.type !== "district") return;
+    S.level = "region";
+    S.picks += 1;
+    setStatus("Открыт район «" + byId(S.sel.id).name + "» — изменён только масштаб. Герой остаётся в той же географической точке.", "");
+    logEvent("Открыт район — изменён только масштаб.");
+  }
+
+  function showSettlement() {
+    S.level = "settlement";
+    S.picks += 1;
+    if (S.sel && S.sel.type === "group") S.expanded = S.sel.id;
+    setStatus("Показано поселение (LOD3). Здания и точки остаются на той же основе; герой не перемещён.", "");
+    logEvent("Масштаб → «Поселение»; герой не перемещён.");
+  }
+
+  function setLevel(level) {
+    if (S.level === level) {
+      setStatus("Уровень «" + levelLabel(level) + "» уже открыт. Герой не перемещён.", "");
+      return;
+    }
+    S.level = level;
+    S.picks += 1;
+    if (level === "settlement" && S.sel && S.sel.type === "group") S.expanded = S.sel.id;
+    var extra = "";
+    if (level === "settlement" && !(S.sel && S.sel.type === "group")) extra = " Группа не выбрана — показаны агрегированные акценты.";
+    setStatus("Масштаб: «" + levelLabel(level) + "»." + extra + " Герой остаётся в той же точке; это навигация, не переход.", "");
+    logEvent("Масштаб → «" + levelLabel(level) + "»; герой не перемещён.");
+  }
+
+  function expandGroup() {
+    if (!S.sel || S.sel.type !== "group") return;
+    var o = groupById(S.sel.id);
+    if (!o) return;
+    S.expanded = o.id;
+    S.level = "settlement";
+    S.picks += 1;
+    setStatus("Группа «" + o.name + "» раскрыта на LOD3: показаны " + o.children.length + " дочерние точки, групповой маркер скрыт. Герой не перемещён.", "");
+    logEvent("Группа «" + o.name + "» раскрыта — без дублей, герой на месте.");
+  }
+
+  function enterCurrent() {
+    if (!S.sel || S.sel.type !== "current") return;
+    setStatus("Вход в текущее место «" + CURRENT.name + "»: это осмотр входа, не MOVE. Герой уже здесь.", "");
+    logEvent("Вход в текущее место — осмотр входа, не MOVE.");
+  }
+
+  function inspect() {
+    if (!S.sel) return;
+    var o = selectedObject();
+    if (!o) return;
+    if (S.sel.type === "district") {
+      setStatus("Осмотр района «" + o.name + "»: зона LOD2 и якоря. Детали уровня — «Показать поселение»; герой не перемещён.", "");
+      logEvent("Осмотр района «" + o.name + "» — без перемещения.");
+    } else if (S.sel.type === "group") {
+      setStatus("Осмотр группы «" + o.name + "»: " + o.children.length + " близкие точки сведены в одну. «Показать места» раскрывает их на LOD3; герой на месте.", "");
+      logEvent("Осмотр группы «" + o.name + "» — без перемещения.");
+    } else if (S.sel.type === "landscape") {
+      setStatus("Осмотр ландшафта «" + o.name + "»: условный образец, не подтверждённая локация. Переход не предлагается.", "warn");
+      logEvent("Осмотр ландшафта «" + o.name + "» — иллюстративно.");
+    } else if (S.sel.type === "current") {
+      setStatus("Осмотр текущего места «" + o.name + "»: вход доступен; MOVE не требуется. Детальный осмотр — экран #394.", "");
+      logEvent("Осмотр текущего места «" + o.name + "» — вход, не MOVE.");
+    } else {
+      setStatus("Осмотр «" + o.name + "»: карточка локации; детальный осмотр передаётся экрану #394. Герой остаётся на месте.", "");
+      logEvent("Осмотр «" + o.name + "» — переход к #394 концептуально, герой на месте.");
+    }
+  }
+
+  function goHere() {
+    if (!S.sel || S.sel.type !== "place") return;
+    var o = placeById(S.sel.id);
+    if (!o || !o.available || S.blocked) {
+      setStatus("Переход недоступен: мир не подтвердил маршрут. Герой остаётся на месте.", "warn");
+      logEvent("Путь недоступен — герой остался на месте.");
+      return;
+    }
+    setStatus("Запрос «Пойти сюда» для «" + o.name + "» отправлен. Мир не подтвердил переход; в макете герой не перемещается.", "warn");
+    logEvent("«Пойти сюда» · «" + o.name + "» — ожидание подтверждения мира (демо).");
+  }
+
+  function navTo(name) {
+    if (name === "Мир") {
+      setStatus("Вы уже на экране «Мир» — район LOD2. Герой не перемещён.", "");
+      return;
+    }
+    setStatus("Раздел «" + name + "» — вне этого макета. Карта и герой не меняются.", "");
+    logEvent("Раздел «" + name + "» вне макета.");
+  }
+
+  function handleAction(el) {
+    var act = el.getAttribute("data-act");
+    var frame = el.closest("[data-frame]");
+    S.focus = el.getAttribute("data-focus");
+    S.focusFrame = frame ? frame.getAttribute("data-frame") : null;
+    if (act === "select") select(el.getAttribute("data-type"), el.getAttribute("data-id"));
+    else if (act === "open") openDistrict();
+    else if (act === "settle") showSettlement();
+    else if (act === "expand") expandGroup();
+    else if (act === "enter") enterCurrent();
+    else if (act === "level") setLevel(el.getAttribute("data-level"));
+    else if (act === "inspect") inspect();
+    else if (act === "go") goHere();
+    else if (act === "nav") navTo(el.getAttribute("data-nav"));
+    else return;
+    render();
+  }
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-act]") : null;
+    if (!el) return;
+    handleAction(el);
+  });
+
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Escape" || !S.sel) return;
+    if (S.level === "settlement" && S.expanded) {
+      S.expanded = null;
+      S.level = "region";
+      S.sel = null;
+      setStatus("Возврат к району: группа снова агрегирована, герой не перемещён.", "");
+      logEvent("Возврат к району — герой не перемещён.");
+    } else {
+      S.sel = null;
+      setStatus("Выбор снят. Герой остаётся на месте.", "");
+      logEvent("Выбор снят — герой не перемещён.");
+    }
+    render();
+  });
+
+  function fitFrames() {
+    var view = stage.getAttribute("data-view") || "desktop";
+    var available = Math.max(240, stage.clientWidth - 4);
+    var total = view === "desktop" ? 1440 : view === "mobile" ? 390 : 1440 + 390 + 20;
+    stage.style.setProperty("--scale", String(Math.max(0.2, Math.min(1, available / total))));
+  }
+  function setView(view) {
+    stage.setAttribute("data-view", view);
+    viewButtons.forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-view") === view ? "true" : "false");
+    });
+    fitFrames();
+    // #392: скрытый кадр имеет нулевой clientWidth, поэтому render() не может его измерить.
+    // После показа кадра пересчитываем мир, иначе первая отрисовка остаётся пустой.
+    layoutWorlds();
+  }
+  viewButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+  });
+
+  function setDemo(name) {
+    S.demo = name;
+    stateButtons.forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-state") === name ? "true" : "false");
+    });
+  }
+
+  function overlayMapSvg() {
+    var anchors = Object.keys(PLACES).map(function (id) {
+      var p = PLACES[id];
+      return '<circle class="anchor" cx="' + (p.x * 16) + '" cy="' + (p.y * 9) + '" r="10"><title>' + esc(p.name) + " · " + p.x + " / " + p.y + "</title></circle>";
+    }).join("");
+    var hero = '<circle class="anchor hero" cx="' + (HERO.x * 16) + '" cy="' + (HERO.y * 9) + '" r="14"><title>Герой · ' + HERO.x + " / " + HERO.y + "</title></circle>";
+    return '<svg class="lod-map" viewBox="0 0 1600 900" role="img" aria-label="Одна основа 1600 на 900: контур LOD1, зона LOD2, зона LOD3 и якоря проекта">' +
+      '<rect width="1600" height="900" fill="transparent"/>' +
+      '<path d="' + ISLAND + '" fill="none" stroke="#4F879B" stroke-width="46" stroke-linejoin="round"/>' +
+      '<path d="' + ISLAND + '" fill="#939E6B" stroke="#C7BE92" stroke-width="8" stroke-linejoin="round"/>' +
+      '<g>' + ROADS.map(function (r) { return '<path class="' + (r.major ? "road major" : "road") + '" d="' + r.d + '"/>'; }).join("") + "</g>" +
+      '<rect class="roi roi-1" x="0" y="0" width="1600" height="900" rx="20"/>' +
+      '<rect class="roi roi-2" x="' + ROI.lod2.x + '" y="' + ROI.lod2.y + '" width="' + ROI.lod2.w + '" height="' + ROI.lod2.h + '" rx="14"/>' +
+      '<rect class="roi roi-3" x="' + ROI.lod3.x + '" y="' + ROI.lod3.y + '" width="' + ROI.lod3.w + '" height="' + ROI.lod3.h + '" rx="10"/>' +
+      '<text x="24" y="52">LOD1</text>' +
+      '<text x="336" y="226">LOD2</text>' +
+      '<text x="496" y="318">LOD3</text>' +
+      anchors + hero +
+      "</svg>";
+  }
+
+  function renderOverlaySheet() {
+    var sheet = document.getElementById("lod-sheet");
+    if (!sheet) return;
+    var anchors = '<b>Якоря одной основы:</b> поселение 50.69/46.8 · ' +
+      Object.keys(PLACES).map(function (id) { return PLACES[id].name + " " + PLACES[id].x + "/" + PLACES[id].y; }).join(" · ") +
+      " · причал 46.6/89.33 (за нижней границей LOD2).";
+    sheet.innerHTML =
+      '<div class="lod-map-wrap">' + overlayMapSvg() +
+      '<p class="lod-caption">Одна основа 1600×900; контур — LOD1 (#393). LOD2 — зона 960×540 (<code>x 320, y 240</code>), LOD3 — зона 480×240 (<code>x 480, y 330</code>). Обе зоны — в тех же координатах master, не отдельные карты.</p></div>' +
+      '<div class="lod-rules">' +
+      '<table><thead><tr><th>Уровень</th><th>Что видно</th><th>Маркеры</th><th>Переход</th></tr></thead><tbody>' +
+      '<tr><td data-label="Уровень">LOD1 · Остров</td><td data-label="Что видно">контур, зона района, крупная дорога, герой</td><td data-label="Маркеры">один маркер района + герой; локальные здания и тропы скрыты</td><td data-label="Переход">«Открыть район» — только масштаб</td></tr>' +
+      '<tr><td data-label="Уровень">LOD2 · Район</td><td data-label="Что видно">здания, местные дороги, лес, берег</td><td data-label="Маркеры">шесть акцентов; близкие точки сведены в группы ×2, без дублей</td><td data-label="Переход">выбор → карточка; группа → «Показать места»</td></tr>' +
+      '<tr><td data-label="Уровень">LOD3 · Поселение</td><td data-label="Что видно">отдельные здания выбранной группы</td><td data-label="Маркеры">дочерние точки раскрытой группы; остальные группы агрегированы</td><td data-label="Переход">осмотр; MOVE только доступной локации</td></tr>' +
+      '</tbody></table>' +
+      '<p class="lod-anchors">' + anchors + "</p>" +
+      '<div class="note note-success"><strong>Правило перехода.</strong> Выбор, зум и осмотр не меняют HERO. «Показать места» и «Показать поселение» — только масштаб. Явный MOVE существует только у подтверждённо доступной локации; группа, район и ландшафт целью MOVE не становятся.</div>' +
+      "</div>";
+  }
+
+  stateButtons.forEach(function (b) {
+    b.addEventListener("click", function () {
+      var st = b.getAttribute("data-state");
+      if (st === "reduced") {
+        S.reduced = !S.reduced;
+        setDemo(S.reduced ? "reduced" : "normal");
+        setStatus(S.reduced ? "Reduced motion включён для проверки: декоративная пульсация и переходы отключены." : "Reduced motion выключен для проверки.", "");
+        logEvent(S.reduced ? "Проверка: reduced motion включён." : "Проверка: reduced motion выключен.");
+        render();
+        return;
+      }
+      if (st === "normal") {
+        resetState();
+        setDemo("normal");
+      } else if (st === "group") {
+        resetState();
+        setDemo("group");
+        select("group", "g-homes");
+      } else if (st === "location") {
+        resetState();
+        setDemo("location");
+        select("place", "shop");
+      } else if (st === "current") {
+        resetState();
+        setDemo("current");
+        select("current", "current");
+      } else if (st === "loading") {
+        resetState();
+        setDemo("loading");
+        S.loading = true;
+        setStatus("Основа карты загружается: показана последняя подтверждённая схема. Герой и подписи не скрываются.", "");
+        logEvent("Загрузка основы — показана последняя схема.");
+      } else if (st === "error") {
+        resetState();
+        setDemo("error");
+        S.error = true;
+        setStatus("Основа карты недоступна. Показана упрощённая схема берега; герой, подписи и навигация сохранены.", "bad");
+        logEvent("Ошибка основы — упрощённая схема сохранена.");
+      } else if (st === "unavailable") {
+        resetState();
+        setDemo("unavailable");
+        select("place", "shop");
+        S.blocked = true;
+        setStatus("Переход недоступен: мир не подтвердил маршрут. Герой остаётся в поселении.", "warn");
+        logEvent("Путь недоступен — герой остался на месте.");
+      }
+      render();
+    });
+  });
+
+  document.getElementById("reg-reset").addEventListener("click", function () {
+    resetState();
+    setDemo("normal");
+    logEvent("Демо сброшено к исходному состоянию.");
+    render();
+  });
+
+  resetState();
+  renderOverlaySheet();
+  fitFrames();
+  window.addEventListener("resize", function () { fitFrames(); layoutWorlds(); });
+  render();
+})();
+</script>
+</body>
+</html>
