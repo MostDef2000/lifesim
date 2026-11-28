@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#388 · Визуальный язык социальных ролей — предварительный концепт</title>
+<style>
+  :root {
+    --bg: #F3ECDF;
+    --panel: #FFF9EF;
+    --ink: #30271F;
+    --dim: #69594C;
+    --accent: #86551E;
+    --accent-hover: #6E4519;
+    --success: #42613E;
+    --warning: #805316;
+    --critical: #A13D32;
+    --border: rgba(48, 39, 31, 0.14);
+    --line: rgba(48, 39, 31, 0.12);
+    --focus: rgba(134, 85, 30, 0.45);
+    --warm: rgba(134, 85, 30, 0.12);
+    --shadow-panel: 0 12px 32px rgba(48, 39, 31, 0.16), 0 2px 8px rgba(48, 39, 31, 0.10);
+    --shadow-soft: 0 2px 8px rgba(48, 39, 31, 0.14);
+    --r-panel: 12px;
+    --r-control: 8px;
+    --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: Georgia, "Times New Roman", serif;
+    /* personal accent — character clothing swatch from 388-character-sheet.svg, not UI palette */
+    --personal-accent: #B3688E;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font-body); }
+  h1, h2, h3, h4 { margin: 0; font-family: var(--font-head); font-weight: 400; line-height: 1.18; }
+  h1 { font-size: clamp(30px, 4vw, 44px); }
+  h2 { font-size: 30px; }
+  h3 { font-size: 21px; }
+  h4 { font-size: 14px; font-family: var(--font-body); font-weight: 700; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--warm); font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button {
+    min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: inherit; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); background: var(--warm); }
+  button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button[aria-pressed="true"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .concept-flag {
+    position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; gap: 8px 12px;
+    align-items: center; justify-content: center; padding: 8px 16px;
+    border-bottom: 1px solid rgba(161, 61, 50, 0.32); background: #F8E8DC; color: #6B2A22;
+    font-size: 13px; line-height: 1.35; text-align: center;
+  }
+  .concept-flag strong { letter-spacing: 0.02em; }
+
+  .sheet { width: min(1320px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+  .sheet-header { display: grid; gap: 20px; padding: 28px 0 24px; border-bottom: 1px solid var(--line); }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+  .lede { max-width: 84ch; color: var(--dim); font-size: 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 13px; }
+  .pill strong { color: var(--ink); font-weight: 600; }
+  .note { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 14px; }
+  .note strong { color: var(--ink); }
+  .note-critical { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .note-success { border-left-color: var(--success); background: rgba(66, 97, 62, 0.08); }
+  .note-warning { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+
+  .toolbar {
+    position: sticky; top: 40px; z-index: 40; display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; justify-content: space-between; margin: 20px 0; padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .toolbar-label { color: var(--dim); font-size: 13px; }
+  .toolbar button { padding: 8px 14px; font-size: 14px; }
+
+  .section { display: grid; gap: 12px; margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .section-head { display: grid; gap: 8px; max-width: 88ch; }
+  .section-head p { color: var(--dim); }
+
+  .viewport-stage { display: flex; gap: 20px; align-items: flex-start; width: 100%; overflow: auto; padding: 4px 0 8px; --scale: 1; }
+  .viewport-stage[data-view="desktop"] .frame-mobile,
+  .viewport-stage[data-view="mobile"] .frame-desktop { display: none; }
+  .viewport-stage[data-view="mobile"] { justify-content: center; }
+  .frame-wrap {
+    position: relative; flex: 0 0 auto; width: calc(var(--fw) * var(--scale)); height: calc(var(--fh) * var(--scale) + 22px);
+    overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--bg); box-shadow: var(--shadow-panel);
+  }
+  .frame-wrap.frame-desktop { --fw: 1440px; --fh: 900px; }
+  .frame-wrap.frame-mobile { --fw: 390px; --fh: 844px; }
+  .frame { width: var(--fw); height: var(--fh); overflow: hidden; transform: scale(var(--scale)); transform-origin: top left; background: var(--bg); }
+  .frame-slot { width: 100%; height: 100%; }
+  .frame-label { position: static; display: block; height: 22px; line-height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; pointer-events: none; }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .rule-card { display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .rule-card ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; }
+  .tag { display: inline-block; padding: 2px 8px; margin-left: 6px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border); color: var(--dim); background: var(--bg); }
+  .tag-ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.1); }
+  .tag-bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14px; background: var(--panel); border-radius: var(--r-panel); overflow: hidden; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+
+  .footer { display: grid; gap: 6px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+  .footer strong { color: var(--ink); }
+
+  /* role sheet inside frames */
+  .roleapp { width: 100%; height: 100%; display: grid; grid-template-rows: 76px 1fr 52px; background: var(--bg); }
+  .roleapp .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 28px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .roleapp .bar .t { display: grid; gap: 1px; }
+  .roleapp .bar b { font-family: var(--font-head); font-size: 22px; font-weight: 400; }
+  .roleapp .bar span { color: var(--dim); font-size: 12px; }
+  .roleapp .bar .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .roleapp .bar .chips span { padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; font-size: 12px; color: var(--dim); }
+  .roleapp .body { display: grid; grid-template-columns: 390px minmax(0, 1fr); gap: 18px; padding: 20px 28px; overflow-y: auto; overflow-x: hidden; min-height: 0; }
+  .roleapp .panel { padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); display: grid; gap: 10px; align-content: start; min-height: 0; min-width: 0; }
+  .roleapp .panel h4 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--dim); }
+  .roleapp .portrait { position: relative; display: grid; place-items: center; min-height: 0; height: 100%; border-radius: 10px; background: linear-gradient(165deg, #E7E1D2, #D9D2BE); overflow: hidden; }
+  .roleapp .nameplate { position: absolute; left: 12px; bottom: 12px; display: grid; gap: 1px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: rgba(255, 249, 239, 0.93); }
+  .roleapp .nameplate b { font-size: 15px; }
+  .roleapp .nameplate span { color: var(--dim); font-size: 11px; }
+  .roleapp .marker { position: absolute; display: flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid rgba(66, 97, 62, 0.45); border-radius: 999px; background: rgba(255, 249, 239, 0.95); color: var(--success); font-size: 11px; font-weight: 700; white-space: nowrap; max-width: 46%; overflow: hidden; text-overflow: ellipsis; }
+  .roleapp .marker.role { border-color: rgba(134, 85, 30, 0.45); color: var(--accent); }
+  .roleapp .marker .n { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--success); color: var(--panel); font-size: 10px; }
+  .roleapp .marker.role .n { background: var(--accent); }
+  .roleapp .fig { position: relative; width: 132px; height: 250px; }
+  .roleapp .fig .head { position: absolute; left: 50%; top: 0; transform: translateX(-50%); width: 58px; height: 68px; border-radius: 46% 46% 42% 42%; background: #D8BFA6; border: 1px solid rgba(48,39,31,0.18); }
+  .roleapp .fig .head::before { content: ""; position: absolute; left: 8px; top: -4px; width: 42px; height: 26px; border-radius: 50% 50% 20% 20%; background: #6B5A48; }
+  .roleapp .fig .neck { position: absolute; left: 50%; top: 62px; transform: translateX(-50%); width: 20px; height: 14px; background: #D8BFA6; }
+  .roleapp .fig .torso { position: absolute; left: 50%; top: 74px; transform: translateX(-50%); width: 78px; height: 104px; border-radius: 24px 24px 10px 10px; background: var(--cloth, #8A7A66); }
+  .roleapp .fig .torso.everyday { background: linear-gradient(180deg, #8E8378, #7C7165); }
+  .roleapp .fig .torso.fisher { background: linear-gradient(180deg, #4E5A63, #3E4850); }
+  .roleapp .fig .torso.builder { background: linear-gradient(180deg, #5C6650, #42613E); }
+  .roleapp .fig .torso.shop { background: linear-gradient(180deg, #8E5A2A, #86551E); }
+  .roleapp .fig .scarf { position: absolute; left: 50%; top: 88px; transform: translateX(-50%) rotate(-8deg); width: 54px; height: 9px; border-radius: 6px; background: var(--personal-accent); }
+  .roleapp .fig .legs { position: absolute; left: 50%; top: 172px; transform: translateX(-50%); width: 64px; height: 74px; border-radius: 6px 6px 10px 10px; background: #4A443C; }
+  .roleapp .fig .legs::after { content: ""; position: absolute; inset: 0 32px 0 auto; width: 2px; background: rgba(255,249,239,0.35); }
+  .roleapp .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-content: start; min-height: 0; }
+  .roleapp .ctx-tile { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); cursor: pointer; text-align: left; }
+  .roleapp .ctx-tile:hover { border-color: var(--accent); }
+  .roleapp .ctx-tile[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(134, 85, 30, 0.16); background: var(--panel); }
+  .roleapp .ctx-tile .scene { display: grid; place-items: center; min-height: 118px; border-radius: 8px; border: 1px solid var(--line); background: #E4DDCD; position: relative; overflow: hidden; }
+  .roleapp .ctx-tile .scene .fig { transform: scale(0.52); transform-origin: center bottom; height: 250px; margin-top: -60px; }
+  .roleapp .ctx-tile .cap { display: grid; gap: 1px; }
+  .roleapp .ctx-tile .cap b { font-size: 13px; }
+  .roleapp .ctx-tile .cap span { color: var(--dim); font-size: 11px; }
+  .roleapp .split { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .roleapp .kv { display: grid; gap: 1px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); min-width: 0; }
+  .roleapp .kv span { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+  .roleapp .kv b { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+  .roleapp .kv.ok b { color: var(--success); }
+  .roleapp .kv.unknown b { color: var(--dim); font-weight: 400; font-style: italic; }
+  .roleapp .foot { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; padding: 0 28px; border-top: 1px solid var(--line); background: var(--panel); color: var(--dim); font-size: 12px; }
+  .roleapp .foot b { color: var(--ink); }
+  .roleapp .note-inline { padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
+  .roleapp .note-inline.bad { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+
+  .roleapp.m { grid-template-rows: 70px 1fr 52px; }
+  .roleapp.m .bar { padding: 8px 14px; }
+  .roleapp.m .bar b { font-size: 18px; }
+  .roleapp.m .bar .chips { display: none; }
+  .roleapp.m .body { grid-template-columns: 1fr; align-content: start; padding: 12px 14px; gap: 10px; overflow-y: auto; overflow-x: hidden; }
+  .roleapp.m .panel.portrait-panel { display: grid; grid-template-columns: 1fr; padding: 8px; gap: 10px; min-height: auto; }
+  .roleapp.m .portrait { min-height: 240px; }
+  .roleapp.m .marker { font-size: 9px; padding: 2px 6px; }
+  .roleapp.m .marker .n { width: 14px; height: 14px; font-size: 9px; }
+  .roleapp.m .grid2 { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .roleapp.m .ctx-tile .scene { min-height: 78px; }
+  .roleapp.m .ctx-tile .scene .fig { transform: scale(0.36); margin-top: -78px; }
+  .roleapp.m .ctx-tile .cap span { display: none; }
+  .roleapp.m .foot { padding: 0 14px; font-size: 10px; }
+  .roleapp.m .rulebox { display: none; }
+
+  [hidden] { display: none !important; }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+  @media (max-width: 720px) {
+    table { table-layout: fixed; }
+    th, td { overflow-wrap: break-word; }
+  }
+</style>
+</head>
+<body>
+<div class="concept-flag" role="note">
+  <strong>ПРЕДВАРИТЕЛЬНЫЙ КОНЦЕПТ, НЕ УТВЕРЖДЁННЫЙ PRODUCTION-АССЕТ</strong>
+  <span>Issue #388 · визуальный язык социальных ролей · §27/§27.1, §45 · design handoff, не игровой факт</span>
+</div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div class="eyebrow">#388 · социальные роли · волна 2, часть эпика #353</div>
+    <h1>Один житель, разные роли</h1>
+    <p class="lede">
+      Постоянные маркеры личности — лицо, тело, пропорции — не меняются от роли, одежды и места.
+      Социальная роль читается из подтверждённого контекста мира и UI, а не из одежды, фасада POI
+      или стереотипа. Одежда практичная прибрежная; личный акцент допустим.
+    </p>
+    <div class="meta-row">
+      <span class="pill"><strong>Канон:</strong> §27, §27.1, §45</span>
+      <span class="pill"><strong>Основа:</strong> #357 идентичность, #387 архитектура</span>
+      <span class="pill"><strong>Контракт:</strong> #397 — без пользовательских режимов</span>
+      <span class="pill"><strong>Борд:</strong> 388-character-sheet.svg</span>
+    </div>
+    <div class="note">
+      <strong>Граница артефакта.</strong> Это design handoff, а не изменение кода и не игровой факт.
+      Персонаж вымышленный, схематичный; это не канонический портрет и не Flux-reference. Роли и
+      комплекты — условные демонстрационные данные, а не подтверждённое состояние мира.
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Управление просмотром макета">
+    <div class="toolbar-group">
+      <span class="toolbar-label">Композиция:</span>
+      <button type="button" data-view="desktop" aria-pressed="true">Desktop 1440×900</button>
+      <button type="button" data-view="mobile" aria-pressed="false">Mobile 390×844</button>
+      <button type="button" data-view="both" aria-pressed="false">Оба рядом</button>
+    </div>
+    <div class="toolbar-group">
+      <span class="toolbar-label">Демо:</span>
+      <button type="button" id="toggle-markers" aria-pressed="true">Метки личности и роли</button>
+      <button type="button" id="cycle-context">Следующий контекст</button>
+    </div>
+  </div>
+
+  <section class="section" id="screen">
+    <div class="section-head">
+      <h2>Экран</h2>
+      <p>
+        Слева — постоянные маркеры жителя. Справа — разбор роли: откуда она подтверждена, какой
+        комплект надет и какие факты неизвестны. Четыре плитки равного веса показывают одного и того же
+        взрослого жителя в повседневном и трёх подтверждённых рабочих контекстах. Клик по плитке меняет
+        разбор; клик по метке подсвечивает объяснение.
+      </p>
+    </div>
+    <div class="viewport-stage" data-view="desktop" id="viewport-stage">
+      <div class="frame-wrap frame-desktop">
+        <span class="frame-label">DESKTOP · 1440×900 · логический размер</span>
+        <div class="frame"><div class="frame-slot" data-frame="desktop"></div></div>
+      </div>
+      <div class="frame-wrap frame-mobile">
+        <span class="frame-label">MOBILE · 390×844</span>
+        <div class="frame"><div class="frame-slot" data-frame="mobile"></div></div>
+      </div>
+    </div>
+    <div class="note note-warning">
+      <strong>Проверяйте:</strong> лицо и пропорции во всех плитках одинаковы; роль не заменяет
+      личность; одежда не меняется от перехода между POI; неизвестные факты помечены «нет данных», а не
+      заполнены догадками; ни одна роль не показана «выше» другой.
+    </div>
+  </section>
+
+  <section class="section" id="rules">
+    <div class="section-head">
+      <h2>Правила</h2>
+      <p>Отдельно постоянное, отдельно подтверждаемое, отдельно запрещённое.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Постоянно <span class="tag tag-ok">identity</span></h3>
+        <ul>
+          <li>лицо и черты;</li>
+          <li>тело и пропорции;</li>
+          <li>узнаваемость между сценами и ролями;</li>
+          <li>личность не заменяется ролью.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Меняется по подтверждению <span class="tag">world data</span></h3>
+        <ul>
+          <li>рабочий комплект — только после подтверждения мира;</li>
+          <li>личный акцент — по желанию, не статус;</li>
+          <li>состояние сцены — погода, время, усталость;</li>
+          <li>переход между POI одежду не меняет.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Роль читается откуда <span class="tag tag-ok">world + UI</span></h3>
+        <ul>
+          <li>подтверждённое назначение или факт мира;</li>
+          <li>активная метка роли в UI;</li>
+          <li>источник роли рядом с названием;</li>
+          <li>одежда лишь сопровождает, не доказывает.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Нельзя <span class="tag tag-bad">запрещено</span></h3>
+        <ul>
+          <li>заменять личность ролью;</li>
+          <li>выводить роль из стереотипа, одежды или POI;</li>
+          <li>визуально ранжировать людей по роли;</li>
+          <li>придумывать роли вне §45 и мира;</li>
+          <li>пользовательский переключатель режимов (#397);</li>
+          <li>считать изображение подтверждением игрового действия.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-critical" style="margin-top:12px">
+      <strong>Изображение не подтверждает действие.</strong> Кадр показывает состояние, но не заменяет
+      ответ мира: роль, комплект и поступок считаются подтверждёнными только по фактическим данным.
+    </div>
+  </section>
+
+  <section class="section" id="reading">
+    <div class="section-head">
+      <h2>Как читается роль</h2>
+      <p>Один и тот же житель; роль меняет контекст и метку, но не внешность и не ценность человека.</p>
+    </div>
+    <table>
+      <thead><tr><th>Источник сигнала</th><th>Подтверждает роль?</th><th>Что делает интерфейс</th></tr></thead>
+      <tbody>
+        <tr><td>Подтверждённое назначение / факт мира</td><td><span class="tag tag-ok">да</span></td><td>показывает роль и её источник</td></tr>
+        <tr><td>Активная метка роли в UI</td><td><span class="tag tag-ok">да</span></td><td>объясняет, кем персонажа видит мир</td></tr>
+        <tr><td>Одежда и личный акцент</td><td><span class="tag tag-bad">нет</span></td><td>описывает комплект, не роль</td></tr>
+        <tr><td>Фасад и назначение POI</td><td><span class="tag tag-bad">нет</span></td><td>описывает место, не биографию</td></tr>
+        <tr><td>Стереотип о занятии</td><td><span class="tag tag-bad">нет</span></td><td>не используется вовсе</td></tr>
+      </tbody>
+    </table>
+    <div class="note note-success">
+      <strong>Переход между POI.</strong> Дом → магазин → причал: комплект остаётся тем же, пока мир не
+      подтвердит смену одежды. Место не переодевает жителя.
+    </div>
+  </section>
+
+  <section class="section" id="poi-demo">
+    <div class="section-head">
+      <h2>POI ≠ роль</h2>
+      <p>Один комплект в двух местах: магазин и улица. Меняется сцена, не одежда и не личность.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Магазин <span class="tag">место</span></h3>
+        <p style="color:var(--dim);font-size:14px">
+          Фасад магазина не назначает роль «владелец». Комплект тот же повседневный, метка роли —
+          «нет активной рабочей роли», пока мир не подтвердит иное.
+        </p>
+      </div>
+      <div class="rule-card">
+        <h3>Улица <span class="tag">место</span></h3>
+        <p style="color:var(--dim);font-size:14px">
+          Выход на улицу не переодевает и не повышает статус. Смена места — это смена сцены, а не
+          биографии жителя.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span><strong>#388 · Визуальный язык социальных ролей.</strong> Предварительный концепт, не утверждённый production-ассет. Приёмка владельцем — отдельный шаг.</span>
+    <span>Источники: docs/VISUAL-BIBLE.md §27, §27.1, §45; #357; #387; 388-character-sheet.svg; specs/026-living-personality/spec.md (#397). Связанные: #386, #353.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var stage = document.getElementById("viewport-stage");
+  var viewButtons = Array.prototype.slice.call(document.querySelectorAll("button[data-view]"));
+  var markersBtn = document.getElementById("toggle-markers");
+
+  function fitFrames() {
+    var view = stage.getAttribute("data-view") || "desktop";
+    var available = Math.max(240, stage.clientWidth - 4);
+    var total = view === "desktop" ? 1440 : view === "mobile" ? 390 : 1440 + 390 + 20;
+    stage.style.setProperty("--scale", String(Math.max(0.2, Math.min(1, available / total))));
+  }
+  function setView(view) {
+    stage.setAttribute("data-view", view);
+    viewButtons.forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-view") === view ? "true" : "false");
+    });
+    fitFrames();
+  }
+  viewButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+  });
+
+  var HERO = { name: "Алиса Морозова", note: "взрослый вымышленный житель" };
+
+  var CONTEXTS = [
+    {
+      id: "everyday", title: "Повседневный", sub: "Нет активной рабочей роли",
+      role: "нет активной рабочей роли", roleOk: false, cloth: "куртка_повседневная",
+      clothClass: "everyday", source: "—", place: "дом / улица", accent: false,
+      changed: ["повседневная куртка", "личный акцент — по желанию"],
+      note: "Роль не назначена: одежда не создаёт роль."
+    },
+    {
+      id: "fisher", title: "Рыбак", sub: "Подтверждено миром · промысел",
+      role: "рыбак", roleOk: true, cloth: "дождевик_рыбацкий",
+      clothClass: "fisher", source: "мир · назначение на промысел", place: "причал", accent: false,
+      changed: ["непромокаемый комплект", "перчатки", "сапоги"],
+      note: "Роль подтверждена миром; одежда практичная, не стереотип."
+    },
+    {
+      id: "builder", title: "Строитель", sub: "Подтверждено миром · бригада",
+      role: "строитель", roleOk: true, cloth: "куртка_рабочая",
+      clothClass: "builder", source: "мир · бригада", place: "стройплощадка", accent: false,
+      changed: ["рабочая куртка", "защитные перчатки", "крепкие сапоги"],
+      note: "Роль подтверждена миром; комплект по занятию и погоде."
+    },
+    {
+      id: "shop", title: "Владелец бизнеса", sub: "Подтверждено миром · собственность",
+      role: "владелец бизнеса", roleOk: true, cloth: "фартук_магазина",
+      clothClass: "shop", source: "мир · собственность", place: "магазин", accent: false,
+      changed: ["фартук поверх одежды", "сумка с выручкой"],
+      note: "Личный акцент допустим и не меняет статус и личность."
+    }
+  ];
+
+  var S = {
+    context: "everyday",
+    markers: true,
+    selectedMarker: null
+  };
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function figure(ctx) {
+    // #388: the personal accent is a constant trait of the resident, not a
+    // role marker — it must not appear only on one occupation's tile.
+    var scarf = '<div class="scarf"></div>';
+    return '<div class="fig" aria-hidden="true">' +
+      '<div class="head"></div><div class="neck"></div>' +
+      '<div class="torso ' + esc(ctx.clothClass) + '"></div>' + scarf +
+      '<div class="legs"></div></div>';
+  }
+
+  function markers(ctx) {
+    if (!S.markers) return "";
+    var list = [
+      { key: "face", label: "лицо", top: "13%", left: "4%", role: false, n: "1" },
+      { key: "body", label: "пропорции", top: "45%", left: "2%", role: false, n: "2" },
+      { key: "role", label: "роль", top: "31%", left: "48%", role: true, n: "3" }
+    ];
+    return list.map(function (m) {
+      var on = S.selectedMarker === m.key ? ";box-shadow:0 0 0 3px rgba(66,97,62,0.25)" : "";
+      return '<button type="button" class="marker' + (m.role ? " role" : "") + '" data-marker="' + m.key + '" style="top:' + m.top + ";left:" + m.left + on + '">' +
+        '<span class="n">' + m.n + "</span>" + esc(m.label) + "</button>";
+    }).join("");
+  }
+
+  function tile(ctx) {
+    var on = S.context === ctx.id;
+    return '<button type="button" class="ctx-tile" data-context="' + ctx.id + '" aria-pressed="' + (on ? "true" : "false") + '">' +
+      '<span class="scene">' + figure(ctx) + "</span>" +
+      '<span class="cap"><b>' + esc(ctx.title) + "</b><span>" + esc(ctx.sub) + "</span></span></button>";
+  }
+
+  function detail(ctx) {
+    var changed = ctx.changed.map(function (c) { return "<li>" + esc(c) + "</li>"; }).join("");
+    var roleCell = ctx.roleOk
+      ? '<div class="kv ok"><span>Роль</span><b>' + esc(ctx.role) + " · подтверждено</b></div>"
+      : '<div class="kv unknown"><span>Роль</span><b>' + esc(ctx.role) + "</b></div>";
+    return '<div class="panel"><h4>Разбор роли</h4>' +
+      '<div class="split">' +
+      roleCell +
+      '<div class="kv"><span>Источник</span><b>' + esc(ctx.source) + "</b></div>" +
+      '<div class="kv"><span>Место</span><b>' + esc(ctx.place) + "</b></div>" +
+      '<div class="kv"><span>Комплект</span><b>' + esc(ctx.cloth) + "</b></div>" +
+      "</div>" +
+      '<div class="note-inline"><b>Сопровождает роль:</b><ul style="margin:4px 0 0;padding-left:16px">' + changed + "</ul></div>" +
+      '<div class="split">' +
+      '<div class="kv"><span>Лицо</span><b>постоянно</b></div>' +
+      '<div class="kv"><span>Пропорции</span><b>постоянно</b></div>' +
+      '<div class="kv unknown"><span>Доход</span><b>нет данных · не выводится</b></div>' +
+      '<div class="kv unknown"><span>Национальность</span><b>нет данных · не выводится</b></div>' +
+      "</div>" +
+      '<div class="note-inline">' + esc(ctx.note) + " Одежда названа языком предметов #386; фасад #387 не назначает роль.</div>" +
+      "</div>";
+  }
+
+  function content(mobile) {
+    var ctx = CONTEXTS.filter(function (c) { return c.id === S.context; })[0] || CONTEXTS[0];
+    var portrait = '<div class="portrait">' + figure(ctx) + markers(ctx) +
+      '<div class="nameplate"><b>' + HERO.name + "</b><span>" + HERO.note + " · " + esc(ctx.title) + "</span></div></div>";
+    if (mobile) {
+      return '<div class="bar"><div class="t"><b>Социальные роли</b><span>#388 · ' + esc(ctx.title) + "</span></div></div>" +
+        '<div class="body">' +
+        '<div class="panel portrait-panel">' + portrait + detail(ctx) + "</div>" +
+        '<div class="panel" style="display:none"></div>' +
+        '<div class="grid2">' + CONTEXTS.map(tile).join("") + "</div>" +
+        "</div>" +
+        '<div class="foot"><span>Лицо и пропорции не меняются · роль — по подтверждению мира</span><span>#397 · без режимов</span></div>';
+    }
+    return '<div class="bar"><div class="t"><b>Социальные роли жителя</b><span>#388 · один взрослый вымышленный персонаж · схематично</span></div>' +
+      '<div class="chips"><span>постоянно: лицо, тело, пропорции</span><span>по подтверждению: роль, комплект</span><span>роль не заменяет личность</span></div></div>' +
+      '<div class="body">' +
+      '<div class="panel"><h4>Постоянные маркеры</h4>' + portrait + '<div class="note-inline">Метки 1–2 постоянны во всех контекстах. Метка 3 показывает роль из подтверждённого мира и UI, а не из одежды.</div></div>' +
+      '<div style="display:grid;grid-template-rows:auto 1fr;gap:12px;min-height:0">' +
+      detail(ctx) +
+      '<div class="grid2">' + CONTEXTS.map(tile).join("") + "</div>" +
+      "</div>" +
+      "</div>" +
+      '<div class="foot"><span>Роль подтверждается миром и UI, не одеждой или POI. Изображение не подтверждает игровое действие.</span><span>Источник: §45</span></div>';
+  }
+
+  function render(focusSelector) {
+    var d = document.querySelector('[data-frame="desktop"]');
+    var m = document.querySelector('[data-frame="mobile"]');
+    if (d) d.innerHTML = '<div class="roleapp">' + content(false) + "</div>";
+    if (m) m.innerHTML = '<div class="roleapp m">' + content(true) + "</div>";
+    // #388: keyboard activation must not drop focus to <body>.
+    if (focusSelector) {
+      var next = document.querySelector(focusSelector);
+      if (next && next.focus) next.focus();
+    }
+  }
+
+  document.addEventListener("click", function (ev) {
+    var tileEl = ev.target.closest ? ev.target.closest("[data-context]") : null;
+    if (tileEl) {
+      var ctx = tileEl.getAttribute("data-context");
+      S.context = ctx;
+      render('[data-context="' + ctx + '"]');
+      return;
+    }
+    var mk = ev.target.closest ? ev.target.closest("[data-marker]") : null;
+    if (mk) {
+      var key = mk.getAttribute("data-marker");
+      S.selectedMarker = S.selectedMarker === key ? null : key;
+      render('[data-marker="' + key + '"]');
+    }
+  });
+
+  markersBtn.addEventListener("click", function () {
+    S.markers = !S.markers;
+    S.selectedMarker = null;
+    markersBtn.setAttribute("aria-pressed", S.markers ? "true" : "false");
+    render();
+  });
+
+  document.getElementById("cycle-context").addEventListener("click", function () {
+    var idx = CONTEXTS.map(function (c) { return c.id; }).indexOf(S.context);
+    S.context = CONTEXTS[(idx + 1) % CONTEXTS.length].id;
+    render();
+  });
+
+  fitFrames();
+  window.addEventListener("resize", fitFrames);
+  render();
+})();
+</script>
+</body>
+</html>
