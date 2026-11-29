@@ -2,6 +2,10 @@ import random
 
 from sqlalchemy.orm import Session
 
+from app.characters.personality import (
+    create_snapshot,
+    derive_axes_from_traits,
+)
 from app.db.models import (
     Character,
     CharacterHealth,
@@ -124,14 +128,32 @@ def generate_population(session: Session, settings, rng: random.Random, world_id
         )
         session.add(profile)
 
-        # Traits
+        # Traits (#398: capture drawn values for the NPC personality snapshot;
+        # the rng call order is unchanged)
+        drawn_traits = {}
         for trait_key in settings.population.trait_keys:
+            value = rng.randint(-100, 100)
+            drawn_traits[trait_key] = value
             trait = CharacterTrait(
                 character_id=npc_id,
                 trait_key=trait_key,
-                value=rng.randint(-100, 100)
+                value=value
             )
             session.add(trait)
+
+        # Personality snapshot from the already-drawn traits (R11): no extra
+        # rng calls, interests empty, source custom.
+        create_snapshot(
+            session,
+            npc_id,
+            {
+                "axes": derive_axes_from_traits(drawn_traits),
+                "interests": [],
+                "source": "custom",
+            },
+            replace=True,
+            now=0,
+        )
 
         # Needs
         needs = CharacterNeeds(
