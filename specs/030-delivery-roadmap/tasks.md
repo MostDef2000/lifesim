@@ -56,7 +56,7 @@
 | Order | Issue | Зависимость | Done condition |
 |---|---|---|---|
 | 1 | #398 — личность, пресеты, шкалы, интересы, биография, custom | параллельно с #399 | `done` — PR #422 → `f6defb24189912a4088a3ca1824c7580b661c33a`; P01–P03 evidence; issue closed completed |
-| 1 | #399 — presence/lease и единый арбитр инициативы | после #398 | A01–A09/E01/E02/R01 evidence; без обходов арбитра |
+| 1 | #399 — presence/lease и единый арбитр инициативы | после #398 | `in-progress` — PR1 контракт/inventory done (PR #424 → `d6871e2`); PR2–PR4 pending; A01–A09/E01/E02/R01 evidence |
 | 2 | новый bounded implementation issue — purchase panel в Place | после #399; принятые #373/#358; существующий API | панель показывает price/итог/баланс/статус/журнал, состояния before→accepted→active→completed/refused; вещь и баланс меняются только после confirmed; browser evidence |
 
 **Done condition волны:** #398/#399 закрыты с acceptance evidence; purchase panel реализован и принят без новой механики/API; номер implementation issue зафиксирован в ledger.
@@ -69,7 +69,7 @@
 | База | `8cd6949af051dc846936c4b8edf1b2f55fe9d6b7` |
 | #398 | PR #422 → `f6defb24189912a4088a3ca1824c7580b661c33a`; issue closed completed |
 | Проверки #398 | `tests/m398` 166 passed; `bash scripts/check.sh` 2079 passed / 2 skipped; peer PASS WITH MINOR ISSUES; validator APPROVE |
-| #399 | `pending` — отдельный scope admission |
+| #399 | PR1 done: PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d`; `tests/m399` 5 passed; полный gate 2084 passed / 2 skipped; peer PASS; validator APPROVE. PR2 dormant lease service — pending, отдельный scope admission |
 | Purchase slice | `pending` — после #399; отдельный implementation issue |
 | Production migration / deploy | не выполнялись; отдельные lane-B/lane-A гейты |
 

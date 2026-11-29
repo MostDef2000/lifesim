@@ -28,7 +28,7 @@
 | Волна | Содержание | Issue / артефакты | Порядок и зависимости | Статус |
 |---|---|---|---|---|
 | 0 | Bookkeeping | #367, #368, #369, #383; принятые дизайны #354, #363, #387, #356, #357, #359, #364, #365, #366, #372, #386, #388, #394, #391, #392, #393; #370 оставить открытым; PR #371; тело #396; `specs/030-delivery-roadmap/*` | первая; выполнена по фактам в `main` | `done` |
-| 1 | P0 runtime foundation + видимый purchase slice | #398 ∥ #399; отдельный implementation issue для purchase panel в Place на принятых #373/#358 и существующем API | #398 и #399 параллельно; purchase panel — после #399; без новой механики/API | `in-progress` (#398 done, PR #422 → `f6defb2`; #399/purchase pending) |
+| 1 | P0 runtime foundation + видимый purchase slice | #398 ∥ #399; отдельный implementation issue для purchase panel в Place на принятых #373/#358 и существующем API | #398 и #399 параллельно; purchase panel — после #399; без новой механики/API | `in-progress` (#398 done `f6defb2`; #399 PR1 done `d6871e2`, PR2–PR4/purchase pending) |
 | 2 | Мотивация + идентичность | #400 → #401; #378 параллельно; #384 → #385 | #401 после #398–#400; #385 после #384 | `pending` |
 | 3 | Initiative UX + реализация | #402, #403, #376 → #377; затем отдельные UI implementation issues: editor/profile, thoughts/return, goals | design #402/#403/#376 → #377; implementation — после принятых handoff и backend | `pending` |
 | 4 | Социальный мир + production Living Map | design #374 → #375, #379, #380, #360 → #381, #382, #389; параллельно implementation LOD1/LOD2/LOD3 + Place из принятых #391–#393/#394 | дизайн и карта — параллельно после своих входов; LOD1 → LOD2 → LOD3 → Place | `pending` |
