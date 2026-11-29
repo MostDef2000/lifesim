@@ -13,7 +13,11 @@ configured. LLM/API layers are out of this module.
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
+import hmac
 import json
+import logging
 import time
 from collections.abc import Iterable, Mapping
 
@@ -87,7 +91,12 @@ INTEREST_CATALOG = {
 
 MAX_INTERESTS = 3
 PRESET_NAME_MAX = 40
+# SQLite INTEGER is signed 64-bit: validate before any DB binding so an
+# oversized id can never reach the driver (OverflowError → 500).
+PRESET_ID_MAX = 2**63 - 1
 SOURCES = ("preset", "custom", "biography", "import")
+
+_log = logging.getLogger(__name__)
 
 # Deterministic description bands: (min, max, band).
 DESCRIPTION_BANDS = ((0, 30, "low"), (31, 69, "mid"), (70, 100, "high"))
@@ -186,6 +195,133 @@ def normalize_preset_name(name: object) -> str:
     return validate_preset_name(name).casefold()
 
 
+def parse_preset_id(value: object) -> int:
+    """Parse a custom-preset id: decimal digits, 1..2**63-1.
+
+    Single choke point for every numeric preset id (path params and
+    source-preset references) so oversized/non-numeric values fail here with
+    a client-safe ``ValueError`` instead of reaching SQLite binding.
+    Leading zeros are accepted ("007" -> 7); bools, signs, whitespace and
+    non-ASCII digits are rejected. System preset string ids are handled
+    separately by ``SYSTEM_PRESETS`` lookups and never parsed here.
+    """
+    if isinstance(value, bool):
+        raise ValueError("invalid preset id")
+    if isinstance(value, int):
+        pid = value
+    elif isinstance(value, str) and value.isascii() and value.isdigit():
+        try:
+            pid = int(value)
+        except ValueError:  # int() digit-length guard
+            raise ValueError("invalid preset id")
+    else:
+        raise ValueError("invalid preset id")
+    if not 1 <= pid <= PRESET_ID_MAX:
+        raise ValueError("invalid preset id")
+    return pid
+
+
+# --- biography draft token (031 R7: server-owned provenance) ----------------
+# Accepting a biography draft as ``source="biography"`` requires the token the
+# draft route returned WITH that draft. The token is stateless and binds the
+# exact payload (user, character, revision, axes, interests) plus an expiry,
+# signed with the app's own HMAC secret (same conventions as api.auth). A
+# client therefore cannot mint ``source="biography"`` by sending the string.
+
+DRAFT_TOKEN_VERSION = 1
+DRAFT_TOKEN_TTL_SECONDS = 600
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _b64url_decode(data: str) -> bytes:
+    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+
+
+def _draft_binding(
+    axes: object, interests: object
+) -> tuple[dict[str, int], list[str]]:
+    return validate_axes(dict(axes)), validate_interests(list(interests))
+
+
+def sign_personality_draft(
+    secret: str,
+    user_id: int,
+    character_id: str,
+    revision: int,
+    axes: Mapping[str, int],
+    interests: Iterable[str],
+    now: int | None = None,
+    ttl_seconds: int = DRAFT_TOKEN_TTL_SECONDS,
+) -> str:
+    """Sign a stateless draft token: ``b64url(payload).b64url(hmac_sha256)``.
+
+    The payload carries the version, user, character, revision, the exact
+    draft axes/interests and the expiry (canonical JSON, sorted keys). The
+    secret is never embedded, returned or logged.
+    """
+    normalized_axes, normalized_interests = _draft_binding(axes, interests)
+    issued = int(time.time() if now is None else now)
+    payload = {
+        "v": DRAFT_TOKEN_VERSION,
+        "user": int(user_id),
+        "character": str(character_id),
+        "revision": int(revision),
+        "axes": normalized_axes,
+        "interests": normalized_interests,
+        "exp": issued + int(ttl_seconds),
+    }
+    p = _b64url(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode())
+    sig = hmac.new(secret.encode(), p.encode(), hashlib.sha256).digest()
+    return f"{p}.{_b64url(sig)}"
+
+
+def verify_personality_draft(
+    secret: str,
+    token: object,
+    user_id: int,
+    character_id: str,
+    revision: int,
+    axes: Mapping[str, int] | None,
+    interests: Iterable[str] | None,
+    now: int | None = None,
+) -> bool:
+    """True only for a valid, unexpired token bound to exactly these values.
+
+    Malformed tokens, a bad signature, an expired token and any binding or
+    payload mismatch all return False (never raise): the caller answers 422
+    with zero writes.
+    """
+    try:
+        if not isinstance(token, str):
+            return False
+        p, sig = token.split(".")
+        expected = hmac.new(secret.encode(), p.encode(), hashlib.sha256).digest()
+        if not hmac.compare_digest(expected, _b64url_decode(sig)):
+            return False
+        payload = json.loads(_b64url_decode(p))
+        if not isinstance(payload, dict):
+            return False
+        if payload.get("v") != DRAFT_TOKEN_VERSION:
+            return False
+        expired_at = int(payload["exp"])
+        if expired_at < int(time.time() if now is None else now):
+            return False
+        normalized_axes, normalized_interests = _draft_binding(axes, interests)
+        return (
+            payload.get("user") == int(user_id)
+            and payload.get("character") == str(character_id)
+            and payload.get("revision") == int(revision)
+            and payload.get("axes") == normalized_axes
+            and payload.get("interests") == normalized_interests
+        )
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
 # --- deterministic description ---------------------------------------------
 
 
@@ -273,9 +409,13 @@ def project_traits(
 def _find_user_preset(session: Session | None, user_id: int | None, preset_id: object):
     if session is None or user_id is None:
         return None
+    try:
+        pid = parse_preset_id(preset_id)
+    except ValueError:
+        return None
     return (
         session.query(CharacterPersonalityPreset)
-        .filter_by(id=preset_id, user_id=user_id)
+        .filter_by(id=pid, user_id=user_id)
         .first()
     )
 
@@ -471,6 +611,20 @@ def derive_axes_from_traits(rows: object) -> dict[str, int]:
     return axes
 
 
+def _ensure_backfill_schema(session: Session) -> None:
+    """Create ONLY the #398 tables if absent (pre-#398 DB support, R9).
+
+    The backfill must run against a genuine legacy database that predates
+    these additive tables. ``checkfirst=True`` makes the call idempotent on an
+    already-migrated DB and creates no other tables; nothing here runs at app
+    startup.
+    """
+    bind = session.get_bind()
+    CharacterPersonality.__table__.create(bind=bind, checkfirst=True)
+    CharacterPersonalityPreset.__table__.create(bind=bind, checkfirst=True)
+    _log.info("personality backfill: schema ready (personality tables ensured)")
+
+
 def backfill_legacy_personality(session: Session, apply: bool = False) -> dict[str, int]:
     """Insert snapshots for characters that have none; never update rows.
 
@@ -480,6 +634,7 @@ def backfill_legacy_personality(session: Session, apply: bool = False) -> dict[s
     ``{"scanned", "inserted", "skipped", "invalid"}``; ``invalid`` counts
     characters whose derived traits fell back to neutral.
     """
+    _ensure_backfill_schema(session)
     existing_ids = {
         row[0] for row in session.query(CharacterPersonality.character_id).all()
     }
@@ -541,6 +696,7 @@ def _main(argv: list[str] | None = None) -> int:
     if args.command != "backfill":
         parser.error("unknown command")
 
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     engine = create_engine(f"sqlite:///{args.db}")
     try:
         with Session(engine) as session:

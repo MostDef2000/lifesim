@@ -14,9 +14,13 @@ Operations:
   draft>, "revision": int}
   -> {"field": ..., "value": <validated replacement>, "revision": ...}
 - {"operation": "personality", "biography": str(1..2000),
-  "revision": int>=0, "axes": {...}?, "interests": [...]?}
-  -> {"draft": {axes, interests, explanation}, "revision": <body.revision>}
-  (#398: proposal only — bound to revision, NEVER written here)
+  "character_id": str, "revision": int>=0, "axes": {...}?,
+  "interests": [...]?}
+  -> {"draft": {axes, interests, explanation}, "revision": <body.revision>,
+      "draft_token": <server-signed token binding user/character/revision/
+      draft payload/expiry>}
+  (#398: proposal only — bound to revision, NEVER written here; the token
+  is what lets the later PATCH store source="biography")
 
 Status contract: 401 unauth, 422 bad request shape, 429 rate/busy,
 502 invalid model output (unknown keys / wrong types / out-of-range /
@@ -66,9 +70,11 @@ def register_creator_routes(app, settings: Settings, session_factory: sessionmak
     )
     from app.characters.personality import (
         INTEREST_CATALOG,
+        sign_personality_draft,
         validate_axes,
         validate_interests,
     )
+    from app.db.models import Character, CharacterPersonality
 
     current_user = app.state.current_user
 
@@ -181,8 +187,11 @@ def register_creator_routes(app, settings: Settings, session_factory: sessionmak
         draft: dict | None = None
         # #398 personality operation: biography is the source text and the
         # optional axes/interests are the caller's current values (echoed
-        # into the prompt); nothing is written.
+        # into the prompt); nothing is written. ``character_id`` is required
+        # for this operation — it binds the draft (and its token) to the
+        # owning character's current personality revision.
         biography: str | None = None
+        character_id: str | None = None
         axes: dict | None = None
         interests: list | None = None
 
@@ -238,6 +247,27 @@ def register_creator_routes(app, settings: Settings, session_factory: sessionmak
                     if body.interests is not None else None)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc))
+            # #398 HOLD-3: bind the draft to the caller's OWN character and
+            # to its CURRENT personality revision. READ-ONLY — a read session
+            # is opened, never committed; nothing is written here.
+            cid = body.character_id or ""
+            if not cid:
+                raise HTTPException(
+                    status_code=422,
+                    detail="character_id is required for personality")
+            with session_factory() as session:
+                character = session.get(Character, cid)
+                # Tenant boundary: a foreign id is indistinguishable from a
+                # missing one (404, no existence leak).
+                if character is None or character.user_id != user.id:
+                    raise HTTPException(
+                        status_code=404, detail="character not found")
+                snapshot = session.get(CharacterPersonality, cid)
+                current_revision = 0 if snapshot is None else snapshot.revision
+            if current_revision != body.revision:
+                raise HTTPException(
+                    status_code=409,
+                    detail="personality revision mismatch")
             prompt = _build_personality_prompt(
                 biography, current_axes, current_interests)
             schema_hint = _PERSONALITY_SCHEMA_HINT
@@ -297,6 +327,17 @@ def register_creator_routes(app, settings: Settings, session_factory: sessionmak
                     return {
                         "draft": personality_draft,
                         "revision": body.revision,
+                        # Server-owned provenance: only this signature lets
+                        # the later PATCH store source="biography" for
+                        # exactly these axes/interests at this revision.
+                        "draft_token": sign_personality_draft(
+                            app.state.personality_draft_secret,
+                            user.id,
+                            cid,
+                            body.revision,
+                            personality_draft["axes"],
+                            personality_draft["interests"],
+                        ),
                     }
                 value = validate_field_value(
                     body.field, parse_llm_json(raw).get("value"))

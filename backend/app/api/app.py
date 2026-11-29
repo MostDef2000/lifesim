@@ -815,10 +815,11 @@ def create_app(
 
     def _owned_preset(session: Session, user: User, preset_id: str):
         """Owned preset or 404; system/foreign ids are indistinguishable."""
+        from app.characters.personality import parse_preset_id
         from app.db.models import CharacterPersonalityPreset
 
         try:
-            pid = int(preset_id)
+            pid = parse_preset_id(preset_id)
         except (TypeError, ValueError):
             raise HTTPException(status_code=404, detail="preset not found")
         row = (
@@ -2127,6 +2128,11 @@ def create_app(
         preset: Any = None
         axes: dict | None = None
         interests: list | None = None
+        # #398 HOLD-3: optional server-signed token returned by the biography
+        # draft. Valid only with manual axes/interests; a valid token is what
+        # makes source="biography" possible. No source fields exist here:
+        # provenance is never client-supplied.
+        draft_token: str | None = None
 
     @app.patch("/characters/{cid}/personality")
     def patch_character_personality(
@@ -2136,15 +2142,23 @@ def create_app(
         """Owner-only revision-checked personality save (#398 / R1, R8).
 
         Body: ``{axes, interests, revision}`` OR ``{preset, revision}``.
-        A stale revision → 409 with ZERO writes. An un-migrated character
-        (no row) accepts ``revision=0`` and lazily creates the snapshot at
-        revision 1. Success bumps revision and reprojects configured traits
-        in the same transaction; there is no no-op/toggle short-circuit.
+        An optional server-signed ``draft_token`` (returned with a biography
+        draft) is accepted ONLY with manual axes/interests: a valid token
+        stores ``source="biography"``, no token keeps ``source="custom"``.
+        A stale revision or an invalid/expired/wrong-binding token → 409/422
+        with ZERO writes. An un-migrated character (no row) accepts
+        ``revision=0`` and lazily creates the snapshot at revision 1.
+        Success bumps revision and reprojects configured traits in the same
+        transaction; there is no no-op/toggle short-circuit.
         """
+        from sqlalchemy import update
+        from sqlalchemy.exc import IntegrityError
+
         from app.characters.personality import (
             create_snapshot,
             project_traits,
             resolve_personality,
+            verify_personality_draft,
         )
         from app.db.models import CharacterPersonality
 
@@ -2159,6 +2173,12 @@ def create_app(
             raise HTTPException(
                 status_code=422,
                 detail="personality requires preset or axes+interests")
+        if body.draft_token is not None and has_preset:
+            # A draft token proves biography provenance for MANUAL values
+            # only; a preset must never be relabelled as biography.
+            raise HTTPException(
+                status_code=422,
+                detail="draft_token requires manual axes and interests")
         try:
             if has_preset:
                 resolved = resolve_personality(
@@ -2172,30 +2192,72 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
 
-        row = session.get(CharacterPersonality, cid)
-        if row is None:
-            if body.revision != 0:
+        if body.draft_token is not None:
+            if not verify_personality_draft(
+                app.state.personality_draft_secret,
+                body.draft_token,
+                user.id,
+                cid,
+                body.revision,
+                resolved["axes"],
+                resolved["interests"],
+            ):
+                # Malformed/expired/wrong-binding token → 422 BEFORE any
+                # write (this check sits ahead of the UPDATE below).
                 raise HTTPException(
-                    status_code=409, detail="personality revision mismatch")
-            create_snapshot(session, cid, resolved, now=_world_now(session))
-        else:
-            if body.revision != row.revision:
-                raise HTTPException(
-                    status_code=409, detail="personality revision mismatch")
-            row.sociability = resolved["axes"]["sociability"]
-            row.openness = resolved["axes"]["openness"]
-            row.organization = resolved["axes"]["organization"]
-            row.ambition = resolved["axes"]["ambition"]
-            row.interests = list(resolved["interests"])
-            row.source = resolved["source"]
-            row.source_preset_id = resolved["source_preset_id"]
-            row.revision = row.revision + 1
-            row.updated_at = _world_now(session)
-        project_traits(
-            session, cid, resolved["axes"],
-            state["settings"].population.trait_keys,
+                    status_code=422, detail="draft_token invalid or expired")
+            # Server-owned provenance: only a verified draft token may mark
+            # the payload as an accepted biography draft.
+            resolved["source"] = "biography"
+            resolved["source_preset_id"] = None
+
+        now_ts = _world_now(session)
+        axes = resolved["axes"]
+        result = session.execute(
+            update(CharacterPersonality)
+            .where(
+                CharacterPersonality.character_id == cid,
+                CharacterPersonality.revision == body.revision,
+            )
+            .values(
+                sociability=axes["sociability"],
+                openness=axes["openness"],
+                organization=axes["organization"],
+                ambition=axes["ambition"],
+                interests=list(resolved["interests"]),
+                source=resolved["source"],
+                source_preset_id=resolved["source_preset_id"],
+                revision=CharacterPersonality.revision + 1,
+                updated_at=now_ts,
+            )
         )
-        session.commit()
+        if result.rowcount == 1:
+            # Conditional UPDATE won: project configured traits in the SAME
+            # transaction, then commit both the snapshot and the projection.
+            project_traits(
+                session, cid, axes, state["settings"].population.trait_keys)
+            session.commit()
+            return _personality_view(session, cid)
+
+        # rowcount == 0: no row matched this revision. A stale save (row
+        # exists at another revision) and a non-zero lazy request both lose
+        # with zero writes; only "no row + revision 0" may lazily insert.
+        session.rollback()
+        if session.get(CharacterPersonality, cid) is not None or body.revision != 0:
+            raise HTTPException(
+                status_code=409, detail="personality revision mismatch")
+        try:
+            create_snapshot(session, cid, resolved, now=now_ts)
+            project_traits(
+                session, cid, axes, state["settings"].population.trait_keys)
+            session.commit()
+        except (IntegrityError, ValueError):
+            # A concurrent lazy insert won the primary-key race (IntegrityError
+            # on flush) or became visible first (create_snapshot's own guard):
+            # this caller is the loser, with zero writes and no projection.
+            session.rollback()
+            raise HTTPException(
+                status_code=409, detail="personality revision mismatch")
         return _personality_view(session, cid)
 
     class PersonalityPresetIn(BaseModel):
@@ -2249,9 +2311,12 @@ def create_app(
         """Create an account-owned named preset. Duplicate normalized name
         within the account → 409; a system preset id/name is reserved → 422.
         """
+        from sqlalchemy.exc import IntegrityError
+
         from app.characters.personality import (
             SYSTEM_PRESETS,
             normalize_preset_name,
+            parse_preset_id,
             validate_axes,
             validate_interests,
             validate_preset_name,
@@ -2283,7 +2348,7 @@ def create_app(
         if source_preset_id is not None:
             if source_preset_id not in SYSTEM_PRESETS:
                 try:
-                    source_owner_id = int(source_preset_id)
+                    source_owner_id = parse_preset_id(source_preset_id)
                 except (TypeError, ValueError):
                     raise HTTPException(
                         status_code=422, detail="unknown source preset")
@@ -2312,7 +2377,13 @@ def create_app(
             updated_at=now_ts,
         )
         session.add(row)
-        session.commit()
+        try:
+            session.commit()
+        except IntegrityError:
+            # A concurrent create won the (user_id, name_key) unique race.
+            session.rollback()
+            raise HTTPException(
+                status_code=409, detail="preset name already exists")
         return _preset_view(row)
 
     @app.patch("/personality/presets/{preset_id}")
@@ -2321,6 +2392,8 @@ def create_app(
         user: User = Depends(current_user), session: Session = Depends(db),
     ):
         """Owner-only preset edit; system/foreign ids → 404, duplicate name → 409."""
+        from sqlalchemy.exc import IntegrityError
+
         from app.characters.personality import (
             SYSTEM_PRESETS,
             normalize_preset_name,
@@ -2367,7 +2440,13 @@ def create_app(
         if interests is not None:
             row.interests = interests
         row.updated_at = _world_now(session)
-        session.commit()
+        try:
+            session.commit()
+        except IntegrityError:
+            # A concurrent rename won the (user_id, name_key) unique race.
+            session.rollback()
+            raise HTTPException(
+                status_code=409, detail="preset name already exists")
         return _preset_view(row)
 
     @app.delete("/personality/presets/{preset_id}")
@@ -2637,6 +2716,11 @@ def create_app(
     app.state.session_factory = session_factory
     app.state.current_user = current_user
     app.state.db = db
+    # #398 HOLD-3: the resolved HMAC secret lived only inside this factory
+    # until now. The personality draft route signs a stateless provenance
+    # token with it and the PATCH verifies it. Kept in memory only — never
+    # logged, never persisted.
+    app.state.personality_draft_secret = get_secret(settings)
 
     # ---------- Admin (M8, §82-86) ----------
 
