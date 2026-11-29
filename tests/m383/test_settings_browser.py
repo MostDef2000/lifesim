@@ -227,6 +227,20 @@ class _CDP:
         return out
 
 
+def _product_errors(errors):
+    """Drop ONLY fixture-environment network noise, never product errors.
+
+    The static fixture has no favicon and no backend WebSocket, so Chromium
+    logs a 404 for each. Those are properties of the harness, not of #383.
+    Every exception, console.error and other log error still fails the gate.
+    """
+    return [
+        e for e in errors
+        if "favicon.ico" not in e
+        and not ("WebSocket connection to" in e and "404" in e)
+    ]
+
+
 def _make_handler(web_root, fs_root):
     class Handler(SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
@@ -400,7 +414,7 @@ def test_settings_screen_in_chromium(tmp_path, width, height):
                 # hero + the five content sections
                 " && document.querySelectorAll('.settings-shell section').length === 6"
             )
-            boot_errors = sess.errors_since(mark_boot)
+            boot_errors = _product_errors(sess.errors_since(mark_boot))
             assert boot_errors == [], (width, boot_errors)
 
             overflow = sess.js(
@@ -479,7 +493,7 @@ def test_settings_screen_in_chromium(tmp_path, width, height):
             sess.wait_js(
                 "!!document.querySelector('.settings-shell')"
                 " && !!document.querySelector('.settings-return-link')")
-            reload_errors = sess.errors_since(mark_reload)
+            reload_errors = _product_errors(sess.errors_since(mark_reload))
             assert reload_errors == [], (width, reload_errors)
             assert sess.js(
                 "!!document.querySelector(\"input[name='settings-preset']"
@@ -579,7 +593,7 @@ def test_settings_screen_in_chromium(tmp_path, width, height):
             # Drain pending CDP events, then require ZERO errors of every
             # category across the whole run — not only uncaught exceptions.
             sess.js("1")
-            all_errors = sess.errors_since(0)
+            all_errors = _product_errors(sess.errors_since(0))
             assert all_errors == [], (width, all_errors)
     finally:
         process.terminate()
