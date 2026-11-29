@@ -3435,6 +3435,22 @@ button.danger:hover { background: #93301f; }
   flex-wrap: wrap;
   margin-top: 10px;
 }
+/* #383: the navigation-only return control in the hero band — a hash link
+   (ctxBackHash → #/world, one dispatch through route()); it never sends a
+   movement command, so the current LOD and map focus stay untouched. */
+.settings-shell .settings-return { margin-top: 12px; }
+.settings-shell .settings-return-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--w-line);
+  border-radius: 999px;
+  background: var(--w-panel-deep);
+  color: var(--w-text);
+  text-decoration: none;
+}
+.settings-shell .settings-return-link:hover { border-color: var(--w-accent); }
 
 @media (max-width: 640px) {
   .settings-shell .settings-hero { padding: 16px; }

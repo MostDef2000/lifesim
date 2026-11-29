@@ -9114,17 +9114,30 @@ function renderSettings() {
       el("div", { class: "muted settings-note" }, "В игре пока нет звукового движка")));
 
   // Сохранение: what persists (settings, this browser) and what does not
-  // (game progress — server; cross-device sync — nothing).
-  const secStorage = el("section", { class: "panel", tabindex: "-1" },
+  // (game progress — server; cross-device sync — nothing). #383: the body is
+  // built by a factory so the section can be re-rendered IN PLACE after each
+  // change — a localStorage write denial flips persistSettings()'s
+  // sessionOnly flag, and the truthful line becomes visible immediately,
+  // while the focused control above it is never replaced or blurred. The
+  // section NODE itself stays stable (the section guide holds its reference).
+  const buildStorageContent = () => [
     el("h2", {}, "Сохранение"),
-    el("div", {}, "Настройки сохраняются автоматически в этом браузере"),
+    st.sessionOnly ? el("div", { class: "muted settings-note" },
+      "Применено только в этой сессии — браузер не дал сохранить настройки")
+      : el("div", {}, "Настройки сохраняются автоматически в этом браузере"),
     el("div", { class: "muted settings-note" },
       "Это не сохранение игры — прогресс хранится на сервере"),
     el("div", { class: "muted settings-note" }, "Синхронизация между устройствами — недоступна"),
-    st.sessionOnly ? el("div", { class: "muted settings-note" },
-      "Применено только в этой сессии — браузер не дал сохранить настройки") : null,
     el("div", { class: "settings-actions" },
-      el("button", { type: "button", onclick: () => resetSettings() }, "Сбросить")));
+      el("button", { type: "button", onclick: () => resetSettings() }, "Сбросить")),
+  ];
+  const secStorage = el("section",
+    { class: "panel", tabindex: "-1", "data-settings-storage": "" },
+    ...buildStorageContent());
+  const refreshSettingsStorage = () => {
+    const current = document.querySelector("[data-settings-storage]");
+    if (current) current.replaceChildren(...buildStorageContent());
+  };
 
   // Numbered section guide — the creator-guide pattern (#78): scrollIntoView
   // + focus, NO hash assignment (the m120/m162 hash counts stay put), and
@@ -9154,12 +9167,27 @@ function renderSettings() {
         el("h1", {}, "Настройки"),
         el("p", { class: "settings-intro" },
           "Графика, масштаб интерфейса и движение — всё применяется сразу."),
-        sectionGuide),
+        sectionGuide,
+        // #383: navigation-only return — plain hash link (ctxBackHash →
+        // #/world), one dispatch through route(); it never moves the hero
+        // and holds no old position, so the map keeps its current LOD.
+        el("div", { class: "settings-return" },
+          el("a", { class: "settings-return-link", href: ctxBackHash() },
+            "← Вернуться на карту"))),
       secGraphics,
       secInterface,
       secMotion,
       secSound,
       secStorage));
+
+  // #383: every applied change (preset radio, motion toggle, scale slider)
+  // re-renders the Сохранение section in place, so a denied write is
+  // reported immediately without rebuilding the focused control.
+  const shell = app.querySelector(".settings-shell");
+  if (shell) {
+    shell.addEventListener("change", refreshSettingsStorage);
+    shell.addEventListener("input", refreshSettingsStorage);
+  }
 }
 
 /* ---------- profile (§77; #67 increment 1 — read-model hero + cards) ---------- */
