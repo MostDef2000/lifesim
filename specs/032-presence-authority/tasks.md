@@ -1,10 +1,10 @@
 # 032 — Tasks: presence/authority (#399), PR1–PR4
 
-**Статус:** `PR1 in-progress`; PR2–PR4 `pending`. База `b812c2d6ba294121d597096f33561dc11734c28b`, ветка `specs/399-presence-inventory`, 2026-11-29.
+**Статус:** `PR1 done`; PR2–PR4 `pending`. База `b812c2d6ba294121d597096f33561dc11734c28b`, PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d`, 2026-11-29.
 
 Легенда: `pending` — не начато; `in-progress` — выполняется; `done` — подтверждено observed evidence (команда + base/head SHA + вывод); `blocked` — внешний блокер. Задача не становится `done` по памяти. PR1 закрывается только после инвентарного теста, полного гейта, независимого review и CI/merge evidence.
 
-## PR1 — контракт и инвентарь писателей (in-progress)
+## PR1 — контракт и инвентарь писателей (done)
 
 | ID | Задача | Статус | Acceptance |
 |---|---|---|---|
@@ -14,8 +14,8 @@
 | P1-04 | `tests/m399/test_writer_inventory.py`: exact inventory, declaration, status contract, indirect modules, self-test | `done` | A07 |
 | P1-05 | Фокусный прогон + ruff на PR1-артефактах | `done` | A07 |
 | P1-06 | Полный гейт `bash scripts/check.sh` на final head | `done` | A07, регресс | `2084 passed, 2 skipped, 13 deselected` |
-| P1-07 | Независимый review, CI `gate`/`gitleaks`/`pip-audit`, protected-action validator | `in-progress` | A07 | peer PASS; CI/validator ожидают PR head |
-| P1-08 | Merge PR1 и evidence ledger (base/head SHA) | `pending` | R01 | после CI/validator |
+| P1-07 | Независимый review, CI `gate`/`gitleaks`/`pip-audit`, protected-action validator | `done` | A07 | peer PASS; CI #424 зелёный после rerun флейка; validator APPROVE |
+| P1-08 | Merge PR1 и evidence ledger (base/head SHA) | `done` | R01 | PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d` |
 
 ## PR2 — dormant storage + lease-сервис (pending)
 
@@ -79,7 +79,7 @@ git status --short
 | 1 | фокус | `tests/m399/test_writer_inventory.py` → 5 passed |
 | 1 | lint | `ruff check tests/m399/test_writer_inventory.py` → All checks passed |
 | 1 | полный гейт | `bash scripts/check.sh` → 2084 passed, 2 skipped, 13 deselected |
-| 1 | review / CI / merge | peer PASS; CI/validator/merge `pending` |
+| 1 | review / CI / merge | peer PASS; CI #424 success (gate rerun после Chromium-port флейка); validator APPROVE; merge `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d` |
 | 2–4 | всё | `pending` |
 
 ## Definition of Done (PR1)
@@ -91,5 +91,5 @@ git status --short
 - [x] Ограничения инвентаря записаны в spec §5.1 и docstring теста.
 - [x] Блокеры B1–B4 записаны в spec §8 и plan §5.
 - [x] `bash scripts/check.sh` зелёный на final head (2084 passed, 2 skipped).
-- [ ] Независимый review и CI зелёные; merge выполнен оркестратором после `commit approved`.
-- [ ] PR2–PR4 не начаты; production cutover/deploy явно вне scope.
+- [x] Независимый review и CI зелёные; merge выполнен оркестратором после `commit approved`.
+- [x] PR2–PR4 не начаты; production cutover/deploy явно вне scope.
