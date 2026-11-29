@@ -1,0 +1,133 @@
+# 030 — Tasks: delivery roadmap, волны 0–6
+
+Легенда статусов: `pending` — не выполнено; `in-progress` — выполняется; `done` — выполнено и подтверждено evidence; `blocked` — внешний блокер; `deferred` — отложено владельцем. Статус волны меняется только строкой ledger, не фактом закрытия issue.
+
+## Волна 0 — bookkeeping (done)
+
+| ID | Задача | Статус | Evidence / verification |
+|---|---|---|---|
+| W0-01 | Закрыть #367 (реализован) | `done` | CLOSED + комментарий; PR #407 → `35f48026` |
+| W0-02 | Закрыть #368 (реализован) | `done` | CLOSED + комментарий; PR #408 → `136137ca` |
+| W0-03 | Закрыть #369 (реализован) | `done` | CLOSED + комментарий; PR #409 → `d5f2f38` |
+| W0-04 | Закрыть #383 (реализован и задеплоен) | `done` | CLOSED; дизайн `f8d3066`; production PR #418 → `42ff5b5`; deploy run `46219403152`; пробы `health=ok docs=404 static=200` |
+| W0-05 | Закрыть #397 (контракт смержен) | `done` | уже был CLOSED; PR #406 → `8c684bca`; `specs/026-living-personality/*` |
+| W0-06 | Закрыть принятый дизайн #354 | `done` | CLOSED + комментарий; #353 evidence |
+| W0-07 | Закрыть принятый дизайн #363 | `done` | CLOSED + комментарий; `unified-ui/363-ui-components.svg` |
+| W0-08 | Закрыть принятый дизайн #387 | `done` | CLOSED + комментарий; `nordic-coastal/387-master-style.svg` |
+| W0-09 | Закрыть принятый дизайн #356 | `done` | CLOSED + комментарий; PR #412 → `f68aabe` |
+| W0-10 | Закрыть принятый дизайн #357 | `done` | CLOSED + комментарий; `unified-ui` storyboard |
+| W0-11 | Закрыть принятый дизайн #359 | `done` | CLOSED + комментарий; PR #413 → `da00a583` |
+| W0-12 | Закрыть принятый дизайн #364 | `done` | CLOSED + комментарий; `unified-ui/364-navigation.svg` |
+| W0-13 | Закрыть принятый дизайн #365 | `done` | CLOSED + комментарий; переделанный пилот принят |
+| W0-14 | Закрыть принятый дизайн #366 | `done` | CLOSED + комментарий; `unified-ui/366-items.svg` |
+| W0-15 | Закрыть принятый дизайн #372 | `done` | CLOSED + комментарий; `unified-ui/372-appearance.svg` |
+| W0-16 | Закрыть принятый дизайн #386 | `done` | CLOSED + комментарий; `nordic-coastal` item language |
+| W0-17 | Закрыть принятый дизайн #388 | `done` | CLOSED + комментарий; PR #414 → `77f2852d` |
+| W0-18 | Закрыть принятый дизайн #394 | `done` | CLOSED + комментарий; `unified-ui/394-place.svg` |
+| W0-19 | Закрыть принятый дизайн #391 | `done` | CLOSED + комментарий; Living Map LOD3 |
+| W0-20 | Закрыть принятый дизайн #392 | `done` | CLOSED + комментарий; Living Map LOD2 |
+| W0-21 | Закрыть принятый дизайн #393 | `done` | CLOSED + комментарий; Living Map LOD1 |
+| W0-22 | Оставить #370 открытым (пробел viewport/focus/screenshots) | `done` | `OPEN`; пробел в `specs/029-pilot-acceptance/tasks.md` |
+| W0-23 | Закрыть устаревший PR #371 | `done` | #371 CLOSED как superseded; #407 MERGED |
+| W0-24 | Обновить тело #396: #397 merged, не open | `done` | тело: #397 `[x]` merged `8c684bca`; PR #406 (merged) |
+| W0-25 | Создать roadmap spec | `done` | `specs/030-delivery-roadmap/{spec,plan,tasks}.md`; readback PASS |
+| W0-26 | Заполнить Wave 0 evidence ledger | `done` | таблица ниже заполнена |
+
+## Wave 0 evidence
+
+| Поле | Значение |
+|---|---|
+| Волна / статус | 0 / `done` |
+| Дата | 2026-11-29 |
+| База | `7c2fd605fe30edfc67bd74fe10b426e103c4dc5a` |
+| Head | `7c2fd605fe30edfc67bd74fe10b426e103c4dc5a` (ветка до коммита; финальный SHA — после merge) |
+| Закрытые completed | #367/#368/#369/#383; ранее — #397/#355/#373/#358 |
+| Закрытые принятые дизайны | #354/#363/#387/#356/#357/#359/#364/#365/#366/#372/#386/#388/#394/#391/#392/#393 |
+| #370 | OPEN; real viewport/focus/screenshots gap |
+| PR #371 | CLOSED; superseded by merged #407 |
+| #396 | тело обновлено: #397 merged `8c684bca`, PR #406 merged |
+| Снимок open issues | 25 после волны 0 (было 41); не фиксированная истина |
+| Проверки | `git diff --check`; `git status --short`; readback трёх файлов |
+
+## Волна 1 — P0 runtime foundation + видимый purchase slice
+
+**Статус волны:** `pending`. Требует отдельного конкретного scope + `commit approved`.
+
+| Order | Issue | Зависимость | Done condition |
+|---|---|---|---|
+| 1 | #398 — личность, пресеты, шкалы, интересы, биография, custom | параллельно с #399 | runtime-фундамент реализован; P01–P03 evidence |
+| 1 | #399 — presence/lease и единый арбитр инициативы | параллельно с #398 | A01–A09/E01/E02/R01 evidence; без обходов арбитра |
+| 2 | новый bounded implementation issue — purchase panel в Place | после #399; принятые #373/#358; существующий API | панель показывает price/итог/баланс/статус/журнал, состояния before→accepted→active→completed/refused; вещь и баланс меняются только после confirmed; browser evidence |
+
+**Done condition волны:** #398/#399 закрыты с acceptance evidence; purchase panel реализован и принят без новой механики/API; номер implementation issue зафиксирован в ledger.
+
+## Волна 2 — мотивация + идентичность
+
+**Статус волны:** `pending`. Требует отдельного конкретного scope + `commit approved`.
+
+| Order | Issue | Зависимость | Done condition |
+|---|---|---|---|
+| 1 | #400 — желания персонажа и независимые цели игрока | после #398; интеграция с #399 | M02/M03 evidence; goals и wishes разделены |
+| 2 | #401 — мотивационный планировщик и локальный ИИ | после #398–#400 | M01/M04 evidence; deterministic fallback; rate cap |
+| 1 | #378 — Профиль (дизайн) | параллельно | принятый профиль по семантике #397 |
+| 2 | #384 → #385 — Вход → Создание персонажа (дизайн) | #385 после #384 | принятая доигровая ветка без игрового HUD |
+
+**Done condition волны:** #400/#401 закрыты с evidence; #378/#384/#385 приняты и закрыты; будущая реализация — отдельные bounded issues.
+
+## Волна 3 — initiative UX + реализация
+
+**Статус волны:** `pending`. Требует отдельного конкретного scope + `commit approved`.
+
+| Order | Issue | Зависимость | Done condition |
+|---|---|---|---|
+| 1 | #402 — дизайн мыслей над персонажем | семантика #397/#400 | принят один bubble, до 3 предложений, без режимов |
+| 1 | #403 — дизайн возвращения и сводки | семантика #397/#399 | принят snapshot + cursor interval, честный downtime |
+| 1→2 | #376 → #377 — Дела → Цель (дизайн) | после #400 | приняты дела/цели без обязательных квестов |
+| 3 | новые bounded UI issues: editor/profile | после #398 и принятых #378/#385 | редактор/профиль реализованы, browser evidence |
+| 3 | новые bounded UI issues: thoughts/return | после #402/#403 и #399 | мысли/возвращение реализованы, browser evidence |
+| 3 | новые bounded UI issues: goals | после #400/#401 и #377 | цели/желания реализованы, browser evidence |
+
+**Done condition волны:** #402/#403/#376/#377 приняты и закрыты; три implementation-направления реализованы отдельными PR с evidence; дубли #367–#370 не созданы.
+
+## Волна 4 — социальный мир + production Living Map
+
+**Статус волны:** `pending`. Требует отдельного конкретного scope + `commit approved`.
+
+| Order | Issue | Зависимость | Done condition |
+|---|---|---|---|
+| 1→2 | #374 → #375 — Люди → Чат (дизайн) | после волны 3 | приняты люди/чат |
+| 1 | #379 — Дом (дизайн) | после #378 | принят дом |
+| 1 | #380 — Карьера (дизайн) | после #378 | принята карьера |
+| 1→2 | #360 → #381 — визуальная история → События | после эталонов | приняты история/события |
+| 1 | #382 — Внешний мир / поездки (дизайн) | после волны 3 | принят внешний мир |
+| 1 | #389 — реальные Flux style frames | после эталонов | приняты frames и правила отбраковки |
+| 2 | Living Map LOD1 из #393 | параллельно дизайну | реализован остров; один world coordinate space |
+| 3 | Living Map LOD2 из #392 | после LOD1 | реализован район, наследует LOD1 |
+| 4 | Living Map LOD3 из #391 | после LOD2 | реализовано поселение с фактическими anchors |
+| 5 | Place из #394 | после LOD3 | единый экран осмотра/сцен/действий; MOVE только в конкретную локацию |
+
+**Done condition волны:** дизайн-issues приняты и закрыты; LOD1→LOD2→LOD3→Place реализованы bounded issues с browser evidence; карта не меняет симуляцию.
+
+## Волна 5 — интеграция и приёмка
+
+**Статус волны:** `pending`. Требует отдельного конкретного scope + `commit approved`.
+
+| Order | Issue | Зависимость | Done condition |
+|---|---|---|---|
+| 1 | #405 — полная матрица #396 | после реализаций волн 1–4 | все acceptance ID #397 имеют evidence; CI/browser/migration-rollback |
+| 1 | #390 — полный интерактивный атлас | после дизайна волн 1–4 | 16 статических маршрутов + динамический Place + три LOD; desktop/mobile и негативные сценарии |
+| 2 | #370 — реальная браузерная приёмка пилота | если не закрыт раньше | viewport 1440×900/390×844, keyboard/focus, overflow, screenshots |
+
+**Done condition волны:** #405/#390 закрыты с evidence; #370 закрыт реальной браузерной приёмкой или явно перенесён с причиной; атлас не объявляется production-кодом.
+
+## Волна 6 — post-MVP расширения
+
+**Статус волны:** `pending`. Требует отдельного конкретного scope + `commit approved`.
+
+| Order | Issue | Зависимость | Done condition |
+|---|---|---|---|
+| 1 | #404 — каталог реальных занятий и план расширения песочницы | после #401 | принят каталог; не блокирует MVP |
+| 2 | bounded creative/social pilots | после #401/#404 | каждый pilot — отдельный scope/PR с evidence |
+| 3 | дальнейшие implementation issues | после принятых handoff | bounded issues без дублей; отдельный admission |
+
+**Done condition волны:** #404 принят; каждый pilot/implementation issue закрыт с evidence; post-MVP не смешивается с приёмкой MVP.
