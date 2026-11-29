@@ -155,6 +155,65 @@ class CharacterTrait(Base):
     trait_key = Column(String, nullable=False)
     value = Column(Integer, nullable=False)
 
+# 8a. character_personality (#398 / 031): canonical 1:1 personality snapshot.
+# Additive table only: create_all creates it (app.py _lifespan) and the
+# bootstrap, no alembic, SchemaMeta stays 0.15.0. PK-is-FK on characters.id
+# exactly like CharacterProfile/CharacterAppearance. Legacy characters
+# without a row read as neutral (revision 0) from the read path — the
+# backfill CLI inserts their missing rows; nothing is written implicitly.
+# Legacy traits stay a derived projection (R8), never the canonical source.
+class CharacterPersonality(Base):
+    __tablename__ = "character_personality"
+    character_id = Column(String, ForeignKey("characters.id"), primary_key=True)
+    schema_version = Column(Integer, nullable=False, default=1)
+    sociability = Column(Integer, nullable=False)
+    openness = Column(Integer, nullable=False)
+    organization = Column(Integer, nullable=False)
+    ambition = Column(Integer, nullable=False)
+    interests = Column(JSON, nullable=False, default=list)
+    source = Column(String, nullable=False)  # preset|custom|biography|import
+    source_preset_id = Column(String, nullable=True)
+    internal_model = Column(JSON, nullable=True)
+    model_version = Column(Integer, nullable=False, default=1)
+    rules_version = Column(Integer, nullable=False, default=1)
+    revision = Column(Integer, nullable=False, default=1)
+    created_at = Column(Integer, nullable=False, default=0)
+    updated_at = Column(Integer, nullable=False, default=0)
+    __table_args__ = (
+        CheckConstraint("sociability BETWEEN 0 AND 100"),
+        CheckConstraint("openness BETWEEN 0 AND 100"),
+        CheckConstraint("organization BETWEEN 0 AND 100"),
+        CheckConstraint("ambition BETWEEN 0 AND 100"),
+    )
+
+
+# 8b. character_personality_presets (#398 / 031): account-owned named
+# presets. System presets are code constants (personality.SYSTEM_PRESETS),
+# never rows here — they therefore cannot be changed/deleted via API.
+# Unique normalized name per account. Additive table only.
+class CharacterPersonalityPreset(Base):
+    __tablename__ = "character_personality_presets"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    name = Column(String(40), nullable=False)
+    name_key = Column(String(40), nullable=False)  # trim+casefold
+    sociability = Column(Integer, nullable=False)
+    openness = Column(Integer, nullable=False)
+    organization = Column(Integer, nullable=False)
+    ambition = Column(Integer, nullable=False)
+    interests = Column(JSON, nullable=False, default=list)
+    source_preset_id = Column(String, nullable=True)
+    created_at = Column(Integer, nullable=False, default=0)
+    updated_at = Column(Integer, nullable=False, default=0)
+    __table_args__ = (
+        UniqueConstraint("user_id", "name_key"),
+        CheckConstraint("sociability BETWEEN 0 AND 100"),
+        CheckConstraint("openness BETWEEN 0 AND 100"),
+        CheckConstraint("organization BETWEEN 0 AND 100"),
+        CheckConstraint("ambition BETWEEN 0 AND 100"),
+    )
+
+
 # 9. character_needs
 class CharacterNeeds(Base):
     __tablename__ = "character_needs"

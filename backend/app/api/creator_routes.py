@@ -13,6 +13,10 @@ Operations:
 - {"operation": "variant", "field": <draft key>, "draft": <full current
   draft>, "revision": int}
   -> {"field": ..., "value": <validated replacement>, "revision": ...}
+- {"operation": "personality", "biography": str(1..2000),
+  "revision": int>=0, "axes": {...}?, "interests": [...]?}
+  -> {"draft": {axes, interests, explanation}, "revision": <body.revision>}
+  (#398: proposal only — bound to revision, NEVER written here)
 
 Status contract: 401 unauth, 422 bad request shape, 429 rate/busy,
 502 invalid model output (unknown keys / wrong types / out-of-range /
@@ -48,6 +52,7 @@ def register_creator_routes(app, settings: Settings, session_factory: sessionmak
 
     from app.ai.transports import build_transport
     from app.characters.creator import (
+        BIOGRAPHY_MAX,
         DRAFT_FIELDS,
         IDEA_MAX,
         MAX_RESPONSE_CHARS,
@@ -58,6 +63,11 @@ def register_creator_routes(app, settings: Settings, session_factory: sessionmak
         validate_draft,
         validate_field_value,
         variant_schema_hint,
+    )
+    from app.characters.personality import (
+        INTEREST_CATALOG,
+        validate_axes,
+        validate_interests,
     )
 
     current_user = app.state.current_user
@@ -101,14 +111,80 @@ def register_creator_routes(app, settings: Settings, session_factory: sessionmak
             return app.state.llm_transport_factory()
         return build_transport(settings.llm)
 
+    # ---------- personality draft (#398 / 031 R7) ----------
+    # The canonical module (characters/personality.py) owns the axes,
+    # catalog and validation; this layer only composes the prompt and
+    # strictly re-validates the model proposal. A draft is NEVER an
+    # authority: it is bound to the caller's revision and writing it is a
+    # separate revision-checked PATCH.
+    _PERSONALITY_EXPLANATION_MAX = 1000
+    _PERSONALITY_SCHEMA_HINT = (
+        'a JSON object with exactly these keys: axes (object with integer '
+        'sociability, openness, organization, ambition, each 0-100), '
+        'interests (array of 0-3 unique ids from the provided catalog), '
+        'explanation (Russian string, ≤1000 chars)'
+    )
+
+    def _build_personality_prompt(biography, axes, interests):
+        catalog = ", ".join(INTEREST_CATALOG)
+        if axes is not None:
+            current = "Current axes: " + ", ".join(
+                f"{key}={value}" for key, value in axes.items())
+        else:
+            current = "Current axes: not set"
+        current_interests = (
+            "Current interests: " + ", ".join(interests)
+            if interests else "Current interests: none")
+        return (
+            "You are a personality analyst for a fiction life-simulation "
+            "game. Propose structured personality axes and interests from "
+            "the player's OWN biography. Never invent education, gender, "
+            "profession, birthplace or past events.\n\n"
+            f"Biography: {biography}\n"
+            f"{current}\n{current_interests}\n"
+            "Axis meanings: sociability (need for contact), openness "
+            "(novelty), organization (planning), ambition (goal drive); "
+            "each integer 0-100, 50 is neutral.\n"
+            f"Available interest ids (choose 0-3 unique): {catalog}\n\n"
+            "Reply with STRICT JSON only (no markdown, no commentary) "
+            "carrying EXACTLY these keys:\n"
+            '- "axes": {sociability, openness, organization, ambition}\n'
+            '- "interests": array of 0-3 unique catalog ids\n'
+            '- "explanation": short RUSSIAN rationale, ≤1000 chars'
+        )
+
+    def _validate_personality_draft(data) -> dict:
+        """Strict schema: exactly axes/interests/explanation, no extras."""
+        if not isinstance(data, dict):
+            raise ValueError("draft must be a JSON object")
+        if set(data) != {"axes", "interests", "explanation"}:
+            raise ValueError(
+                "draft must contain exactly axes, interests, explanation")
+        explanation = data["explanation"]
+        if not isinstance(explanation, str) or (
+                len(explanation) > _PERSONALITY_EXPLANATION_MAX):
+            raise ValueError(
+                f"explanation must be a string ≤{_PERSONALITY_EXPLANATION_MAX} chars")
+        return {
+            "axes": validate_axes(data["axes"]),
+            "interests": validate_interests(data["interests"]),
+            "explanation": explanation,
+        }
+
     class DraftIn(BaseModel):
-        # One body model for both operations (discriminated by
+        # One body model for all operations (discriminated by
         # ``operation``); irrelevant fields stay None per operation.
         operation: str
         idea: str | None = None
         revision: int = 0
         field: str | None = None
         draft: dict | None = None
+        # #398 personality operation: biography is the source text and the
+        # optional axes/interests are the caller's current values (echoed
+        # into the prompt); nothing is written.
+        biography: str | None = None
+        axes: dict | None = None
+        interests: list | None = None
 
     @app.post("/characters/draft")
     def create_draft(body: DraftIn, user=Depends(current_user)):
@@ -145,9 +221,30 @@ def register_creator_routes(app, settings: Settings, session_factory: sessionmak
                 raise HTTPException(status_code=422, detail=str(exc))
             prompt = build_variant_prompt(body.field, draft)
             schema_hint = variant_schema_hint()
+        elif operation == "personality":
+            biography = (body.biography or "").strip()
+            if not biography or len(biography) > BIOGRAPHY_MAX:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"biography must be 1..{BIOGRAPHY_MAX} chars")
+            if body.revision < 0:
+                raise HTTPException(
+                    status_code=422, detail="revision must be >= 0")
+            try:
+                current_axes = (
+                    validate_axes(body.axes) if body.axes is not None else None)
+                current_interests = (
+                    validate_interests(body.interests)
+                    if body.interests is not None else None)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc))
+            prompt = _build_personality_prompt(
+                biography, current_axes, current_interests)
+            schema_hint = _PERSONALITY_SCHEMA_HINT
         else:
             raise HTTPException(
-                status_code=422, detail="operation must be generate|variant")
+                status_code=422,
+                detail="operation must be generate|variant|personality")
 
         # ---------- single-flight (per user + per process) ----------
         # _process_busy is REBOUND here, and it lives in THIS enclosing
@@ -194,6 +291,13 @@ def register_creator_routes(app, settings: Settings, session_factory: sessionmak
                 if operation == "generate":
                     draft = validate_draft(parse_llm_json(raw))
                     return {"draft": draft, "revision": body.revision}
+                if operation == "personality":
+                    personality_draft = _validate_personality_draft(
+                        parse_llm_json(raw))
+                    return {
+                        "draft": personality_draft,
+                        "revision": body.revision,
+                    }
                 value = validate_field_value(
                     body.field, parse_llm_json(raw).get("value"))
                 return {

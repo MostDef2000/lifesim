@@ -358,6 +358,10 @@ def create_app(
         # custom_clothing → no `_presentation` metadata).
         outfit_mode: str = "auto"
         custom_clothing: str | None = None
+        # #398: optional structured personality — {"preset": id} OR
+        # {"axes": {...}, "interests": [...]}; absent -> neutral. Resolved
+        # and validated by create_player_character before any write.
+        personality: dict | None = None
 
     class MeOut(BaseModel):
         id: int
@@ -451,6 +455,8 @@ def create_app(
             CharacterHealth,
             CharacterJob,
             CharacterNeeds,
+            CharacterPersonality,
+            CharacterPersonalityPreset,
             CharacterProfile,
             CharacterTask,
             CharacterTrait,
@@ -481,6 +487,12 @@ def create_app(
         # admin_audit_log rows; review ses_ee064 Finding 1).
         session.query(AdminAuditLog).filter(
             AdminAuditLog.admin_user_id == user.id
+        ).delete(synchronize_session=False)
+        # #398: character_personality_presets.user_id is a NOT NULL FK to
+        # users — account-owned presets must go before the user row, also
+        # when the user owns no characters.
+        session.query(CharacterPersonalityPreset).filter(
+            CharacterPersonalityPreset.user_id == user.id
         ).delete(synchronize_session=False)
         # dialogue_sessions.user_id is a NOT NULL FK to users — scope sessions
         # to the user (plus their characters) unconditionally, not just when
@@ -599,6 +611,11 @@ def create_app(
             session.query(CharacterTrait).filter(
                 CharacterTrait.character_id.in_(cids)
             ).delete(synchronize_session=False)
+            # #398: character_personality.character_id is a NOT NULL FK child
+            # (PK-is-FK) — delete the snapshots before their characters.
+            session.query(CharacterPersonality).filter(
+                CharacterPersonality.character_id.in_(cids)
+            ).delete(synchronize_session=False)
 
             # 5) the characters themselves (audit rows for this user were
             # already removed unconditionally in step 0)
@@ -683,6 +700,7 @@ def create_app(
                 name=body.name.strip(), sex=body.sex, age=body.age,
                 game_timestamp=0,
                 looks=looks or None, biography=biography or None,
+                personality=body.personality,
             )
         except ValueError as exc:
             detail = str(exc)
@@ -736,6 +754,81 @@ def create_app(
         if character.user_id != user.id:
             raise HTTPException(status_code=403, detail="not your character")
         return character
+
+    def _personality_view(session: Session, cid: str) -> dict:
+        """Owner-only personality read model (#398 / 031 R10).
+
+        A missing row (un-migrated legacy character) reads as neutral
+        revision 0 and is NEVER created here. The description is recomputed
+        deterministically from the axes/interests on every read.
+        """
+        from app.characters.personality import NEUTRAL_AXES, describe_personality
+        from app.db.models import CharacterPersonality
+
+        row = session.get(CharacterPersonality, cid)
+        if row is None:
+            axes = dict(NEUTRAL_AXES)
+            interests: list[str] = []
+            meta = {
+                "source": None, "source_preset_id": None,
+                "schema_version": 1, "model_version": 1,
+                "rules_version": 1, "revision": 0,
+            }
+        else:
+            axes = {
+                "sociability": row.sociability,
+                "openness": row.openness,
+                "organization": row.organization,
+                "ambition": row.ambition,
+            }
+            interests = list(row.interests or [])
+            meta = {
+                "source": row.source,
+                "source_preset_id": row.source_preset_id,
+                "schema_version": row.schema_version,
+                "model_version": row.model_version,
+                "rules_version": row.rules_version,
+                "revision": row.revision,
+            }
+        return {
+            "axes": axes,
+            "interests": interests,
+            "description": describe_personality(axes, interests),
+            **meta,
+        }
+
+    def _preset_view(row) -> dict:
+        """Account-owned preset read model (#398 / 031 R5)."""
+        return {
+            "id": row.id,
+            "name": row.name,
+            "axes": {
+                "sociability": row.sociability,
+                "openness": row.openness,
+                "organization": row.organization,
+                "ambition": row.ambition,
+            },
+            "interests": list(row.interests or []),
+            "source_preset_id": row.source_preset_id,
+            "readonly": False,
+        }
+
+    def _owned_preset(session: Session, user: User, preset_id: str):
+        """Owned preset or 404; system/foreign ids are indistinguishable."""
+        from app.db.models import CharacterPersonalityPreset
+
+        try:
+            pid = int(preset_id)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=404, detail="preset not found")
+        row = (
+            session.query(CharacterPersonalityPreset)
+            .filter_by(id=pid, user_id=user.id)
+            .first()
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="preset not found")
+        return row
 
     @app.get("/characters/{cid}/tasks")
     def get_character_tasks(
@@ -2015,6 +2108,9 @@ def create_app(
                     .all()
                 )
             ]
+            # #398: owner-only structured personality (legacy `traits` stays
+            # above for compatibility).
+            out["personality"] = _personality_view(session, cid)
             health = (
                 session.query(CharacterHealth).filter_by(character_id=cid).first()
             )
@@ -2024,6 +2120,267 @@ def create_app(
                 }
         return out
 
+    # ---------- #398: personality (031 R1/R5/R7/R10) ----------
+
+    class PersonalityPatchIn(BaseModel):
+        revision: int
+        preset: Any = None
+        axes: dict | None = None
+        interests: list | None = None
+
+    @app.patch("/characters/{cid}/personality")
+    def patch_character_personality(
+        cid: str, body: PersonalityPatchIn,
+        user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        """Owner-only revision-checked personality save (#398 / R1, R8).
+
+        Body: ``{axes, interests, revision}`` OR ``{preset, revision}``.
+        A stale revision → 409 with ZERO writes. An un-migrated character
+        (no row) accepts ``revision=0`` and lazily creates the snapshot at
+        revision 1. Success bumps revision and reprojects configured traits
+        in the same transaction; there is no no-op/toggle short-circuit.
+        """
+        from app.characters.personality import (
+            create_snapshot,
+            project_traits,
+            resolve_personality,
+        )
+        from app.db.models import CharacterPersonality
+
+        _owned_character(session, user, cid)
+        has_preset = body.preset is not None
+        has_axes = body.axes is not None or body.interests is not None
+        if has_preset and has_axes:
+            raise HTTPException(
+                status_code=422,
+                detail="personality accepts either preset or axes+interests")
+        if not has_preset and body.axes is None:
+            raise HTTPException(
+                status_code=422,
+                detail="personality requires preset or axes+interests")
+        try:
+            if has_preset:
+                resolved = resolve_personality(
+                    {"preset": body.preset}, session=session, user_id=user.id)
+            else:
+                # Untrusted path: provenance is server-owned, never from the
+                # request body (body has no source fields by design).
+                resolved = resolve_personality(
+                    {"axes": body.axes, "interests": body.interests or []},
+                    session=session, user_id=user.id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+
+        row = session.get(CharacterPersonality, cid)
+        if row is None:
+            if body.revision != 0:
+                raise HTTPException(
+                    status_code=409, detail="personality revision mismatch")
+            create_snapshot(session, cid, resolved, now=_world_now(session))
+        else:
+            if body.revision != row.revision:
+                raise HTTPException(
+                    status_code=409, detail="personality revision mismatch")
+            row.sociability = resolved["axes"]["sociability"]
+            row.openness = resolved["axes"]["openness"]
+            row.organization = resolved["axes"]["organization"]
+            row.ambition = resolved["axes"]["ambition"]
+            row.interests = list(resolved["interests"])
+            row.source = resolved["source"]
+            row.source_preset_id = resolved["source_preset_id"]
+            row.revision = row.revision + 1
+            row.updated_at = _world_now(session)
+        project_traits(
+            session, cid, resolved["axes"],
+            state["settings"].population.trait_keys,
+        )
+        session.commit()
+        return _personality_view(session, cid)
+
+    class PersonalityPresetIn(BaseModel):
+        name: str
+        axes: dict
+        interests: list | None = None
+        source_preset_id: str | None = None
+
+    class PersonalityPresetPatchIn(BaseModel):
+        name: str | None = None
+        axes: dict | None = None
+        interests: list | None = None
+
+    @app.get("/personality/presets")
+    def list_personality_presets(
+        user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        """System presets + ONLY the caller's custom ones + catalog."""
+        from app.characters.personality import INTEREST_CATALOG, SYSTEM_PRESETS
+        from app.db.models import CharacterPersonalityPreset
+
+        system = [
+            {
+                "id": preset_id,
+                "axes": dict(preset["axes"]),
+                "interests": list(preset["interests"]),
+                "readonly": True,
+            }
+            for preset_id, preset in SYSTEM_PRESETS.items()
+        ]
+        custom = [
+            _preset_view(row)
+            for row in (
+                session.query(CharacterPersonalityPreset)
+                .filter_by(user_id=user.id)
+                .order_by(CharacterPersonalityPreset.id)
+                .all()
+            )
+        ]
+        interests = [
+            {"id": interest_id, "label": label}
+            for interest_id, label in INTEREST_CATALOG.items()
+        ]
+        return {"system": system, "custom": custom, "interests": interests}
+
+    @app.post("/personality/presets", status_code=201)
+    def create_personality_preset(
+        body: PersonalityPresetIn,
+        user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        """Create an account-owned named preset. Duplicate normalized name
+        within the account → 409; a system preset id/name is reserved → 422.
+        """
+        from app.characters.personality import (
+            SYSTEM_PRESETS,
+            normalize_preset_name,
+            validate_axes,
+            validate_interests,
+            validate_preset_name,
+        )
+        from app.db.models import CharacterPersonalityPreset
+
+        try:
+            name = validate_preset_name(body.name)
+            name_key = normalize_preset_name(body.name)
+            axes = validate_axes(body.axes)
+            interests = validate_interests(body.interests or [])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        if name_key in SYSTEM_PRESETS:
+            raise HTTPException(
+                status_code=422, detail="preset name is reserved")
+        existing = (
+            session.query(CharacterPersonalityPreset)
+            .filter_by(user_id=user.id, name_key=name_key)
+            .first()
+        )
+        if existing is not None:
+            raise HTTPException(
+                status_code=409, detail="preset name already exists")
+        # Provenance validation (#398): only a system preset id or a custom
+        # preset owned by the caller may be referenced; never persist an
+        # arbitrary client string.
+        source_preset_id = body.source_preset_id
+        if source_preset_id is not None:
+            if source_preset_id not in SYSTEM_PRESETS:
+                try:
+                    source_owner_id = int(source_preset_id)
+                except (TypeError, ValueError):
+                    raise HTTPException(
+                        status_code=422, detail="unknown source preset")
+                owned_source = (
+                    session.query(CharacterPersonalityPreset)
+                    .filter_by(id=source_owner_id, user_id=user.id)
+                    .first()
+                )
+                if owned_source is None:
+                    raise HTTPException(
+                        status_code=422, detail="unknown source preset")
+                # Persist the canonical id, never the raw client string.
+                source_preset_id = str(owned_source.id)
+        now_ts = _world_now(session)
+        row = CharacterPersonalityPreset(
+            user_id=user.id,
+            name=name,
+            name_key=name_key,
+            sociability=axes["sociability"],
+            openness=axes["openness"],
+            organization=axes["organization"],
+            ambition=axes["ambition"],
+            interests=interests,
+            source_preset_id=source_preset_id,
+            created_at=now_ts,
+            updated_at=now_ts,
+        )
+        session.add(row)
+        session.commit()
+        return _preset_view(row)
+
+    @app.patch("/personality/presets/{preset_id}")
+    def update_personality_preset(
+        preset_id: str, body: PersonalityPresetPatchIn,
+        user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        """Owner-only preset edit; system/foreign ids → 404, duplicate name → 409."""
+        from app.characters.personality import (
+            SYSTEM_PRESETS,
+            normalize_preset_name,
+            validate_axes,
+            validate_interests,
+            validate_preset_name,
+        )
+        from app.db.models import CharacterPersonalityPreset
+
+        row = _owned_preset(session, user, preset_id)
+        try:
+            if body.name is not None:
+                name = validate_preset_name(body.name)
+                name_key = normalize_preset_name(body.name)
+                if name_key in SYSTEM_PRESETS:
+                    raise HTTPException(
+                        status_code=422, detail="preset name is reserved")
+            axes = validate_axes(body.axes) if body.axes is not None else None
+            interests = (
+                validate_interests(body.interests)
+                if body.interests is not None else None)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        if body.name is not None:
+            duplicate = (
+                session.query(CharacterPersonalityPreset)
+                .filter(
+                    CharacterPersonalityPreset.user_id == user.id,
+                    CharacterPersonalityPreset.name_key == name_key,
+                    CharacterPersonalityPreset.id != row.id,
+                )
+                .first()
+            )
+            if duplicate is not None:
+                raise HTTPException(
+                    status_code=409, detail="preset name already exists")
+            row.name = name
+            row.name_key = name_key
+        if axes is not None:
+            row.sociability = axes["sociability"]
+            row.openness = axes["openness"]
+            row.organization = axes["organization"]
+            row.ambition = axes["ambition"]
+        if interests is not None:
+            row.interests = interests
+        row.updated_at = _world_now(session)
+        session.commit()
+        return _preset_view(row)
+
+    @app.delete("/personality/presets/{preset_id}")
+    def delete_personality_preset(
+        preset_id: str,
+        user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        """Owner-only preset delete; existing character snapshots are copies
+        and are NOT touched (system/foreign ids → 404)."""
+        row = _owned_preset(session, user, preset_id)
+        session.delete(row)
+        session.commit()
+        return {"ok": True}
 
     @app.get("/characters/{cid}/inventory")
     def get_inventory(cid: str, user: User = Depends(current_user), session: Session = Depends(db)):

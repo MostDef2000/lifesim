@@ -40,7 +40,8 @@ def test_bootstrap_tables(tmp_path):
     assert "partnerships" in tables, "partnership table must exist after #182"
     # 020 P2: character_appearances (plan.md:26) — 44 -> 45, deliberate.
     # 020 P3: visual_references — 45 -> 46, deliberate.
-    assert len(tables) == 46, f"Expected 46 tables, found {len(tables)}: {tables}"
+    # #398 character_personality + character_personality_presets: 46 -> 48.
+    assert len(tables) == 48, f"Expected 48 tables, found {len(tables)}: {tables}"
 
     # Check basic rows
     cursor.execute("SELECT id, seed FROM worlds")
