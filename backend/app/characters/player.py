@@ -7,6 +7,11 @@ Deterministic id sequence: plr_0001...
 
 from sqlalchemy.orm import Session
 
+from app.characters.personality import (
+    create_snapshot,
+    project_legacy_traits,
+    resolve_personality,
+)
 from app.config.config import Settings
 from app.db.models import (
     Character,
@@ -50,15 +55,28 @@ def create_player_character(
     game_timestamp: int,
     looks: str | None = None,
     biography: str | None = None,
+    personality: dict | None = None,
 ) -> Character:
     """
     Create a player-owned character (R3).
     Raises ValueError with a user-facing reason on violation.
+
+    ``personality`` is optional (#398): ``{"preset": id}`` or
+    ``{"axes": {...}, "interests": [...]}``; absent -> neutral 50/50/50/50.
+    The snapshot and the configured trait projection are written in this
+    creation transaction; configured projected keys get 2*axis-100 (neutral
+    -> 0), other configured keys stay 0.
     """
     if age < 18:
         raise ValueError("player character must be 18+ (П4)")
     if sex not in ("M", "F"):
         raise ValueError("sex must be 'M' or 'F'")
+
+    # Resolve/validate personality before any write (#398).
+    resolved_personality = resolve_personality(
+        personality, session=session, user_id=user.id
+    )
+    projected_traits = project_legacy_traits(resolved_personality["axes"])
 
     # Limit: one character per user (MVP)
     existing = (
@@ -142,6 +160,9 @@ def create_player_character(
     session.add(character)
     session.flush()
 
+    # #398: canonical personality snapshot, same transaction (already resolved).
+    create_snapshot(session, cid, resolved_personality, now=game_timestamp)
+
     session.add(
         CharacterProfile(
             character_id=cid,
@@ -164,7 +185,13 @@ def create_player_character(
     session.add(CharacterHealth(character_id=cid, health=100.0, body_temperature=36.6, stress=0.0))
     session.add(CharacterJob(character_id=cid, job_id=job.id, started_at=game_timestamp))
     for trait_key in settings.population.trait_keys:
-        session.add(CharacterTrait(character_id=cid, trait_key=trait_key, value=0))
+        session.add(
+            CharacterTrait(
+                character_id=cid,
+                trait_key=trait_key,
+                value=projected_traits.get(trait_key, 0),
+            )
+        )
 
     account = open_account(session, world_id, "character", cid)
     mint(
