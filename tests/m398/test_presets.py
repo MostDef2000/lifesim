@@ -136,7 +136,7 @@ def test_invalid_preset_name_422(api, name):
 
 def test_foreign_and_system_ids_are_404(api):
     own = _create_preset(api, "Ночная сова")
-    _, other = add_user(api, "m398other")
+    _, other = add_user(api, "other")
     # Reading is list-based (there is no GET-by-id route): a foreign name must
     # be indistinguishable from a preset that does not exist.
     assert other.get("/personality/presets").json()["custom"] == []
@@ -154,7 +154,7 @@ def test_foreign_and_system_ids_are_404(api):
 
 def test_list_isolation_and_same_name_in_other_account(api):
     _create_preset(api, "Ночная сова")
-    _, other = add_user(api, "m398other2")
+    _, other = add_user(api, "other2")
     other_list = other.get("/personality/presets").json()
     assert other_list["custom"] == []
     assert "Ночная сова" not in [p["name"] for p in other_list["custom"]]

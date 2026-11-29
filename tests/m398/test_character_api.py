@@ -100,7 +100,7 @@ def test_create_with_own_custom_preset(api):
 
 
 def test_create_with_foreign_preset_422(api):
-    _, other = add_user(api, "m398foreignpreset")
+    _, other = add_user(api, "foreignpreset")
     created = other.post("/personality/presets", json={
         "name": "Чужой", "axes": _axes((10, 10, 10, 10))})
     assert created.status_code == 201, created.text
@@ -117,7 +117,7 @@ def test_owner_only_read_model_and_patch(api):
     assert "personality" in owner_view
     assert "traits" in owner_view  # legacy compatibility key survives
 
-    _, other = add_user(api, "m398reader")
+    _, other = add_user(api, "reader")
     response = other.get(f"/characters/{cid}")
     assert response.status_code == 200, response.text
     reader_view = response.json()

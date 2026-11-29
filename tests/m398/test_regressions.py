@@ -108,7 +108,7 @@ def test_preset_unknown_source_id_422(api, bad_id):
 
 
 def test_preset_foreign_source_id_422(api):
-    _, other = add_user(api, "m398foreignsrc")
+    _, other = add_user(api, "foreignsrc")
     foreign = other.post("/personality/presets", json={
         "name": "Чужой источник", "axes": _axes((50, 50, 50, 50))})
     assert foreign.status_code == 201, foreign.text

@@ -95,7 +95,7 @@ def test_draft_writes_no_rows(api):
 
 def test_draft_prompt_has_no_other_players_data(api):
     secret = "СЕКРЕТ_ЧУЖОЙ_БИОГРАФИИ_398"
-    _, other = add_user(api, "m398leak")
+    _, other = add_user(api, "leakuser")
     created = other.post("/characters", json={
         "name": "Чужой", "sex": "F", "age": 40, "biography": secret})
     assert created.status_code == 201, created.text
