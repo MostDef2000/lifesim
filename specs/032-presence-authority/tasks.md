@@ -1,0 +1,95 @@
+# 032 — Tasks: presence/authority (#399), PR1–PR4
+
+**Статус:** `PR1 in-progress`; PR2–PR4 `pending`. База `b812c2d6ba294121d597096f33561dc11734c28b`, ветка `specs/399-presence-inventory`, 2026-11-29.
+
+Легенда: `pending` — не начато; `in-progress` — выполняется; `done` — подтверждено observed evidence (команда + base/head SHA + вывод); `blocked` — внешний блокер. Задача не становится `done` по памяти. PR1 закрывается только после инвентарного теста, полного гейта, независимого review и CI/merge evidence.
+
+## PR1 — контракт и инвентарь писателей (in-progress)
+
+| ID | Задача | Статус | Acceptance |
+|---|---|---|---|
+| P1-01 | `spec.md`: состояния, lease/heartbeat/epoch/runtime-generation/G/cursor, идемпотентность, матрица прав, коды, Gherkin | `done` | A01–A09, E01/E02, R01 (контракт) |
+| P1-02 | `plan.md`: четыре serial PR, пути, зависимости, риски, блокеры B1–B4 | `done` | R01 |
+| P1-03 | Инвентарь: 11 прямых сайтов + косвенные пути + ограничения | `done` | A07 |
+| P1-04 | `tests/m399/test_writer_inventory.py`: exact inventory, declaration, status contract, indirect modules, self-test | `done` | A07 |
+| P1-05 | Фокусный прогон + ruff на PR1-артефактах | `done` | A07 |
+| P1-06 | Полный гейт `bash scripts/check.sh` на final head | `done` | A07, регресс | `2084 passed, 2 skipped, 13 deselected` |
+| P1-07 | Независимый review, CI `gate`/`gitleaks`/`pip-audit`, protected-action validator | `in-progress` | A07 | peer PASS; CI/validator ожидают PR head |
+| P1-08 | Merge PR1 и evidence ledger (base/head SHA) | `pending` | R01 | после CI/validator |
+
+## PR2 — dormant storage + lease-сервис (pending)
+
+| ID | Задача | Статус | Acceptance |
+|---|---|---|---|
+| P2-01 | RED: lease unit/concurrency/migration тесты | `pending` | A02, A09 |
+| P2-02 | Аддитивные `CharacterPresence`/`CharacterPresenceEvent` в `db/models.py` | `pending` | A02 |
+| P2-03 | `presence/lease.py`: join/renew/leave/expire, CAS по epoch, monotonic deadline | `pending` | A02, A09 |
+| P2-04 | `presence/backfill.py`: legacy owner → ABSENT, dry-run, два прогона | `pending` | A08 (частично) |
+| P2-05 | Dormant-проверка: сервис недоступен из API, flag `presence.enabled=false` | `pending` | R01 |
+| P2-06 | Регресс + полный гейт + review/CI/merge | `pending` | A02, A09 |
+
+## PR3 — арбитр и engine-интеграция за флагом (pending)
+
+| ID | Задача | Статус | Acceptance |
+|---|---|---|---|
+| P3-01 | B3-проход: indirect/bulk-аудит до включения арбитра | `blocked` (B3) | A07 |
+| P3-02 | RED: порядок, takeover, BUSY/NOT_INTERRUPTIBLE, retry, stale LLM | `pending` | A01, A03–A06 |
+| P3-03 | `actions/arbiter.py` + authority-check в `enqueue/activate` | `pending` | A01, A03 |
+| P3-04 | Убрать прямой `STARTED` из `ai/worker.py`; нормализация B4 | `blocked` (B4) | A07 |
+| P3-05 | Guard'ы `/actions`, `/scene/act`, `/travel/plan`, `/build`; legacy `/control` → `LEGACY_CONTROL_REMOVED` | `pending` | A05, A07 |
+| P3-06 | Death/admin/disable: revoke lease, UNAVAILABLE, синхронизация цепочек | `pending` | A08 (частично) |
+| P3-07 | Регресс-пины + полный гейт + review/CI/merge | `pending` | E01 |
+
+## PR4 — actor routes, клиент, cutover-репетиция (pending)
+
+| ID | Задача | Статус | Acceptance |
+|---|---|---|---|
+| P4-01 | B1/B2-решение: session-id/реестр или account-wide отзыв; durable runtime generation | `blocked` (B1, B2) | A08, R01 |
+| P4-02 | RED: presence API, старый/новый клиент, cutover on→off | `pending` | A02, E02, R01 |
+| P4-03 | `api/presence_routes.py`: join/heartbeat/leave, authority в read model, error codes | `pending` | A02, A08 |
+| P4-04 | `web/app.js`: heartbeat 10 s, reconnect без replay, статус связи | `pending` | A02, E02 |
+| P4-05 | Cutover-репетиция flag on→off на fixture-БД, dump diff | `pending` | R01 |
+| P4-06 | Полный гейт + review/CI; production cutover — отдельный lane-гейт | `pending` | R01 |
+
+## Verification (точные команды)
+
+```bash
+# PR1 фокус
+uv run pytest -q -rs tests/m399/test_writer_inventory.py
+uv run ruff check tests/m399/test_writer_inventory.py
+
+# Регресс (не менять эти тесты)
+uv run pytest -q tests/m67 tests/m120 tests/characters
+
+# Полный гейт каждого PR
+bash scripts/check.sh
+
+# Гигиена diff и scope
+git diff --check
+git status --short
+```
+
+## Evidence ledger
+
+| PR | Поле | Значение |
+|---|---|---|
+| 1 | base SHA | `b812c2d6ba294121d597096f33561dc11734c28b` |
+| 1 | ветка | `specs/399-presence-inventory` |
+| 1 | инвентарь | 11 прямых сайтов, 7 indirect-модулей без писателя, self-test детектирует rogue `CharacterTask(` и `task.status =` |
+| 1 | фокус | `tests/m399/test_writer_inventory.py` → 5 passed |
+| 1 | lint | `ruff check tests/m399/test_writer_inventory.py` → All checks passed |
+| 1 | полный гейт | `bash scripts/check.sh` → 2084 passed, 2 skipped, 13 deselected |
+| 1 | review / CI / merge | peer PASS; CI/validator/merge `pending` |
+| 2–4 | всё | `pending` |
+
+## Definition of Done (PR1)
+
+- [x] Согласованный scope = итоговый diff: ровно `specs/032-presence-authority/{spec,plan,tasks}.md` + `tests/m399/test_writer_inventory.py`.
+- [x] Контракт содержит состояния, lease/epoch/G/cursor, идемпотентность, матрицу, коды, Gherkin A01–A09/E01/E02/R01.
+- [x] Явно зафиксировано: нет user-facing режимов, auth ≠ presence, нет downtime replay, нет dual scheduler, нет production-миграции/deploy в PR1.
+- [x] Инвентарь исполняемый: новый неклассифицированный конструктор/мутация падает; self-test доказывает детекцию.
+- [x] Ограничения инвентаря записаны в spec §5.1 и docstring теста.
+- [x] Блокеры B1–B4 записаны в spec §8 и plan §5.
+- [x] `bash scripts/check.sh` зелёный на final head (2084 passed, 2 skipped).
+- [ ] Независимый review и CI зелёные; merge выполнен оркестратором после `commit approved`.
+- [ ] PR2–PR4 не начаты; production cutover/deploy явно вне scope.

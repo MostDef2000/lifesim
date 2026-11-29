@@ -1,0 +1,97 @@
+# 032 — Plan: presence/authority, четыре последовательных PR
+
+**Статус:** `PR1 in-progress`. Контракт — `spec.md` этой папки и `specs/026-living-personality/spec.md` §3–5/§8/§9; допуск — `specs/030-delivery-roadmap/*` (волна 1). План не содержит кода и не разрешает merge/deploy. Каждый PR — отдельный bounded scope с `commit approved`, RED-first тестами и CI.
+
+## 1. Current Behavior (наблюдено на `b812c2d6`)
+
+- **Presence отсутствует.** Authority выводится из legacy `character.control_mode` (`api/app.py:1240` — 409 при `AUTONOMOUS`); lease/epoch/heartbeat нет. `/auth/logout` только чистит cookie (`api/app.py:374`), токены stateless HMAC с account-wide `gen` (`api/auth.py:28`, `models.py:502`).
+- **Задачи пишутся из 11 прямых мест** (`spec.md` §5.1): единые ворота `enqueue_task` (`actions/lifecycle.py:21`), плюс три прямых конструктора (`ai/worker.py:139` STARTED, `api/app.py:3314` build, `external/npc_trips.py:84`) и мутации статуса (`activate`, `complete_task`, `fail_task`, `set_control`, `admin_cancel_task`, `admin_disable_user`, `handle_death`).
+- **Планировщик один.** `api/ticker.py` — единственный live-writer (flock + шаги game-time, без wall-downtime replay); `simulation/engine.py` двигает фазы.
+- **Чтение без задачи:** `GET /world|/locations|/characters|/inventory|/actions/{id}`; market/wear/dialogue/desire пишут свои доменные таблицы и задачу не создают (доказано тестом инвентаря).
+- **Legacy-статусы:** `planned/active/completed/failed/cancelled` + `STARTED`; read model (`api/app.py:852`) уже допускает `queued`/`STARTED`.
+
+## 2. Proposed Design (по PR)
+
+### PR1 — контракт и инвентарь (эта ветка)
+
+- Paths: `specs/032-presence-authority/{spec,plan,tasks}.md`, `tests/m399/test_writer_inventory.py`.
+- Содержание: канонические состояния/lease/epoch/G/cursor/идемпотентность, матрица прав, коды ошибок, Gherkin A01–A09/E01/E02/R01; исполняемый инвентарь 11 писателей с self-test.
+- Зависимости: нет (параллельно с #398 завершённым). Acceptance: A07 (частично — инвентарь), контрактная база для A01–A06/A08/A09/E01/E02/R01.
+- Migration/rollback: нет. Риск: инвентарь воспримут как runtime-гарантию — ограничения зафиксированы в spec §5.1 и docstring теста.
+
+### PR2 — dormant storage + сериализованный lease-сервис
+
+- Paths (вероятные): `backend/app/db/models.py` (+`CharacterPresence`, +`CharacterPresenceEvent` аддитивно, в конец секции персонажей); новый `backend/app/presence/{__init__,clock,lease}.py`; `backend/app/presence/backfill.py` (CLI, dry-run); `tests/m399/test_lease_service.py`, `test_lease_concurrency.py`, `test_presence_migration.py`.
+- Содержание: durable lease-строка `(world, character, owner, session_generation, runtime_generation, epoch, game_boundary, event_cursor, heartbeat_at, expires_at)`; `join/renew/leave/expire` как единственный serialized writer (транзакция + compare-and-set по epoch); monotonic deadline в процессе, fail closed на stale; backfill: все legacy owner-персонажи → ABSENT, запись не создаёт PRESENT.
+- Feature: **dormant** — маршруты не подключены, flag `presence.enabled=false`; сервис недоступен из API.
+- Зависимости: PR1. Допуск: A02 (unit), A09 (TTL/монотоника), часть A08 (явный leave/expiry).
+- Migration: аддитивная таблица через `create_all`/idempotent `ensure_*`; rollback — flag off + удаление таблицы на фикстуре; production-прогон — отдельная lane B.
+- Риски: SQLite write-lock под конкуренцией; расхождение in-process и DB-clock. Митигация: единственный CAS-апдейт, тест на параллельные join/expire.
+
+### PR3 — физический арбитр и интеграция engine, flag off
+
+- Paths (вероятные): `backend/app/actions/lifecycle.py` (`enqueue_task`/`activate` проходят authority-check; `fail_task` для takeover), `backend/app/actions/arbiter.py` (новый: order system → completing action → player command/wish → chain → AI), `backend/app/ai/worker.py` (убрать прямой `STARTED`, идти через enqueue или fence), `backend/app/api/app.py` (`/actions`, `/scene/act`, `/travel/plan`, `/build` — authority guard вместо legacy `control_mode` 409), `backend/app/characters/health.py` (death → revoke lease + UNAVAILABLE), `backend/app/external/npc_trips.py` (AI-путь через арбитр), `tests/m399/test_arbiter_*.py`.
+- Содержание: takeover-последовательность ABSENT→PRESENT (наступившие границы до G, fence новых AI-шагов, отмена незапущенных, без телепортации); порядок приоритетов; прерывание по типам (IDLE сразу, MOVE/BUY/TRAVEL/CONSTRUCT — BUSY/NOT_INTERRUPTIBLE); идемпотентность команд (key/epoch → тот же outcome); stale LLM-ответ не исполняется; legacy `/control` → `LEGACY_CONTROL_REMOVED` без смены authority.
+- Зависимости: PR2. Допуск: A01, A03, A04, A05, A06, A07, E01.
+- Migration: нормализация legacy `STARTED`/`queued` → `planned` (аддитивно, dry-run отчёт), правило «неизвестный шаг не активируется». Rollback — flag off возвращает старый путь; статусы не переписываются повторно.
+- Риски: изменение поведения существующих тестов/пин; двойной scheduler при включённом flag; потеря цели при takeover. Митигация: flag-gated интеграция, `tests/m67`/`m120`/`characters` в гейте, тест «цель не потеряна».
+
+### PR4 — actor routes, совместимость клиента, cutover-репетиция
+
+- Paths (вероятные): `backend/app/api/presence_routes.py` (новый: `POST /presence/join|heartbeat|leave`, authority в read model), `backend/app/api/app.py` (подключение роутера, удаление legacy mode-guard после флага), `backend/app/web/app.js` (heartbeat 10 s, reconnect без replay mutating-запросов, статус связи), `backend/app/web/style.css` (индикатор связи), `tests/m399/test_presence_api.py`, `tests/m399/test_client_compat.py`, `tests/m399/test_cutover_rehearsal.py`.
+- Содержание: join до actionable snapshot; event-cursor сводка из committed-событий; ошибки LEASE_REQUIRED/STALE_EPOCH/BUSY/NOT_INTERRUPTIBLE в UI; старый клиент без lease не получает мутаций и не ломает read model; cutover-репетиция flag on→off на fixture-БД.
+- Зависимости: PR3 + решение блокеров B1/B2. Допуск: A02, A08, E02, R01 (и повторный прогон A01/A03/A05 на реальном API).
+- Migration/rollback: rehearsal на fixture-БД (dump до/после, `REHEARSAL_DIFF_EMPTY`), rollback = flag off; production cutover — отдельный lane-A/B гейт, не в PR4.
+- Риски: разъезд клиента и сервера; logout не отзывает lease (B1); multi-worker epoch (B2). Митигация: контракт ошибок + compatibility-тесты + решение блокеров до cutover.
+
+## 3. Change Map (сводно)
+
+| Path | PR | Change | Requirement |
+|---|---|---|---|
+| `specs/032-presence-authority/*` | 1 | контракт, план, задачи | §4–§6 |
+| `tests/m399/test_writer_inventory.py` | 1 | статический инвентарь 11 писателей + self-test | §5.1, A07 |
+| `backend/app/db/models.py` | 2 | аддитивные presence-таблицы | §4.1 |
+| `backend/app/presence/*.py` | 2 | lease-сервис, clock, backfill CLI | §4.1–4.3 |
+| `backend/app/actions/{lifecycle,arbiter}.py` | 3 | authority-check, порядок, takeover | §4, §5 |
+| `backend/app/ai/worker.py` | 3 | убрать прямой STARTED | §5.1 |
+| `backend/app/api/app.py` | 3–4 | guard'ы, presence-роутер, read model | §5, §6 |
+| `backend/app/characters/health.py` | 3 | death → revoke/UNAVAILABLE | §4 |
+| `backend/app/external/npc_trips.py` | 3 | AI-путь через арбитр | §5 |
+| `backend/app/web/{app.js,style.css}` | 4 | heartbeat, reconnect, статус связи | §4.1, §7 |
+
+Вне change map: `control_mode` как новый выбор, UI-режимы, downtime catch-up, #400/#401, production-миграция/deploy.
+
+## 4. Риски (сводно)
+
+| Риск | Вероятность | Влияние | Митигация |
+|---|---|---|---|
+| Инвентарь принимают за runtime-гарантию | высокая | среднее | явные ограничения в spec §5.1 и docstring; B3-проход перед PR3 |
+| Гонка tick/join/команда на SQLite | средняя | высокое | один CAS-writer, транзакция на boundary, тест параллельных join/expire |
+| Двойной scheduler при включении flag | средняя | высокое | flag переключает, не сосуществует; тест «ровно один путь» |
+| Потеря цели/цепочки при takeover | средняя | высокое | dependent chain settle, тест A06 |
+| Legacy STARTED активируется как неизвестный шаг | средняя | высокое | нормализация + fail closed, A07 |
+| Logout не отзывает lease (B1) | высокая | высокое | решение до PR4, иначе A08 не доказуем |
+| Multi-worker epoch (B2) | высокая | высокое | durable generation в БД до PR2 |
+| Регресс существующих пин-тестов | средняя | среднее | flag off по умолчанию, регресс-команды в каждом PR |
+
+## 5. Неразрешённые блокеры (вход, не выход)
+
+- **B1 — per-login logout vs account-wide generation.** Токены stateless, `gen` один на аккаунт, серверного реестра сессий нет; `/auth/logout` чистит только cookie. Нужно: per-login session id + реестр, либо явное принятие account-wide отзыва с правкой формулировки контракта.
+- **B2 — владелец runtime-generation при нескольких API workers.** `ticker.py` держит flock на БД, но presence-состояние должно жить в БД до PR2; иначе restart-инвалидация и stale-epoch не атомарны.
+- **B3 — полный аудит indirect/bulk-записей.** PR1 доказывает 11 прямых сайтов и отсутствие прямых записей в market/wear/dialogue/desire. Не покрыты ORM hooks, raw SQL иной формы, скрипты/миграции, будущие #400/#401. Отдельный проход перед PR3.
+- **B4 — legacy STARTED/`queued` нормализация.** `ai/worker.py` пишет STARTED, read model знает `queued`/`STARTED`, `enqueue_task` — `planned`. Нужна аддитивная миграция и запрет активации неизвестного шага.
+
+## 6. Test Design
+
+- PR1: `uv run pytest -q -rs tests/m399/test_writer_inventory.py` (5 тестов: exact inventory, declaration, status contract, indirect modules, self-test); `uv run ruff check tests/m399/test_writer_inventory.py`; `git diff --check`.
+- PR2: unit lease (renew не меняет epoch, expiry включительно, monotonic, stale epoch), concurrency (параллельные join/expire), migration дважды (`inserted=0`).
+- PR3: arbiter-матрица (порядок, BUSY/NOT_INTERRUPTIBLE, takeover без телепортации, partial restore once, idempotent retry, stale LLM), legacy `/control`, регресс `tests/m67 tests/m120 tests/characters`.
+- PR4: presence API на реальном TestClient, старый/новый клиент, cutover-репетиция flag on→off, браузерная проверка heartbeat/reconnect.
+- Полный гейт каждого PR: `bash scripts/check.sh`; независимый review; CI + protected-action validator перед merge.
+
+## 7. Correct-Course Check
+
+- Четыре serial PR вместо одного: контракт и инвентарь проверяемы без runtime; dormant-хранилище исключает раннюю активацию; arbiter за флагом не ломает текущий main; cutover отдельно и обратим.
+- Инвентарь тестом, а не списком в markdown: новый писатель роняет CI, а не остаётся незамеченным.
+- Durable lease в БД, а не in-memory: переживает restart и не зависит от числа API workers (при закрытии B2).
+- Legacy `control_mode` не переиспользуется как новый выбор: миграция выводит presence из фактов, а не из ручного режима.
