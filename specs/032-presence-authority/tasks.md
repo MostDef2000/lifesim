@@ -1,6 +1,6 @@
 # 032 — Tasks: presence/authority (#399), PR1–PR4
 
-**Статус:** `PR1 done`; PR2–PR4 `pending`. База `b812c2d6ba294121d597096f33561dc11734c28b`, PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d`, 2026-11-29.
+**Статус:** `PR1 done`; `PR2 in-progress` (локально зелёный; полный гейт и peer PASS; CI/merge впереди); PR3–PR4 `pending`/`blocked`. PR1: база `b812c2d6ba294121d597096f33561dc11734c28b`, PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d`. PR2: база `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`, 2026-11-29.
 
 Легенда: `pending` — не начато; `in-progress` — выполняется; `done` — подтверждено observed evidence (команда + base/head SHA + вывод); `blocked` — внешний блокер. Задача не становится `done` по памяти. PR1 закрывается только после инвентарного теста, полного гейта, независимого review и CI/merge evidence.
 
@@ -17,16 +17,16 @@
 | P1-07 | Независимый review, CI `gate`/`gitleaks`/`pip-audit`, protected-action validator | `done` | A07 | peer PASS; CI #424 зелёный после rerun флейка; validator APPROVE |
 | P1-08 | Merge PR1 и evidence ledger (base/head SHA) | `done` | R01 | PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d` |
 
-## PR2 — dormant storage + lease-сервис (pending)
+## PR2 — dormant storage + lease-сервис (in-progress; локально зелёный; полный гейт и peer PASS; CI/merge впереди)
 
 | ID | Задача | Статус | Acceptance |
 |---|---|---|---|
-| P2-01 | RED: lease unit/concurrency/migration тесты | `pending` | A02, A09 |
-| P2-02 | Аддитивные `CharacterPresence`/`CharacterPresenceEvent` в `db/models.py` | `pending` | A02 |
-| P2-03 | `presence/lease.py`: join/renew/leave/expire, CAS по epoch, monotonic deadline | `pending` | A02, A09 |
-| P2-04 | `presence/backfill.py`: legacy owner → ABSENT, dry-run, два прогона | `pending` | A08 (частично) |
-| P2-05 | Dormant-проверка: сервис недоступен из API, flag `presence.enabled=false` | `pending` | R01 |
-| P2-06 | Регресс + полный гейт + review/CI/merge | `pending` | A02, A09 |
+| P2-01 | RED: lease unit/concurrency/migration/dormant тесты | `done` — `tests/m399/{test_lease_service,test_lease_races,test_presence_migration,test_dormant_boundary}.py` написаны и зелёные | A02, A09 |
+| P2-02 | Пять аддитивных таблиц (`CharacterPresence`, `CharacterPresenceParticipant`, `CharacterPresenceEvent`, `CharacterTaskAuthority`, `CharacterCommandReceipt`) в `db/models.py` | `done` — код в дереве, `create_all`/`checkfirst` наблюдаем; schema-пины 48→53 | A02 |
+| P2-03 | `presence/lease.py`: join/heartbeat/leave/expire/revoke/invalidate_runtime, CAS по epoch, monotonic/UTC deadline, `BEGIN IMMEDIATE`+внешний commit, authority-bound `put/get_receipt` | `done` — код + 59 lease/receipt/race тестов зелёные | A02, A09 |
+| P2-04 | `presence/backfill.py`: legacy owner → ABSENT/epoch 0/legacy, dry-run default, повторный apply `inserted=0` | `done` — код + migration/backfill тесты зелёные | A08 (частично) |
+| P2-05 | Dormant-проверка: сервис/CLI не подключены к startup/API/ticker/engine, флаг не читается | `done` — `test_dormant_boundary.py` зелёный | R01 |
+| P2-06 | Регресс + полный гейт + review/CI/merge | `in-progress` — фокусные тесты и hygiene зелёные; полный `bash scripts/check.sh` → 2155 passed, 2 skipped, 13 deselected; final peer review PASS после двух последних фиксов; pending CI и merge | A02, A09 |
 
 ## PR3 — арбитр и engine-интеграция за флагом (pending)
 
@@ -58,6 +58,15 @@
 uv run pytest -q -rs tests/m399/test_writer_inventory.py
 uv run ruff check tests/m399/test_writer_inventory.py
 
+# PR2 фокус (lease/receipt/race + migration/dormant + schema-пины)
+uv run pytest -q tests/m399/test_lease_service.py tests/m399/test_command_receipts.py tests/m399/test_lease_races.py
+uv run pytest -q tests/m399/test_presence_migration.py tests/m399/test_dormant_boundary.py
+uv run pytest -q tests/m399 tests/db/test_bootstrap.py tests/m186/test_partnership.py
+uv run python -m compileall -q backend/app/presence
+uv run ruff check backend/app/presence tests/m399
+python -m app.presence.backfill --db PATH --dry-run
+python -m app.presence.backfill --db PATH --apply
+
 # Регресс (не менять эти тесты)
 uv run pytest -q tests/m67 tests/m120 tests/characters
 
@@ -80,7 +89,13 @@ git status --short
 | 1 | lint | `ruff check tests/m399/test_writer_inventory.py` → All checks passed |
 | 1 | полный гейт | `bash scripts/check.sh` → 2084 passed, 2 skipped, 13 deselected |
 | 1 | review / CI / merge | peer PASS; CI #424 success (gate rerun после Chromium-port флейка); validator APPROVE; merge `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d` |
-| 2–4 | всё | `pending` |
+| 2 | base SHA / ветка | `19d8b20f407ec7001a41dcee354a37c2a0062e7e` / `feat/399-presence-lease` |
+| 2 | схема `create_all` (наблюдено) | на fixture-базе с удалёнными пятью таблицами `_ensure_schema` создал ровно 5: `character_presence`, `character_presence_participants`, `character_presence_events`, `character_task_authority`, `character_command_receipts`; data-строк 0 |
+| 2 | backfill smoke (наблюдено, ad-hoc fixture) | dry-run: `scanned=3 inserted=2 skipped=1 invalid=0`, 0 строк; apply: 2× `ABSENT/epoch=0/runtime_generation=legacy/updated_at=0` с `owner_id`+`world_id`; повтор apply: `inserted=0`; NPC пропущен; существующая `PRESENT`-строка не изменена |
+| 2 | compileall / ruff | `uv run python -m compileall -q backend/app/presence` → OK; `uv run ruff check backend/app/presence tests/m399` → All checks passed |
+| 2 | тесты (наблюдено) | `tests/m399` + 2 schema-пина → 94 passed; lease/receipt/race → 59 passed; migration/dormant → 12 passed; `git diff --check` чист |
+| 2 | гейт / review / CI / merge | `in-progress` (P2-06): полный `bash scripts/check.sh` → 2155 passed, 2 skipped, 13 deselected; final independent peer review PASS после двух последних фиксов; pending CI и merge |
+| 3–4 | всё | `pending`/`blocked` |
 
 ## Definition of Done (PR1)
 

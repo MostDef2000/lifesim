@@ -1,6 +1,6 @@
-# 032 — Presence/authority (#399 PR1): контракт и инвентарь писателей
+# 032 — Presence/authority (#399): контракт, инвентарь, dormant storage/lease
 
-**Статус:** `PR1 in-progress` (документация + исполняемый инвентарь). База `b812c2d6ba294121d597096f33561dc11734c28b`, ветка `specs/399-presence-inventory`, 2026-11-29. Нормативный источник — `specs/026-living-personality/spec.md` §3–5/§8/§9 (A01–A09, E01/E02, R01); допуск волны — `specs/030-delivery-roadmap/{spec,tasks}.md` (волна 1, #399 после #398). Документ не объявляет presence реализованным, не меняет runtime/schema/клиент, не разрешает merge, deploy и production-миграцию. PR1 фиксирует контракт и доказывает, что список прямых писателей задач в дереве полон в рамках замороженных паттернов (`§5.1`).
+**Статус:** `PR2 in-progress` (локально зелёный; полный гейт 2155 passed, 2 skipped, 13 deselected и peer PASS; CI/merge впереди). PR1 (`b812c2d6ba294121d597096f33561dc11734c28b`, ветка `specs/399-presence-inventory`, PR #424) зафиксировал контракт и исполняемый инвентарь писателей. PR2 (база `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`, 2026-11-29) добавляет аддитивную dormant-схему из пяти таблиц, сериализованный lease-сервис, backfill CLI и фокусные тесты (локально 94 passed); CI и merge ещё не выполнены. Нормативный источник — `specs/026-living-personality/spec.md` §3–5/§8/§9 (A01–A09, E01/E02, R01); допуск волны — `specs/030-delivery-roadmap/{spec,tasks}.md` (волна 1, #399 после #398). Документ не объявляет presence включённым в runtime: сервис dormant, не подключён к startup/API/ticker/engine; merge, deploy и production-миграция не разрешены.
 
 ## 1. Outcome
 
@@ -8,9 +8,10 @@ Presence/authority — серверное состояние, а не режим
 
 ## 2. Scope
 
-- Included: `spec.md`/`plan.md`/`tasks.md` этой папки; `tests/m399/test_writer_inventory.py` (статический инвентарь, 11 сайтов, self-test); явные ограничения инвентаря.
-- Excluded: любые изменения `backend/**`, схемы, миграции, API, клиента, конфигов, других тестов; видимый UI; production-миграция/deploy; #400 (желания/цели), #401 (планировщик).
-- Protected boundaries: `control_mode` и legacy `/control` не меняются в PR1; существующие задачи, цели, балансы, инвентарь, место и события не переписываются; тесты `tests/m398`, `tests/m67`, `tests/characters` не трогаются.
+- Included (PR1): `spec.md`/`plan.md`/`tasks.md` этой папки; `tests/m399/test_writer_inventory.py` (статический инвентарь, 11 сайтов, self-test); явные ограничения инвентаря.
+- Included (PR2): `specs/032-presence-authority/{spec,plan,tasks}.md`; пять аддитивных таблиц в `backend/app/db/models.py`; `backend/app/presence/{__init__,lease,backfill}.py` (lease-сервис + backfill CLI); тесты `tests/m399/{test_lease_service,test_lease_races,test_command_receipts,test_presence_migration,test_dormant_boundary}.py` и два schema-пина (`tests/db/test_bootstrap.py`, `tests/m186/test_partnership.py`, 48→53 таблиц).
+- Excluded: HTTP-роуты, подключение к startup/ticker/engine, клиент, конфиги/флаги; видимый UI; production-миграция/deploy; #400 (желания/цели), #401 (планировщик).
+- Protected boundaries: существующие presence-строки, задачи и task-authority, история, биография, балансы, инвентарь, место и события не переписываются; `control_mode` и legacy `/control` не меняются; тесты `tests/m398`, `tests/m67`, `tests/characters` не трогаются.
 
 ## 3. Non-goals (явно)
 
@@ -18,7 +19,9 @@ Presence/authority — серверное состояние, а не режим
 - **Авторизация ≠ присутствие.** Валидный cookie/token даёт чтение по существующим правам, но не lease и не право инициировать новые действия.
 - **Нет downtime replay.** Мир не продвигается за wall-clock простой; сводка честно сообщает отсутствие данных (026 §3 Catch-up).
 - **Нет двух планировщиков.** Один writer/один scheduler на героя; старый и новый путь не работают одновременно (feature flag переключает, а не сосуществует).
-- **PR1 не содержит production-кода, миграции и deploy.**
+- **PR1 не содержит production-кода, миграции и deploy.** PR2 содержит dormant-код (схема, lease-сервис, backfill) без runtime-подключения; production-миграция и deploy — отдельные гейты (lane B).
+- **Dormant boundary PR2.** Сервис не подключён к `app` startup, API-роутам, ticker, engine и клиенту; нет чтения флага, нет HTTP-route, нет автозапуска. Таблицы появляются только аддитивно через `create_all`/idempotent `_ensure_schema`.
+- **Нет production-миграции в PR2.** Backfill — offline CLI на копии/пред-проде базе; реальный прогон и миграционный гейт — lane B.
 
 ## 4. Каноническая модель присутствия
 
@@ -226,16 +229,87 @@ Feature: Presence/authority #399
       When выполняется rollback
       Then старый путь воспроизводимо возвращается без потери committed фактов
       And старый клиент не получает authority и не ломает read model
+
+  Rule: Dormant backfill не создаёт присутствия
+    Scenario: P2 backfill на пред-#399 базе
+      Given база без пяти presence/authority таблиц, есть владельческие и NPC персонажи
+      When запускается `python -m app.presence.backfill --db PATH --dry-run`
+      Then создаются ровно пять таблиц, presence-строк не появляется
+      When запускается тот же CLI с `--apply`
+      Then владельцы без строки получают `ABSENT`/`epoch=0`/`runtime_generation="legacy"`
+      And NPC пропущены, существующие presence-строки не изменены
+      When `--apply` повторяется
+      Then `inserted=0`
 ```
 
 ## 8. Неразрешённые блокеры релиза (вход в PR2–PR4)
 
 - **B1. Per-login logout vs account-wide generation.** Session-token stateless (`app/api/auth.py`), `gen` — один на аккаунт с момента создания (`models.py:502`), серверной таблицы сессий нет; текущий `/auth/logout` только чистит cookie. Контракт требует отзыва lease «соответствующей сессии». Нужно решение: per-login session id в токене + реестр, либо явное принятие account-wide отзыва (тогда формулировка контракта уточняется). Без решения A08 не доказуем.
-- **B2. Runtime-generation владелец при нескольких API workers.** `ticker.py` держит single-writer flock на БД, но in-process lease registry не переживает restart и не разделяется между процессами. Нужен durable носитель epoch/generation (БД-строка) до PR2, иначе restart-инвалидация и stale-epoch проверка не атомарны.
+- **B2. Runtime-generation владелец при нескольких API workers.** `ticker.py` держит single-writer flock на БД, но in-process lease registry не переживает restart и не разделяется между процессами. Нужен durable носитель epoch/generation (БД-строка) до PR2, иначе restart-инвалидация и stale-epoch проверка не атомарны. **PR2 закрывает носитель:** `character_presence` хранит `state`/`epoch`/`runtime_generation` в БД, а `invalidate_runtime`/`expire` работают по durable-строке. Остаётся координация между несколькими процессами API (кто владеет generation и как сериализует sweep) — вход в PR4.
 - **B3. Полный аудит indirect/bulk-записей.** PR1 доказывает 11 прямых сайтов и отсутствие прямых записей в market/wear/dialogue/desire. Не доказаны: ORM hooks, raw SQL иной формы, скрипты/миграции, будущие пути #400/#401. Требуется отдельный проход перед PR3, иначе «нет обходов арбитра» остаётся частичным.
 - **B4. Legacy STARTED/`queued` нормализация.** `ai/worker.py` пишет `STARTED`, read model в `api/app.py:852` учитывает `"queued"`/`"STARTED"`; `enqueue_task` пишет `planned`. Нужна аддитивная миграция статусов и правило, что нельзя активировать неизвестный legacy-шаг.
 
-## 9. Ссылки
+## 9. PR2 — dormant storage, lease-сервис, backfill (реализовано; тесты и полный гейт зелёные; peer PASS; CI/merge впереди)
+
+PR2 добавляет аддитивное durable-хранилище presence/authority и сериализованный lease-сервис, физически не подключённые к runtime (dormant). Код: `backend/app/db/models.py` (пять таблиц), `backend/app/presence/lease.py`, `backend/app/presence/backfill.py`.
+
+### 9.1 Точная схема (пять аддитивных таблиц; `create_all`/`checkfirst`, без alembic)
+
+| Таблица | Ключ / ключевые колонки | Назначение |
+|---|---|---|
+| `character_presence` | PK `character_id`→characters; `world_id`→worlds NOT NULL; `owner_id`→users NULL; `state` NOT NULL DEFAULT `ABSENT` CHECK {NPC,ABSENT,PRESENT,UNAVAILABLE}; `epoch` NOT NULL DEFAULT 0 CHECK ≥0; `runtime_generation`, `session_generation`, `joined_game_timestamp`, `event_cursor`, `last_heartbeat_at`, `expires_at` NULL; `updated_at` NOT NULL | одна durable lease/authority-строка на владельца-персонажа; единственный источник authority |
+| `character_presence_participants` | PK id; `character_id`→characters NOT NULL; `client_instance_id`, `session_generation`, `joined_at`, `last_heartbeat_at`, `expires_at` NOT NULL; `left_at` NULL; UNIQUE(`character_id`,`client_instance_id`); index `expires_at` | вкладки/инстансы того же lease; никогда не источник authority |
+| `character_presence_events` | PK id; `character_id`→characters NOT NULL; `from_state`, `to_state`, `epoch`, `game_timestamp`, `reason`, `created_at` NOT NULL; `runtime_generation`, `event_cursor` NULL | append-only журнал переходов, одна строка на переход |
+| `character_task_authority` | PK `task_id`→character_tasks; `character_id`→characters NOT NULL; `authority_epoch` NOT NULL; `chain_id` NULL; `source`, `created_at` NOT NULL | fencing-токен задачи на epoch; `chain_id` для #400/#401 |
+| `character_command_receipts` | PK id; `character_id`→characters NOT NULL; `owner_id`→users NOT NULL; `session_generation`, `authority_epoch`, `idempotency_key`, `payload_hash`, `outcome_json`, `created_at` NOT NULL; UNIQUE(`character_id`,`idempotency_key`); index(`owner_id`,`character_id`) | записанный outcome идемпотентной команды |
+
+Все `*_at` — real UTC epoch seconds, не game time. `create_all`/idempotent `_ensure_schema` создаёт только эти пять таблиц (`checkfirst=True`); существующие таблицы не ALTER-ятся.
+
+### 9.2 API сервиса (`presence/lease.py`)
+
+- `serialized(session)` — contextmanager: `BEGIN IMMEDIATE` **до** первого чтения; внутри не коммитит; на ошибке rollback; требует свежую сессию, вложенность → `SESSION_NOT_FRESH`. Коммит делает внешний вызывающий ровно один раз.
+- `join(...)` — валидирует character/world/owner/alive; ABSENT→PRESENT (epoch += 1; фиксируются `session_generation`, boundary G `joined_game_timestamp`, `event_cursor`) или PRESENT→PRESENT (renew без смены epoch); mismatch `runtime_generation` инвалидирует; добавляет/возрождает participant с TTL.
+- `heartbeat(...)` — продлевает lease и participant; fail closed на stale/expired/owner/runtime/session mismatch; истёкшую аренду не возрождает.
+- `leave(...)` — снимает participant; последний живой participant → PRESENT→ABSENT, epoch += 1.
+- `expire(...)` — sweep PRESENT-строк с `expires_at <= now` в real time, независимо от pause/`time_scale`; живой participant сохраняет lease.
+- `revoke(...)` — системный отзыв (logout/disable/death): все participants leave, состояние `ABSENT` или `UNAVAILABLE` (мёртв).
+- `invalidate_runtime(...)` — все строки старой generation → ABSENT, epoch += 1; возвращает count.
+- `get_state(...)` — read-only; отсутствие строки: owner → ABSENT, NPC → NPC.
+- `put_receipt(...)` / `get_receipt(...)` — authority-bound: обе сигнатуры принимают `character_id`, `owner_id`, `session_generation`, `authority_epoch`, `idempotency_key` и `now_utc` (write дополнительно `payload`/`outcome`). Чтение и запись fail closed **до** любой мутации: нет живой `PRESENT`-строки → `PRESENCE_UNAVAILABLE`; чужой owner/session/epoch → `PRESENCE_STALE`; regressed UTC (`now_utc < last_heartbeat_at`) → `CLOCK_UNAVAILABLE`; истёкший lease (`expires_at <= now_utc`, точка истечения включительно) → `PRESENCE_EXPIRED`.
+- `now_utc` проходит `_validated_utc`: `NaN`/`inf`/`bool`/нечисловое значение → `CLOCK_UNAVAILABLE` (503) и не выдаёт authority. Тот же валидатор применяется к `now` внутри сервиса.
+- Replay: тот же `(character_id, idempotency_key)` с тем же payload hash в пределах той же authority (owner/session/epoch) возвращает сохранённый outcome с `replayed=true`; другой payload → `COMMAND_CONFLICT`; receipt, выданный под другой authority, не реплеится под текущей → `PRESENCE_STALE`.
+- Стабильные коды: `PRESENCE_STALE`, `PRESENCE_EXPIRED`, `PRESENCE_UNAVAILABLE`, `COMMAND_CONFLICT`, `CLOCK_UNAVAILABLE`, `SESSION_NOT_FRESH`.
+
+### 9.3 Heartbeat/TTL, multi-tab, runtime invalidation, no downtime replay
+
+- heartbeat interval **10 s**; lease TTL **45 s** от последнего принятого heartbeat; точка истечения **включительно** (`expires_at <= now` — истёк).
+- multi-tab: N participant-строк на один authority epoch в `character_presence`; очередь команд последовательна, вкладка не создаёт второй epoch.
+- runtime invalidation: перезапуск процесса/инсталляции → bump generation, все строки старой generation → ABSENT (epoch += 1); открытый cookie не считается присутствием, нужен повторный join.
+- session-generation mismatch: `join` под другой account session generation помечает старых участников `left_at`, увеличивает epoch и пишет событие `session_generation_mismatch` — даже если активных участников не осталось; `heartbeat` под несовпадающей generation fail closed с `PRESENCE_STALE` и не выполняет мутаций. Старые fencing-токены/участники fail closed.
+- expiry-first sweep: если sweep уже снял участника и очистил lease, последующий heartbeat возвращает `PRESENCE_EXPIRED` (не `PRESENCE_STALE`): проверка истечения выполняется раньше проверки session.
+- clock: регресс monotonic и regressed/нечисловой/нефинитный UTC → `CLOCK_UNAVAILABLE`; спорное право не продлевается.
+- no downtime replay: TTL — real UTC, не зависит от `time_scale`/pause; expiry не проигрывает wall-clock простой и не создаёт выдуманных событий; game time и lease независимы.
+
+### 9.4 Dormant boundary
+
+Сервис не подключён к `app` startup, API-роутам, ticker, engine и клиенту: нет чтения флага, нет HTTP-route, нет автозапуска, сервис недоступен из API. Таблицы появляются только аддитивно через `create_all`/idempotent `_ensure_schema`; новая схема не трогает существующие строки.
+
+### 9.5 Migration/backfill и lane-B production gate
+
+- `python -m app.presence.backfill --db PATH [--dry-run|--apply]`; `--dry-run` по умолчанию.
+- `_ensure_schema(engine)` создаёт **только** пять presence/authority таблиц (`checkfirst=True`) до любого запроса и работает на genuine pre-#399 базе.
+- `backfill(session, apply=False)` сканирует owner-персонажей (`Character.user_id IS NOT NULL`) без `CharacterPresence`; вставляет `state=ABSENT`, `epoch=0`, `runtime_generation="legacy"`, `owner_id`, `world_id`, `updated_at=0`. NPC пропускаются, существующие строки не обновляются, задачи/history/biography/events не меняются. Отчёт: `scanned/inserted/skipped/invalid` (в dry-run `inserted` = сколько было бы вставлено). Dry-run пишет только схему; второй apply → `inserted=0`.
+- Production-прогон/миграция — **lane B** (stateful/migrations), отдельный гейт; PR2 его не выполняет.
+
+### 9.6 Локальные тесты PR2 (наблюдено)
+
+- `uv run pytest -q tests/m399 tests/db/test_bootstrap.py tests/m186/test_partnership.py` → **94 passed** (76 в `tests/m399` + 18 schema-пинов).
+- `uv run pytest -q tests/m399/test_lease_service.py tests/m399/test_command_receipts.py tests/m399/test_lease_races.py` → **59 passed** (lease/heartbeat/leave/expire/revoke, receipts, гонки).
+- `uv run pytest -q tests/m399/test_presence_migration.py tests/m399/test_dormant_boundary.py` → **12 passed** (migration/backfill + dormant boundary).
+- Два schema-пина подняты 48→53 таблиц (`tests/db/test_bootstrap.py`, `tests/m186/test_partnership.py`).
+- Эти прогоны — фокусное локальное evidence. Полный гейт `bash scripts/check.sh` → **2155 passed, 2 skipped, 13 deselected**; final independent peer review → **PASS** после двух последних фиксов. P2-06 остаётся `in-progress`: CI и merge ещё не выполнены.
+
+## 10. Ссылки
 
 - Контракт и матрица: `specs/026-living-personality/spec.md` §3–5, §8, §9.
 - Очередь и допуск: `specs/030-delivery-roadmap/{spec,tasks}.md`, волна 1.

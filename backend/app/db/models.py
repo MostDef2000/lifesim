@@ -767,6 +767,101 @@ class Partnership(Base):
     )
 
 
+# #399 (032 presence/authority): canonical server-side presence state. DORMANT
+# in PR2 — nothing in app startup/API/ticker reads or writes these tables yet.
+# Additive only: create_all creates them; no alembic, no ALTER of existing
+# tables. Durable lease row is keyed by character (one authority epoch per
+# owner-character); tabs are separate participant rows and never a source of
+# authority. All *_at fields are real UTC epoch seconds, never game time.
+class CharacterPresence(Base):
+    __tablename__ = "character_presence"
+    character_id = Column(String, ForeignKey("characters.id"), primary_key=True)
+    world_id = Column(String, ForeignKey("worlds.id"), nullable=False)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    state = Column(String, nullable=False, default="ABSENT")  # NPC|ABSENT|PRESENT|UNAVAILABLE
+    epoch = Column(Integer, nullable=False, default=0)
+    runtime_generation = Column(String, nullable=True)  # process/installation marker
+    session_generation = Column(String, nullable=True)  # account-level token generation
+    joined_game_timestamp = Column(Integer, nullable=True)  # boundary G of the current lease
+    event_cursor = Column(Integer, nullable=True)  # event journal position at G
+    last_heartbeat_at = Column(Float, nullable=True)  # UTC seconds
+    expires_at = Column(Float, nullable=True)  # UTC seconds, inclusive expiry
+    updated_at = Column(Float, nullable=False)
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('NPC', 'ABSENT', 'PRESENT', 'UNAVAILABLE')",
+            name="ck_character_presence_state",
+        ),
+        CheckConstraint("epoch >= 0", name="ck_character_presence_epoch"),
+    )
+
+
+# #399 (032): one row per live browser tab/instance holding the lease. The
+# authorization epoch lives on CharacterPresence; participants only extend the
+# same lease. Expired-participant sweeps scan expires_at.
+class CharacterPresenceParticipant(Base):
+    __tablename__ = "character_presence_participants"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    character_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    client_instance_id = Column(String, nullable=False)
+    session_generation = Column(String, nullable=False)
+    joined_at = Column(Float, nullable=False)  # UTC seconds
+    last_heartbeat_at = Column(Float, nullable=False)  # UTC seconds
+    expires_at = Column(Float, nullable=False)  # UTC seconds
+    left_at = Column(Float, nullable=True)  # UTC seconds; NULL = still participating
+    __table_args__ = (
+        UniqueConstraint("character_id", "client_instance_id"),
+        Index("ix_character_presence_participants_expires", "expires_at"),
+    )
+
+
+# #399 (032): append-only transition journal. Rows are never updated/deleted by
+# convention; each presence transition appends exactly one row.
+class CharacterPresenceEvent(Base):
+    __tablename__ = "character_presence_events"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    character_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    from_state = Column(String, nullable=False)
+    to_state = Column(String, nullable=False)
+    epoch = Column(Integer, nullable=False)
+    runtime_generation = Column(String, nullable=True)
+    game_timestamp = Column(Integer, nullable=False)
+    event_cursor = Column(Integer, nullable=True)
+    reason = Column(String, nullable=False)
+    created_at = Column(Float, nullable=False)  # UTC seconds
+
+
+# #399 (032): fencing token attached to a task created/accepted under a given
+# authority epoch. chain_id links dependent steps (#400/#401); nullable for now.
+class CharacterTaskAuthority(Base):
+    __tablename__ = "character_task_authority"
+    task_id = Column(Integer, ForeignKey("character_tasks.id"), primary_key=True)
+    character_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    authority_epoch = Column(Integer, nullable=False)
+    chain_id = Column(String, nullable=True)
+    source = Column(String, nullable=False)
+    created_at = Column(Float, nullable=False)  # UTC seconds
+
+
+# #399 (032): idempotent command receipt. Same (character, key) + same payload
+# hash replays the recorded outcome; a different payload hash is a conflict.
+class CharacterCommandReceipt(Base):
+    __tablename__ = "character_command_receipts"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    character_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    session_generation = Column(String, nullable=False)
+    authority_epoch = Column(Integer, nullable=False)
+    idempotency_key = Column(String, nullable=False)
+    payload_hash = Column(String, nullable=False)
+    outcome_json = Column(Text, nullable=False)
+    created_at = Column(Float, nullable=False)  # UTC seconds
+    __table_args__ = (
+        UniqueConstraint("character_id", "idempotency_key"),
+        Index("ix_character_command_receipts_owner_character", "owner_id", "character_id"),
+    )
+
+
 def create_engine_factory(settings: Settings):
     engine = create_engine(
         f"sqlite:///{settings.persistence.db_path}",

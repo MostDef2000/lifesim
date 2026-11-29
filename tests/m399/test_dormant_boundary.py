@@ -1,0 +1,186 @@
+"""#399 PR2 — presence storage stays dormant outside its additive package."""
+
+from __future__ import annotations
+
+import ast
+import re
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.orm import sessionmaker
+from tests.m399 import test_writer_inventory as writer_inventory
+
+from app.api.app import create_app
+from app.presence import backfill as backfill_module
+from app.presence import lease as lease_module
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_BACKEND = _REPO_ROOT / "backend" / "app"
+_PRESENCE_DIR = _BACKEND / "presence"
+_MODELS = _BACKEND / "db" / "models.py"
+_ADDITIVE_MODELS = {
+    "CharacterPresence",
+    "CharacterPresenceParticipant",
+    "CharacterPresenceEvent",
+    "CharacterTaskAuthority",
+    "CharacterCommandReceipt",
+}
+_PRESENCE_TABLES = (
+    "character_presence",
+    "character_presence_participants",
+    "character_presence_events",
+    "character_task_authority",
+    "character_command_receipts",
+)
+_REFERENCE = re.compile(
+    r"app\.presence|CharacterPresence\w*|character_presence\w*|"
+    r"CharacterTaskAuthority|CharacterCommandReceipt|"
+    r"character_task_authority|character_command_receipts"
+)
+_WIRING = re.compile(r"\b(?:heartbeat|lease|authority_epoch|runtime_generation)\b")
+_CONFIG_READ = re.compile(
+    r"(?:settings|config)\s*\.\s*\w*(?:presence|lease|heartbeat)\w*|"
+    r"getattr\([^\n]*(?:presence|lease|heartbeat)",
+    re.IGNORECASE,
+)
+_CLIENT_WIRING = re.compile(
+    r"app\.presence|CharacterPresence\w*|character_presence\w*|"
+    r"/presence|/heartbeat|\blease\b|authority_epoch|runtime_generation",
+    re.IGNORECASE,
+)
+_CONFIG_FLAG = re.compile(
+    r"\b(?:presence|heartbeat|lease|authority_epoch|runtime_generation)\b",
+    re.IGNORECASE,
+)
+_ROUTE = re.compile(r"(?:^|/)(?:presence|heartbeat|lease)(?:/|$)", re.IGNORECASE)
+_STATE_WIRING = re.compile(r"presence|heartbeat|lease|authority", re.IGNORECASE)
+
+
+def _additive_model_lines():
+    tree = ast.parse(_MODELS.read_text(encoding="utf-8"))
+    found = {
+        node.name: (node.lineno, node.end_lineno)
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name in _ADDITIVE_MODELS
+    }
+    assert set(found) == _ADDITIVE_MODELS
+    return found.values()
+
+
+def _outside_presence_files():
+    for path in sorted(_BACKEND.rglob("*.py")):
+        if _PRESENCE_DIR in path.parents:
+            continue
+        yield path
+
+
+def _scan_outside_dormant(pattern, *, client=False):
+    additive_lines = list(_additive_model_lines())
+    violations = []
+    for path in _outside_presence_files():
+        for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if line.lstrip().startswith("#"):
+                continue
+            if path == _MODELS and any(start <= line_no <= end for start, end in additive_lines):
+                continue
+            if pattern.search(line):
+                violations.append(f"{path.relative_to(_REPO_ROOT)}:{line_no}: {line.strip()}")
+    if client:
+        for path in sorted((_BACKEND / "web").rglob("*")):
+            text_suffixes = {".css", ".html", ".js", ".jsx", ".ts", ".tsx"}
+            if not path.is_file() or path.suffix not in text_suffixes:
+                continue
+            for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if pattern.search(line):
+                    violations.append(
+                        f"{path.relative_to(_REPO_ROOT)}:{line_no}: {line.strip()}"
+                    )
+    return violations
+
+
+def test_presence_references_are_confined_to_package_and_additive_models():
+    assert _scan_outside_dormant(_REFERENCE) == []
+
+
+def test_no_runtime_or_client_presence_wiring_exists():
+    assert _scan_outside_dormant(_WIRING) == []
+    assert _scan_outside_dormant(_CONFIG_READ) == []
+    assert _scan_outside_dormant(_CLIENT_WIRING, client=True) == []
+
+
+def test_create_app_registers_no_presence_routes_or_state(default_settings, db_engine):
+    factory = sessionmaker(bind=db_engine, expire_on_commit=False)
+    app = create_app(default_settings, factory)
+
+    paths = [getattr(route, "path", "") for route in app.routes]
+    assert not [path for path in paths if _ROUTE.search(path)]
+    assert not [key for key in app.state._state if _STATE_WIRING.search(key)]
+
+    client = TestClient(app)
+    for path in ("/presence/join", "/presence/heartbeat", "/presence/leave"):
+        assert client.post(path).status_code == 404
+
+
+def test_config_defines_no_presence_flag():
+    paths = [_BACKEND / "config" / "config.py", *sorted((_REPO_ROOT / "config").glob("*.yaml"))]
+    violations = []
+    for path in paths:
+        for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if _CONFIG_FLAG.search(line):
+                violations.append(f"{path.relative_to(_REPO_ROOT)}:{line_no}: {line.strip()}")
+    assert violations == []
+
+
+def test_startup_never_invokes_backfill_or_lease(default_settings, db_engine, monkeypatch):
+    settings = default_settings.model_copy(update={
+        "world": default_settings.world.model_copy(update={"live_tick_enabled": False}),
+    })
+    factory = sessionmaker(bind=db_engine, expire_on_commit=False)
+    calls = []
+
+    def forbidden(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise AssertionError("dormant presence code was invoked during app startup")
+
+    for name in (
+        "join",
+        "heartbeat",
+        "leave",
+        "expire",
+        "revoke",
+        "invalidate_runtime",
+        "get_state",
+        "put_receipt",
+        "get_receipt",
+        "serialized",
+    ):
+        monkeypatch.setattr(lease_module, name, forbidden)
+    for name in ("_ensure_schema", "backfill", "main"):
+        monkeypatch.setattr(backfill_module, name, forbidden)
+
+    app = create_app(settings, factory)
+    with TestClient(app):
+        pass
+
+    assert calls == []
+    with factory() as session:
+        assert all(
+            session.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar_one() == 0
+            for table in _PRESENCE_TABLES
+        )
+
+
+def test_writer_inventory_stays_exact_and_presence_adds_no_task_writer():
+    hits = [
+        hit
+        for hit in writer_inventory.scan_root(writer_inventory._BACKEND)
+        if not writer_inventory.is_ignored_status(hit)
+    ]
+    assert writer_inventory.unclassified(hits) == []
+    observed = sorted((hit.kind, hit.path, hit.function) for hit in hits)
+    expected = sorted(
+        (kind, path, function) for kind, path, function, _ in writer_inventory.KNOWN_SITES
+    )
+    assert observed == expected
+    assert not [hit for hit in hits if hit.path.startswith("presence/")]
