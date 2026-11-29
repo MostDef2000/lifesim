@@ -40,7 +40,7 @@
 | Волна / статус | 0 / `done` |
 | Дата | 2026-11-29 |
 | База | `7c2fd605fe30edfc67bd74fe10b426e103c4dc5a` |
-| Head | `7c2fd605fe30edfc67bd74fe10b426e103c4dc5a` (ветка до коммита; финальный SHA — после merge) |
+| Head | `8cd6949af051dc846936c4b8edf1b2f55fe9d6b7` (PR #420 merge) |
 | Закрытые completed | #367/#368/#369/#383; ранее — #397/#355/#373/#358 |
 | Закрытые принятые дизайны | #354/#363/#387/#356/#357/#359/#364/#365/#366/#372/#386/#388/#394/#391/#392/#393 |
 | #370 | OPEN; real viewport/focus/screenshots gap |
@@ -51,15 +51,27 @@
 
 ## Волна 1 — P0 runtime foundation + видимый purchase slice
 
-**Статус волны:** `pending`. Требует отдельного конкретного scope + `commit approved`.
+**Статус волны:** `in-progress`. #398 завершён; #399 и purchase slice ожидают отдельных scope.
 
 | Order | Issue | Зависимость | Done condition |
 |---|---|---|---|
-| 1 | #398 — личность, пресеты, шкалы, интересы, биография, custom | параллельно с #399 | runtime-фундамент реализован; P01–P03 evidence |
-| 1 | #399 — presence/lease и единый арбитр инициативы | параллельно с #398 | A01–A09/E01/E02/R01 evidence; без обходов арбитра |
+| 1 | #398 — личность, пресеты, шкалы, интересы, биография, custom | параллельно с #399 | `done` — PR #422 → `f6defb24189912a4088a3ca1824c7580b661c33a`; P01–P03 evidence; issue closed completed |
+| 1 | #399 — presence/lease и единый арбитр инициативы | после #398 | A01–A09/E01/E02/R01 evidence; без обходов арбитра |
 | 2 | новый bounded implementation issue — purchase panel в Place | после #399; принятые #373/#358; существующий API | панель показывает price/итог/баланс/статус/журнал, состояния before→accepted→active→completed/refused; вещь и баланс меняются только после confirmed; browser evidence |
 
 **Done condition волны:** #398/#399 закрыты с acceptance evidence; purchase panel реализован и принят без новой механики/API; номер implementation issue зафиксирован в ledger.
+
+## Wave 1 evidence (промежуточно)
+
+| Поле | Значение |
+|---|---|
+| Дата | 2026-11-29 |
+| База | `8cd6949af051dc846936c4b8edf1b2f55fe9d6b7` |
+| #398 | PR #422 → `f6defb24189912a4088a3ca1824c7580b661c33a`; issue closed completed |
+| Проверки #398 | `tests/m398` 166 passed; `bash scripts/check.sh` 2079 passed / 2 skipped; peer PASS WITH MINOR ISSUES; validator APPROVE |
+| #399 | `pending` — отдельный scope admission |
+| Purchase slice | `pending` — после #399; отдельный implementation issue |
+| Production migration / deploy | не выполнялись; отдельные lane-B/lane-A гейты |
 
 ## Волна 2 — мотивация + идентичность
 
