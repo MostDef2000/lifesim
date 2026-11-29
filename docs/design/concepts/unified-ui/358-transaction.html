@@ -1,0 +1,672 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#358 · Покупка: визуальный жизненный цикл — предварительный концепт</title>
+<style>
+  :root {
+    --bg: #F3ECDF;
+    --panel: #FFF9EF;
+    --ink: #30271F;
+    --dim: #69594C;
+    --accent: #86551E;
+    --accent-hover: #6E4519;
+    --success: #42613E;
+    --warning: #805316;
+    --critical: #A13D32;
+    --border: rgba(48, 39, 31, 0.14);
+    --line: rgba(48, 39, 31, 0.12);
+    --focus: rgba(134, 85, 30, 0.45);
+    --warm: rgba(134, 85, 30, 0.12);
+    --shadow-panel: 0 12px 32px rgba(48, 39, 31, 0.16), 0 2px 8px rgba(48, 39, 31, 0.10);
+    --shadow-soft: 0 2px 8px rgba(48, 39, 31, 0.14);
+    --r-panel: 12px;
+    --r-control: 8px;
+    --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: Georgia, "Times New Roman", serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font-body); }
+  h1, h2, h3, h4 { margin: 0; font-family: var(--font-head); font-weight: 400; line-height: 1.18; }
+  h1 { font-size: clamp(30px, 4vw, 44px); }
+  h2 { font-size: 30px; }
+  h3 { font-size: 21px; }
+  h4 { font-size: 13px; font-family: var(--font-body); font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--dim); }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--warm); font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button {
+    min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: inherit; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); background: var(--warm); }
+  button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button[aria-pressed="true"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .concept-flag {
+    position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; gap: 8px 12px;
+    align-items: center; justify-content: center; padding: 8px 16px;
+    border-bottom: 1px solid rgba(161, 61, 50, 0.32); background: #F8E8DC; color: #6B2A22;
+    font-size: 13px; line-height: 1.35; text-align: center;
+  }
+  .concept-flag strong { letter-spacing: 0.02em; }
+
+  .sheet { width: min(1320px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+  .sheet-header { display: grid; gap: 20px; padding: 28px 0 24px; border-bottom: 1px solid var(--line); }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+  .lede { max-width: 84ch; color: var(--dim); font-size: 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 13px; }
+  .pill strong { color: var(--ink); font-weight: 600; }
+  .note { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 14px; }
+  .note strong { color: var(--ink); }
+  .note-critical { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .note-warning { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+
+  .toolbar {
+    position: sticky; top: 40px; z-index: 40; display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; justify-content: space-between; margin: 20px 0; padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .toolbar-label { color: var(--dim); font-size: 13px; }
+  .toolbar button { padding: 8px 14px; font-size: 14px; }
+
+  .section { display: grid; gap: 12px; margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .section-head { display: grid; gap: 8px; max-width: 88ch; }
+  .section-head p { color: var(--dim); }
+
+  .viewport-stage { display: flex; gap: 20px; align-items: flex-start; width: 100%; overflow: auto; padding: 4px 0 8px; --scale: 1; }
+  .viewport-stage[data-view="desktop"] .frame-mobile,
+  .viewport-stage[data-view="mobile"] .frame-desktop { display: none; }
+  .viewport-stage[data-view="mobile"] { justify-content: center; }
+  .frame-wrap {
+    position: relative; flex: 0 0 auto; width: calc(var(--fw) * var(--scale)); height: calc(var(--fh) * var(--scale) + 22px);
+    overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--bg); box-shadow: var(--shadow-panel);
+  }
+  .frame-wrap.frame-desktop { --fw: 1440px; --fh: 900px; }
+  .frame-wrap.frame-mobile { --fw: 390px; --fh: 844px; }
+  .frame { width: var(--fw); height: var(--fh); overflow: hidden; transform: scale(var(--scale)); transform-origin: top left; background: var(--bg); }
+  .frame-label { position: static; display: block; height: 22px; line-height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; pointer-events: none; }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .rule-card { display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .rule-card ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; }
+  .tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; border: 1px solid var(--border); color: var(--dim); background: var(--bg); }
+  .tag.ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.08); }
+  .tag.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.07); }
+
+  .gherkin { display: grid; gap: 10px; }
+  .gherkin p { color: var(--dim); font-size: 14px; }
+  .gherkin strong { color: var(--ink); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14px; background: var(--panel); border-radius: var(--r-panel); overflow: hidden; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+
+  .footer { display: grid; gap: 6px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+  .footer strong { color: var(--ink); }
+
+  /* purchase lifecycle app inside frames */
+  .t358 { width: 100%; height: 100%; display: grid; grid-template-rows: 72px 1fr; background: var(--bg); }
+  .t358 .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 28px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .t358 .bar .t { display: grid; gap: 1px; }
+  .t358 .bar b { font-family: var(--font-head); font-size: 22px; font-weight: 400; }
+  .t358 .bar span { color: var(--dim); font-size: 12px; }
+  .t358 .bar .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .t358 .bar .chips span { padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; font-size: 12px; color: var(--dim); }
+
+  .t358 .body { display: grid; grid-template-columns: minmax(0, 1fr) 392px; gap: 18px; padding: 18px 28px; min-height: 0; overflow: hidden; }
+  .t358 .visual-col { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 10px; min-height: 0; }
+  .t358 .stage { position: relative; min-height: 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: #E8DCC5; }
+  .t358 .scene { position: absolute; inset: 0; }
+  .t358 .scene .wall { position: absolute; left: 0; right: 0; top: 0; height: 62%; background: linear-gradient(180deg, #EEE1C9, #DED0B5); }
+  .t358 .scene .wall::before { content: ""; position: absolute; left: 12%; right: 12%; top: 18%; height: 8px; background: #B4A081; border-radius: 3px; box-shadow: 0 30px 0 #B4A081; }
+  .t358 .scene .floor { position: absolute; left: 0; right: 0; bottom: 0; height: 38%; background: linear-gradient(180deg, #D2C1A2, #C3AF8C); }
+  .t358 .scene .counter { position: absolute; left: 7%; right: 7%; bottom: 14%; height: 26%; border: 1px solid rgba(48, 39, 31, 0.2); border-radius: 8px 8px 2px 2px; background: #B29B78; }
+  .t358 .scene .counter::before { content: ""; position: absolute; left: -2%; right: -2%; top: -10px; height: 12px; border: 1px solid rgba(48, 39, 31, 0.2); border-radius: 4px; background: #C3AD8A; }
+  .t358 .scene .lamp { position: absolute; left: 50%; top: 0; width: 2px; height: 78px; background: #8A7557; }
+  .t358 .scene .lamp::after { content: ""; position: absolute; left: -26px; top: 70px; width: 54px; height: 24px; border-radius: 50% 50% 8px 8px; background: #E3B45E; opacity: 0.55; box-shadow: 0 26px 40px 22px rgba(227, 180, 94, 0.22); }
+
+  .t358 .stage-tag, .t358 .stage-note { position: absolute; z-index: 2; padding: 3px 9px; border: 1px solid var(--border); border-radius: 999px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; }
+  .t358 .stage-tag { left: 12px; top: 10px; }
+  .t358 .stage-note { left: 12px; bottom: 10px; }
+
+  .t358 .item-pop { position: absolute; z-index: 2; right: 9%; bottom: 34%; display: grid; justify-items: center; gap: 4px; padding: 10px 12px; border: 1px solid rgba(66, 97, 62, 0.4); border-radius: 10px; background: rgba(255, 249, 239, 0.96); color: var(--success); font-size: 11px; box-shadow: var(--shadow-soft); }
+  .t358 .item-pop svg { width: 54px; height: 54px; }
+  .t358 .item-pop b { font-size: 12px; }
+
+  .t358 .refuse-mark { position: absolute; z-index: 2; left: 50%; top: 46%; transform: translate(-50%, -50%); display: grid; gap: 2px; justify-items: center; padding: 10px 14px; border: 1px dashed rgba(161, 61, 50, 0.6); border-radius: 8px; background: rgba(255, 249, 239, 0.95); color: var(--critical); font-size: 12px; text-align: center; }
+  .t358 .refuse-mark b { font-size: 13px; }
+
+  .t358 .visual-fallback { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; background: repeating-linear-gradient(45deg, #EFE6D6, #EFE6D6 12px, #E9DFCC 12px, #E9DFCC 24px); }
+  .t358 .visual-fallback div { max-width: 42ch; display: grid; gap: 6px; padding: 16px; border: 1px dashed var(--border); border-radius: 10px; background: rgba(255, 249, 239, 0.94); text-align: center; }
+  .t358 .visual-fallback b { font-size: 16px; }
+  .t358 .visual-fallback span { color: var(--dim); font-size: 13px; }
+
+  .t358 .legend { display: flex; flex-wrap: wrap; gap: 8px 14px; color: var(--dim); font-size: 11px; }
+  .t358 .legend span { display: inline-flex; gap: 6px; align-items: center; }
+  .t358 .legend i { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+
+  .t358 .panel { display: grid; gap: 10px; align-content: start; min-height: 0; overflow: auto; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); }
+  .t358 .panel-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+  .t358 .panel-head h4 { margin: 0; }
+  .t358 .demo-tag { color: var(--dim); font-size: 10px; letter-spacing: 0.04em; text-transform: uppercase; }
+  .t358 .kv { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+  .t358 .kv span { color: var(--dim); }
+  .t358 .kv b { font-variant-numeric: tabular-nums; text-align: right; }
+  .t358 .kv.total { margin-top: 2px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--warm); }
+  .t358 .kv.total b { font-size: 16px; }
+
+  .t358 .status { display: grid; gap: 3px; padding: 9px 11px; border: 1px dashed var(--border); border-radius: 8px; font-size: 12px; color: var(--dim); }
+  .t358 .status.ok { border-style: solid; border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.08); }
+  .t358 .status.bad { border-style: solid; border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.07); }
+  .t358 .status.live { border-style: solid; border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.07); }
+  .t358 .status b { color: var(--ink); font-size: 13px; }
+
+  .t358 .states { display: flex; flex-wrap: wrap; gap: 6px; }
+  .t358 .chip { padding: 3px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--dim); font-size: 11px; }
+  .t358 .chip.on { border-color: var(--accent); background: var(--accent); color: var(--panel); }
+  .t358 .chip.ok { color: var(--success); border-color: rgba(66, 97, 62, 0.4); }
+  .t358 .chip.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); }
+
+  .t358 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .t358 .row button { flex: 1 1 auto; }
+  .t358 .logwrap { display: grid; gap: 6px; }
+  .t358 .log { display: grid; gap: 3px; margin: 0; padding: 8px 10px; list-style: none; border: 1px dashed var(--border); border-radius: 8px; background: rgba(243, 236, 223, 0.5); font-size: 11px; color: var(--dim); max-height: 96px; overflow: auto; }
+  .t358 .log b { color: var(--ink); }
+  .t358 .hint { color: var(--dim); font-size: 11px; }
+
+  .t358.m { grid-template-rows: 64px 1fr; }
+  .t358.m .bar { padding: 8px 14px; }
+  .t358.m .bar b { font-size: 18px; }
+  .t358.m .bar .chips { display: none; }
+  .t358.m .body { grid-template-columns: 1fr; grid-template-rows: auto auto; gap: 10px; padding: 10px 12px; overflow: auto; }
+  .t358.m .visual-col { grid-template-rows: 220px auto; }
+  .t358.m .stage-tag, .t358.m .stage-note { font-size: 10px; }
+  .t358.m .panel { padding: 12px; }
+  .t358.m .kv { font-size: 13px; }
+  .t358.m .log { max-height: 70px; }
+
+  [hidden] { display: none !important; }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+  @media (max-width: 720px) {
+    /* #358: stack the source matrix into cards so words never break mid-word. */
+    table, tbody, tr, th, td { display: block; width: 100%; }
+    thead { display: none; }
+    tr { margin-bottom: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 6px; }
+    th, td { border: 0; padding: 3px 5px; overflow-wrap: anywhere; }
+    td::before { content: attr(data-label) ": "; color: var(--accent); font-weight: 700; }
+    th, td { overflow-wrap: break-word; }
+  }
+</style>
+</head>
+<body>
+<div class="concept-flag" role="note">
+  <strong>ПРЕДВАРИТЕЛЬНЫЙ КОНЦЕПТ, НЕ УТВЕРЖДЁННЫЙ PRODUCTION-АССЕТ</strong>
+  <span>Issue #358 · визуальный жизненный цикл покупки · §27/§27.1 · не код и не игровой факт</span>
+</div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div class="eyebrow">#358 · жизненный цикл покупки · волна 4</div>
+    <h1>Покупка: от намерения до подтверждения</h1>
+    <p class="lede">
+      Одна бытовая покупка у прилавка. Большая иллюстрация места и отдельная контекстная панель:
+      цена, итог, баланс и статус подтверждения читаются только в панели. Вещь появляется лишь после
+      подтверждённого завершения, отказ не показывает успешный кадр, а недоступный визуальный кадр
+      не блокирует доступные действия.
+    </p>
+    <div class="meta-row">
+      <span class="pill"><strong>Канон:</strong> §27, §27.1, §29, §38</span>
+      <span class="pill"><strong>Основа:</strong> #355, #373, #394</span>
+      <span class="pill"><strong>Борд:</strong> 358-transaction.svg</span>
+      <span class="pill"><strong>Композиция:</strong> Place (#394)</span>
+    </div>
+    <div class="note">
+      <strong>Граница артефакта.</strong> Это design handoff, не изменение кода и не игровой факт.
+      Цена 880 ₽, баланс 1 000/500 ₽ и предмет — условные демонстрационные значения, а не данные игры.
+      Реальные цены, остатки и предметы берутся из подтверждённых ответов мира.
+    </div>
+    <div class="note note-critical">
+      <strong>Изображение не подтверждает покупку.</strong> Кадр иллюстрирует место и уже подтверждённое
+      событие; он не является источником цены, баланса или статуса. Все факты — в контекстной панели.
+    </div>
+    <div class="note note-warning">
+      <strong>Режимы не показываются.</strong> По #397 пользовательских режимов AUTONOMOUS / GUIDED / DIRECT
+      в интерфейсе нет; этот артефакт их не вводит и не предлагает. Показаны только подтверждённые факты.
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Управление просмотром и сценариями покупки">
+    <div class="toolbar-group">
+      <span class="toolbar-label">Композиция:</span>
+      <button type="button" data-view="desktop" aria-pressed="true">Desktop 1440×900</button>
+      <button type="button" data-view="mobile" aria-pressed="false">Mobile 390×844</button>
+      <button type="button" data-view="both" aria-pressed="false">Оба рядом</button>
+    </div>
+    <div class="toolbar-group">
+      <span class="toolbar-label">Сценарий:</span>
+      <button type="button" id="sc-normal" aria-pressed="true">Обычная покупка · 1 000 ₽</button>
+      <button type="button" id="sc-low" aria-pressed="false">Недостаточно средств · 500 ₽</button>
+      <button type="button" id="sc-visual" aria-pressed="false">Кадр недоступен</button>
+      <button type="button" id="sc-reset">Сбросить</button>
+    </div>
+  </div>
+
+  <section class="section" id="screen">
+    <div class="section-head">
+      <h2>Сториборд</h2>
+      <p>
+        Нажмите «Купить за 880 ₽» и наблюдайте переходы <code>before</code> → <code>accepted</code> →
+        <code>active</code> → <code>completed</code> либо <code>refused</code>. Статусы не выбираются
+        вручную: они появляются только как ответ мира. Панель справа — единственный источник цены,
+        итога, баланса и подтверждения.
+      </p>
+    </div>
+    <div class="viewport-stage" data-view="desktop" id="viewport-stage">
+      <div class="frame-wrap frame-desktop">
+        <span class="frame-label">DESKTOP · 1440×900 · логический размер</span>
+        <div class="frame"><div class="frame-slot" data-frame="desktop"></div></div>
+      </div>
+      <div class="frame-wrap frame-mobile">
+        <span class="frame-label">MOBILE · 390×844</span>
+        <div class="frame"><div class="frame-slot" data-frame="mobile"></div></div>
+      </div>
+    </div>
+    <div class="note note-warning">
+      <strong>Проверяйте:</strong> до подтверждения вещи нет ни в кадре, ни в панели; при отказе нет
+      успешного кадра и баланс не меняется; при недоступном кадре покупка остаётся доступной;
+      повторное нажатие во время запроса не создаёт вторую покупку; цена и итог не «читаются» из картинки.
+    </div>
+  </section>
+
+  <section class="section" id="rules">
+    <div class="section-head">
+      <h2>Правила состояний</h2>
+      <p>Один набор статусов на всех шагах, без «магического» успеха от изображения.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>До <span class="tag">before</span></h3>
+        <ul>
+          <li>намерение у прилавка, действие ещё не отправлено;</li>
+          <li>показаны цена, итог и исходный баланс;</li>
+          <li>вещь не показана как полученная;</li>
+          <li>иллюстрация — условный кадр места.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Принято <span class="tag">accepted</span></h3>
+        <ul>
+          <li>мир принял запрос, это не результат;</li>
+          <li>данные прежние, списания нет;</li>
+          <li>повторный клик заблокирован;</li>
+          <li>ответ привязан к сессии и действию.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Выполняется <span class="tag">active</span></h3>
+        <ul>
+          <li>покупка исполняется;</li>
+          <li>успех ещё не заявлен;</li>
+          <li>цена и баланс не меняются оптимистично;</li>
+          <li>отмена — отдельное действие, если поддерживается.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Подтверждено <span class="tag ok">completed</span></h3>
+        <ul>
+          <li>сервер подтвердил покупку;</li>
+          <li>вещь получена, списание выполнено;</li>
+          <li>баланс обновлён в панели;</li>
+          <li>только здесь появляется вещь в кадре.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Отказ <span class="tag bad">refused</span></h3>
+        <ul>
+          <li>причина названа текстом;</li>
+          <li>вещь не выдана, баланс прежний;</li>
+          <li>успешный кадр не показывается;</li>
+          <li>повтор — явное действие игрока.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Кадр недоступен <span class="tag">visual unavailable</span></h3>
+        <ul>
+          <li>честный текстовый fallback вместо сцены;</li>
+          <li>цена, итог, баланс и статус остаются;</li>
+          <li>поддерживаемые действия не блокируются;</li>
+          <li>fallback не подтверждает и не отменяет факт.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="examples">
+    <div class="section-head">
+      <h2>Примеры приёмки</h2>
+      <p>Значения условные; проверяется поведение состояний, а не игровые числа.</p>
+    </div>
+    <div class="gherkin">
+      <p><strong>Сценарий 1 · подтверждённая покупка.</strong> Дано: баланс 1 000 ₽, цена 880 ₽.
+        Когда игрок подтверждает покупку и мир отвечает <code>completed</code>, тогда в панели баланс
+        120 ₽, списано 880 ₽, вещь отмечена полученной и только тогда появляется в кадре.</p>
+      <p><strong>Сценарий 2 · отказ.</strong> Дано: баланс 500 ₽, цена 880 ₽. Когда мир отвечает
+        <code>refused</code>, тогда причина «недостаточно средств» видна текстом, баланс остаётся
+        500 ₽, вещь не выдана и успешный кадр не показывается.</p>
+      <p><strong>Сценарий 3 · кадр недоступен.</strong> Дано: визуальный кадр недоступен. Когда игрок
+        покупает, тогда сцена заменена честным fallback, а цена, итог, статус и кнопка покупки остаются
+        доступными; подтверждение приходит только из панели.</p>
+      <p><strong>Сценарий 4 · без выбора режима.</strong> Дано: открыт экран покупки. Когда игрок
+        осматривает интерфейс, тогда переключателя AUTONOMOUS / GUIDED / DIRECT нет (#397), а
+        показанные данные — только подтверждённые факты мира.</p>
+    </div>
+  </section>
+
+  <section class="section" id="matrix">
+    <div class="section-head">
+      <h2>Что откуда читается</h2>
+    </div>
+    <table>
+      <thead><tr><th>Данные</th><th>Источник</th><th>Не читается из кадра</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Данные">Цена предмета и итог</td><td data-label="Источник">контекстная панель</td><td data-label="Не читается из кадра">да</td></tr>
+        <tr><td data-label="Данные">Баланс и списание</td><td data-label="Источник">контекстная панель после ответа мира</td><td data-label="Не читается из кадра">да</td></tr>
+        <tr><td data-label="Данные">Статус подтверждения</td><td data-label="Источник">контекстная панель / журнал подтверждений</td><td data-label="Не читается из кадра">да</td></tr>
+        <tr><td data-label="Данные">Наличие вещи</td><td data-label="Источник">подтверждение <code>completed</code></td><td data-label="Не читается из кадра">да</td></tr>
+        <tr><td data-label="Данные">Место и атмосфера</td><td data-label="Источник">условная иллюстрация</td><td data-label="Не читается из кадра">только как эскиз</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <footer class="footer">
+    <span><strong>#358 · Жизненный цикл покупки.</strong> Предварительный концепт, не утверждённый production-ассет. Приёмка владельцем — отдельный шаг.</span>
+    <span>Источники: docs/VISUAL-BIBLE.md §27, §27.1, §29, §38; #363; #355; #373; #394; 358-transaction.svg. Связанные: #365 пилот, #397 (режимы не показываются).</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var stage = document.getElementById("viewport-stage");
+  var viewButtons = Array.prototype.slice.call(document.querySelectorAll("button[data-view]"));
+
+  function fitFrames() {
+    var view = stage.getAttribute("data-view") || "desktop";
+    var available = Math.max(240, stage.clientWidth - 4);
+    var total = view === "desktop" ? 1440 : view === "mobile" ? 390 : 1440 + 390 + 20;
+    stage.style.setProperty("--scale", String(Math.max(0.2, Math.min(1, available / total))));
+  }
+  function setView(view) {
+    stage.setAttribute("data-view", view);
+    viewButtons.forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-view") === view ? "true" : "false");
+    });
+    fitFrames();
+  }
+  viewButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+  });
+
+  var PRICE = 880;
+  var S = {
+    phase: "before",
+    balance: 1000,
+    item: false,
+    visual: true,
+    busy: false,
+    reason: "",
+    log: [],
+    gen: 0,
+    toast: "Демонстрационные значения. Реальная симуляция не подключена."
+  };
+
+  var PHASES = ["before", "accepted", "active", "completed", "refused"];
+  var PHASE_LABEL = {
+    before: "до",
+    accepted: "принято",
+    active: "идёт",
+    completed: "готово",
+    refused: "отказ"
+  };
+  var STATUS_LABEL = {
+    before: "До покупки",
+    request: "Запрос отправлен",
+    accepted: "Принято",
+    active: "Выполняется",
+    completed: "Покупка подтверждена",
+    refused: "Отказ"
+  };
+  var STATUS_CLASS = {
+    before: "", request: "live", accepted: "live", active: "live", completed: "ok", refused: "bad"
+  };
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function money(v) { return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " ₽"; }
+  function statusKey() { return S.busy && S.phase === "before" ? "request" : S.phase; }
+
+  function statusText() {
+    var key = statusKey();
+    if (key === "request") return "Запрос на покупку отправлен. Цена и баланс прежние; второй запрос не создаётся.";
+    if (key === "before") return "Намерение у прилавка: показаны цена, итог и баланс. Ничего не куплено; вещь не отмечена полученной.";
+    if (key === "accepted") return "Мир принял запрос. Это подтверждение приёма, а не результата: вещь ещё не выдана.";
+    if (key === "active") return "Покупка исполняется. Промежуточное состояние; успех не заявлен.";
+    if (key === "completed") return "Сервер подтвердил покупку: вещь получена, списание " + money(PRICE) + " выполнено, баланс " + money(S.balance) + ".";
+    return "Мир отказал: " + S.reason + ". Вещь не выдана, баланс не изменён. Успешного кадра нет.";
+  }
+
+  function logLine(text) {
+    S.log.unshift(text);
+    if (S.log.length > 6) S.log.length = 6;
+  }
+
+  var COAT = '<svg viewBox="0 0 64 64" role="img" aria-label="Условное изображение куртки">' +
+    '<path d="M22 12 L32 17 L42 12 L51 20 L45 28 L41 26 V53 H23 V26 L19 28 L13 20 Z" ' +
+    'fill="none" stroke="#42613E" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>' +
+    '<path d="M32 17 V30" fill="none" stroke="#42613E" stroke-width="2" stroke-linecap="round"/></svg>';
+
+  function stageHtml() {
+    if (!S.visual) {
+      return '<div class="stage" role="img" aria-label="Визуальный кадр недоступен. Факты покупки — в контекстной панели.">' +
+        '<div class="visual-fallback"><div><b>Визуальный кадр недоступен</b>' +
+        '<span>Честный текстовый fallback. Цена, итог, баланс, статус и доступные действия остаются в панели; кадр ничего не подтверждает и не отменяет.</span></div></div></div>';
+    }
+    var overlays = '<span class="stage-tag">магазин · условная иллюстрация</span>' +
+      '<span class="stage-note">изображение не подтверждает действие</span>';
+    if (S.item) {
+      overlays += '<div class="item-pop">' + COAT + '<b>вещь получена</b><span>по подтверждению мира</span></div>';
+    }
+    if (S.phase === "refused") {
+      overlays += '<div class="refuse-mark"><b>Отказ</b><span>успешного кадра нет</span></div>';
+    }
+    return '<div class="stage" role="img" aria-label="Условная иллюстрация магазина у прилавка. Изображение не является подтверждением покупки.">' +
+      '<div class="scene"><div class="wall"></div><div class="floor"></div>' +
+      '<div class="lamp"></div><div class="counter"></div></div>' + overlays + "</div>";
+  }
+
+  function panelHtml() {
+    var key = statusKey();
+    var disabled = S.busy || S.phase === "completed";
+    var label = S.phase === "completed" ? "Покупка подтверждена"
+      : S.busy ? "Обработка…"
+      : S.phase === "refused" ? "Повторить покупку за " + money(PRICE)
+      : "Купить за " + money(PRICE);
+    var logItems = S.log.length
+      ? S.log.map(function (l) { return "<li>" + esc(l) + "</li>"; }).join("")
+      : "<li>Журнал пуст. Записи появляются только по ответу мира.</li>";
+    return '<div class="panel">' +
+      '<div class="panel-head"><h4>Контекст покупки</h4><span class="demo-tag">значения иллюстративные</span></div>' +
+      '<div class="kv"><span>Предмет</span><b>Куртка · условный предмет</b></div>' +
+      '<div class="kv"><span>Цена предмета</span><b>' + money(PRICE) + "</b></div>" +
+      '<div class="kv total"><span>Итого к оплате</span><b>' + money(PRICE) + "</b></div>" +
+      '<div class="kv"><span>Баланс</span><b>' + money(S.balance) + "</b></div>" +
+      '<div class="kv"><span>Списано</span><b>' + (S.item ? money(PRICE) : "—") + "</b></div>" +
+      '<div class="kv"><span>Вещь получена</span><b>' + (S.item ? "да" : "нет") + "</b></div>" +
+      '<div class="status ' + (STATUS_CLASS[key] || "") + '" role="status" aria-live="polite">' +
+        "<b>" + esc(STATUS_LABEL[key]) + "</b><span>" + esc(statusText()) + "</span></div>" +
+      '<div class="states" aria-label="Состояния жизненного цикла (наблюдение, не переключатель)">' +
+        PHASES.map(function (p) {
+          var on = S.phase === p && !S.busy ? " on" : "";
+          var tone = p === "completed" ? " ok" : p === "refused" ? " bad" : "";
+          return '<span class="chip' + on + tone + '">' + esc(PHASE_LABEL[p]) + "</span>";
+        }).join("") + "</div>" +
+      '<div class="row"><button type="button" data-act="buy"' + (disabled ? " disabled" : "") + ">" + esc(label) + "</button></div>" +
+      '<p class="hint">Кнопка блокируется на время запроса и после подтверждения. Статусы не выбираются вручную.</p>' +
+      '<div class="logwrap"><h4>Журнал подтверждений</h4><ul class="log">' + logItems + "</ul>" +
+        '<div class="toast" aria-live="polite" style="color:var(--dim);font-size:11px;min-height:16px">' + esc(S.toast) + "</div></div>" +
+      "</div>";
+  }
+
+  function content(mobile) {
+    var balanceText = money(S.balance);
+    var confirmText = S.phase === "completed" ? "покупка подтверждена" : S.phase === "refused" ? "отказ" : "подтверждение не получено";
+    if (mobile) {
+      return '<div class="bar"><div class="t"><b>Покупка у прилавка</b><span>#358 · условные данные · ' + esc(confirmText) + "</span></div></div>" +
+        '<div class="body"><div class="visual-col">' + stageHtml() +
+        '<div class="legend"><span><i></i>цена и итог — только в панели</span><span><i></i>кадр — не подтверждение</span></div></div>' +
+        panelHtml() + "</div>";
+    }
+    return '<div class="bar"><div class="t"><b>Покупка у прилавка</b><span>#358 · один жизненный цикл · изображение не подтверждает действие</span></div>' +
+      '<div class="chips"><span>Баланс: ' + balanceText + "</span><span>" + esc(confirmText) + "</span><span>цена: " + money(PRICE) + "</span></div></div>" +
+      '<div class="body"><div class="visual-col">' + stageHtml() +
+      '<div class="legend"><span><i></i>цена и итог читаются в панели</span><span><i></i>вещь — только после completed</span><span><i></i>отказ — без успешного кадра</span></div></div>' +
+      panelHtml() + "</div>";
+  }
+
+  function render() {
+    var d = document.querySelector('[data-frame="desktop"]');
+    var m = document.querySelector('[data-frame="mobile"]');
+    if (d) d.innerHTML = '<div class="t358">' + content(false) + "</div>";
+    if (m) m.innerHTML = '<div class="t358 m">' + content(true) + "</div>";
+  }
+
+  var STEP_MS = 520;
+
+  function buy() {
+    if (S.busy || S.phase === "completed") return;
+    S.busy = true;
+    S.item = false;
+    S.reason = "";
+    S.phase = "before";
+    S.gen += 1;
+    var gen = S.gen;
+    S.toast = "Запрос отправлен: показанные данные прежние.";
+    logLine("Покупка: запрос отправлен.");
+    render();
+
+    function later(ms, fn) {
+      window.setTimeout(function () { if (S.gen === gen) fn(); }, ms);
+    }
+    later(STEP_MS, function () {
+      S.phase = "accepted";
+      S.toast = "Мир принял запрос. Это не результат покупки.";
+      logLine("Покупка: accepted · запрос принят.");
+      render();
+    });
+    later(STEP_MS * 2, function () {
+      S.phase = "active";
+      S.toast = "Покупка исполняется. Успех не заявлен.";
+      logLine("Покупка: active · обработка.");
+      render();
+    });
+    later(STEP_MS * 3, function () {
+      S.busy = false;
+      if (S.balance >= PRICE) {
+        S.phase = "completed";
+        S.item = true;
+        S.balance -= PRICE;
+        S.toast = "Покупка подтверждена сервером.";
+        logLine("Покупка: completed · вещь получена, списано " + money(PRICE) + ".");
+      } else {
+        S.phase = "refused";
+        S.item = false;
+        S.reason = "недостаточно средств (" + money(S.balance) + " < " + money(PRICE) + ")";
+        S.toast = "Отказ мира. Баланс и вещи не изменены.";
+        logLine("Покупка: refused · " + S.reason + ". Списания нет.");
+      }
+      render();
+    });
+  }
+
+  document.addEventListener("click", function (ev) {
+    var btn = ev.target.closest ? ev.target.closest("[data-act]") : null;
+    if (!btn) return;
+    if (btn.getAttribute("data-act") === "buy") buy();
+  });
+
+  var scNormal = document.getElementById("sc-normal");
+  var scLow = document.getElementById("sc-low");
+  var scVisual = document.getElementById("sc-visual");
+  var scReset = document.getElementById("sc-reset");
+
+  function setScenarioButtons(active) {
+    [scNormal, scLow].forEach(function (b) {
+      b.setAttribute("aria-pressed", b === active ? "true" : "false");
+    });
+    scVisual.setAttribute("aria-pressed", "false");
+  }
+
+  function resetState(message) {
+    S.phase = "before";
+    S.balance = 1000;
+    S.item = false;
+    S.visual = true;
+    S.busy = false;
+    S.reason = "";
+    S.log = [];
+    S.gen += 1;
+    S.toast = message;
+  }
+
+  scNormal.addEventListener("click", function () {
+    resetState("Сценарий: обычная покупка, баланс 1 000 ₽.");
+    setScenarioButtons(scNormal);
+    render();
+  });
+
+  scLow.addEventListener("click", function () {
+    resetState("Сценарий: 500 ₽ — покупка за 880 ₽ будет отклонена.");
+    S.balance = 500;
+    setScenarioButtons(scLow);
+    render();
+  });
+
+  scVisual.addEventListener("click", function () {
+    S.visual = !S.visual;
+    this.setAttribute("aria-pressed", S.visual ? "false" : "true");
+    S.toast = S.visual
+      ? "Визуальный кадр доступен."
+      : "Кадр недоступен: показан честный fallback, действия не заблокированы.";
+    render();
+  });
+
+  scReset.addEventListener("click", function () {
+    resetState("Демо сброшено к исходным данным.");
+    S.visual = true;
+    setScenarioButtons(scNormal);
+    render();
+  });
+
+  fitFrames();
+  window.addEventListener("resize", fitFrames);
+  render();
+})();
+</script>
+</body>
+</html>
