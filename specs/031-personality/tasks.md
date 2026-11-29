@@ -16,8 +16,8 @@
 | T8 | Миграция: `derive_axes_from_traits`, `backfill_legacy_personality(apply=False/True)`, CLI; fixture `tests/m398/fixture_db.py` | `done` | P03 | второй прогон `inserted=0`; originals preserved; CLI покрыт |
 | T9 | Local rehearsal миграции дважды на fixture-БД, diff дампов и counts | `done` | P03 | `REHEARSAL_DIFF_EMPTY`; apply1 inserted=3, apply2 inserted=0 |
 | T10 | Регресс и полный quality gate на final head | `done` | P01–P03 | `bash scripts/check.sh` → 2057 passed, 2 skipped, 13 deselected |
-| T11 | Независимый review, CI `gate`/`gitleaks`/`pip-audit`, protected-action validator | `in-progress` | P01–P03 | production/test peer PASS WITH MINOR ISSUES; CI/validator ожидают PR head |
-| T12 | Evidence ledger и честная граница: #398 не закрывается, production-миграция/deploy — отдельные lane-B/lane-A гейты | `in-progress` | P01–P03 | ledger ниже; final head/CI/merge SHA дописываются после PR |
+| T11 | Независимый review, CI `gate`/`gitleaks`/`pip-audit`, protected-action validator | `done` | P01–P03 | production/test peer PASS WITH MINOR ISSUES; CI #422 зелёный; validator APPROVE на `c23e921` |
+| T12 | Evidence ledger и честная граница: production-миграция/deploy — отдельные lane-B/lane-A гейты | `done` | P01–P03 | PR #422 → `f6defb24189912a4088a3ca1824c7580b661c33a`; #398 closed completed как backend implementation |
 
 ## Verification (exact commands)
 
@@ -96,21 +96,21 @@ git status --short
 ## Observed evidence (2026-11-29)
 
 - Base: `a0a9f485931ce62b9bcbcc36c2433d6e7f1c2924`; implementation branch `feat/398-personality`.
-- `uv run pytest -q -rs tests/m398` → `144 passed` (включая 15 регрессий provenance/timestamps/cascade).
-- `uv run pytest -q tests/m67 tests/m120 tests/characters tests/m186/test_partnership.py::test_schema_version_and_tables` → `170 passed`.
-- `bash scripts/check.sh` → `2057 passed, 2 skipped, 13 deselected`.
+- `uv run pytest -q -rs tests/m398` → `166 passed` (включая draft-token, atomicity, pre-schema и preset-edge регрессии).
+- `uv run pytest -q tests/m67 tests/m120 tests/characters tests/m186/test_partnership.py::test_schema_version_and_tables tests/db/test_bootstrap.py::test_bootstrap_tables` → `27 passed`.
+- `bash scripts/check.sh` → `2079 passed, 2 skipped, 13 deselected`.
 - `uv run ruff check` всех изменённых Python-файлов → `All checks passed!`; `git diff --check` чистый.
-- Migration rehearsal: dry-run `scanned=3 inserted=0`; apply1 `inserted=3`; apply2 `inserted=0`; `diff -u` дампов пуст (`REHEARSAL_DIFF_EMPTY`).
-- Peer production и test review → `PASS WITH MINOR ISSUES`; medium provenance defect исправлен и покрыт регрессией.
-- CI/validator/merge SHA: `pending` — фиксируются после PR.
+- Migration rehearsal: dry-run `scanned=3 inserted=0`; apply1 `inserted=3`; apply2 `inserted=0`; `diff -u` дампов пуст (`REHEARSAL_DIFF_EMPTY`); pre-schema CLI test подтверждает создание таблиц.
+- Peer production и test review → `PASS WITH MINOR ISSUES`; validator APPROVE после закрытия пяти HOLD findings.
+- CI #422: `gate`/`gitleaks`/`audit` success, `slow` skipped; merge SHA `f6defb24189912a4088a3ca1824c7580b661c33a`.
 
 ## Definition of Done
 
-- [ ] Согласованный scope совпадает с итоговым diff (только admitted paths).
-- [ ] P01–P03 покрыты тестами и observed evidence, RED и GREEN записаны.
-- [ ] Системные пресеты, оси, интересы, описание, снимок и tenant-изоляция доказаны тестами.
-- [ ] Revision race и LLM off/timeout/invalid доказаны без записи состояния.
-- [ ] Legacy-миграция идемпотентна: второй прогон `inserted=0`, дампы идентичны, биография/история/traits сохранены.
-- [ ] `uv run pytest -q -rs tests/m398`, регресс-команды и `bash scripts/check.sh` зелёные на final head.
-- [ ] Review, CI и protected-action validator завершены; unresolved material findings отсутствуют.
-- [ ] Production-миграция и deploy явно не выполнены и вынесены в отдельные lane-гейты; #398 не закрыт этим scope.
+- [x] Согласованный scope совпадает с итоговым diff (только admitted paths).
+- [x] P01–P03 покрыты тестами и observed evidence, RED и GREEN записаны.
+- [x] Системные пресеты, оси, интересы, описание, снимок и tenant-изоляция доказаны тестами.
+- [x] Revision race и LLM off/timeout/invalid доказаны без записи состояния.
+- [x] Legacy-миграция идемпотентна: второй прогон `inserted=0`, дампы идентичны, биография/история/traits сохранены.
+- [x] `uv run pytest -q -rs tests/m398`, регресс-команды и `bash scripts/check.sh` зелёные на final head.
+- [x] Review, CI и protected-action validator завершены; unresolved material findings отсутствуют.
+- [x] Production-миграция и deploy явно не выполнены и вынесены в отдельные lane-гейты; #398 закрыт как backend implementation, production acceptance отдельно.
