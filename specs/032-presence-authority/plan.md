@@ -5,7 +5,7 @@
 ## 1. Current Behavior (наблюдено на `b812c2d6`)
 
 - **Presence отсутствует.** Authority выводится из legacy `character.control_mode` (`api/app.py:1240` — 409 при `AUTONOMOUS`); lease/epoch/heartbeat нет. `/auth/logout` только чистит cookie (`api/app.py:374`), токены stateless HMAC с account-wide `gen` (`api/auth.py:28`, `models.py:502`).
-- **Задачи пишутся из 11 прямых мест** (`spec.md` §5.1): единые ворота `enqueue_task` (`actions/lifecycle.py:21`), плюс три прямых конструктора (`ai/worker.py:139` STARTED, `api/app.py:3314` build, `external/npc_trips.py:84`) и мутации статуса (`activate`, `complete_task`, `fail_task`, `set_control`, `admin_cancel_task`, `admin_disable_user`, `handle_death`).
+- **Задачи пишутся из 12 прямых сайтов** (`spec.md` §5.1; 11 после PR1 + bulk-delete сайт после PR3a): единые ворота `enqueue_task` (`actions/lifecycle.py:21`), плюс три прямых конструктора (`ai/worker.py:139` STARTED, `api/app.py:3314` build, `external/npc_trips.py:84`) и мутации статуса (`activate`, `complete_task`, `fail_task`, `set_control`, `admin_cancel_task`, `admin_disable_user`, `handle_death`).
 - **Планировщик один.** `api/ticker.py` — единственный live-writer (flock + шаги game-time, без wall-downtime replay); `simulation/engine.py` двигает фазы.
 - **Чтение без задачи:** `GET /world|/locations|/characters|/inventory|/actions/{id}`; market/wear/dialogue/desire пишут свои доменные таблицы и задачу не создают (доказано тестом инвентаря).
 - **Legacy-статусы:** `planned/active/completed/failed/cancelled` + `STARTED`; read model (`api/app.py:852`) уже допускает `queued`/`STARTED`.
@@ -15,7 +15,7 @@
 ### PR1 — контракт и инвентарь (эта ветка)
 
 - Paths: `specs/032-presence-authority/{spec,plan,tasks}.md`, `tests/m399/test_writer_inventory.py`.
-- Содержание: канонические состояния/lease/epoch/G/cursor/идемпотентность, матрица прав, коды ошибок, Gherkin A01–A09/E01/E02/R01; исполняемый инвентарь 11 писателей с self-test.
+- Содержание: канонические состояния/lease/epoch/G/cursor/идемпотентность, матрица прав, коды ошибок, Gherkin A01–A09/E01/E02/R01; исполняемый инвентарь 11 писателей с self-test (12 после PR3a bulk-delete детекции).
 - Зависимости: нет (параллельно с #398 завершённым). Acceptance: A07 (частично — инвентарь), контрактная база для A01–A06/A08/A09/E01/E02/R01.
 - Migration/rollback: нет. Риск: инвентарь воспримут как runtime-гарантию — ограничения зафиксированы в spec §5.1 и docstring теста.
 
@@ -43,6 +43,7 @@
 - Поведение: `step_world_live_in_session(session, settings, carry)` в `ticker.py` — реальное тело тика на caller-owned session; сам не создаёт session и не коммитит. `Engine.step(..., *, commit_interval=False)` — keyword-only параметр; при `False` persistence-commit-interval не коммитит изнутри step, дефолт `True` сохраняет legacy-поведение. Legacy `step_world_live` — тонкая обёртка: открывает session, вызывает новое тело, коммитит ровно один раз только на успешном тик-пути (маркер `session.info`); pause и sub-minute no-op остаются без commit.
 - Допуск: A07 (bulk-аудит), предпосылка транзакционной границы для A01/A03/A06 (не полное доказательство — takeover/arbiter остаются в PR3).
 - Migration/rollback: изменений схемы нет; rollback — вернуть тело тика в обёртку. На выключенную presence-подсистему не влияет.
+- Docs follow-up (PR3a) **закрыт** этим docs-изменением: `spec.md` §5.1/таблица/B3 согласованы с исполняемым 12-сайтовым инвентарём (11→12, добавлен `BULK_DELETE api/app.py::_delete_user_cascade` с OPEN PR2 child-cleanup). B3 **не закрыт**, полный PR3 `pending`.
 
 ### PR4 — actor routes, совместимость клиента, cutover-репетиция
 
@@ -89,7 +90,7 @@
 
 - **B1 — per-login logout vs account-wide generation.** Токены stateless, `gen` один на аккаунт, серверного реестра сессий нет; `/auth/logout` чистит только cookie. Нужно: per-login session id + реестр, либо явное принятие account-wide отзыва с правкой формулировки контракта.
 - **B2 — владелец runtime-generation при нескольких API workers.** `ticker.py` держит flock на БД, но presence-состояние должно жить в БД до PR2; иначе restart-инвалидация и stale-epoch не атомарны. PR2 реализовал durable-строку `character_presence`; остаётся координация нескольких API-процессов — вход в PR4.
-- **B3 — полный аудит indirect/bulk-записей.** PR1 доказывает 11 прямых сайтов и отсутствие прямых записей в market/wear/dialogue/desire. Не покрыты ORM hooks, raw SQL иной формы, скрипты/миграции, будущие #400/#401. Отдельный проход перед PR3. **PR3a закрыл часть:** bulk `query(CharacterTask)...delete()` теперь детектируется AST-проходом в `tests/m399/test_writer_inventory.py`; найденный сайт `api/app.py::_delete_user_cascade` (account deletion) помечен `BULK_DELETE` с **OPEN**-зависимостью — child-cleanup по presence/task-authority FK (PR2) должен быть разрешён до того, как этот delete станет безопасным. B3 **не закрыт**: ORM `@event.listens_for` hooks, raw SQL иной формы, aliased/indirect bulk deletes остаются вне покрытия.
+- **B3 — полный аудит indirect/bulk-записей.** PR1 доказал 11 прямых сайтов и отсутствие прямых записей в market/wear/dialogue/desire. Не покрыты ORM hooks, raw SQL иной формы, aliased/indirect bulk deletes, скрипты/миграции, будущие #400/#401. Отдельный проход перед полным PR3. **PR3a закрыл часть:** bulk `query(CharacterTask)...delete()` теперь детектируется AST-проходом в `tests/m399/test_writer_inventory.py`; найденный сайт `api/app.py::_delete_user_cascade` (account deletion) помечен `BULK_DELETE` с **OPEN**-зависимостью — child-cleanup по presence/task-authority FK (PR2) должен быть разрешён до того, как этот delete станет безопасным. B3 **не закрыт**: ORM `@event.listens_for` hooks, raw SQL иной формы, aliased/indirect bulk deletes остаются вне покрытия.
 - **B4 — legacy STARTED/`queued` нормализация.** `ai/worker.py` пишет STARTED, read model знает `queued`/`STARTED`, `enqueue_task` — `planned`. Нужна аддитивная миграция и запрет активации неизвестного шага.
 
 ## 6. Test Design

@@ -120,7 +120,7 @@ git status --short
 | 3a | bulk-writer audit | `tests/m399/test_writer_inventory.py` AST-детекция `query(CharacterTask)...delete()`; `api/app.py::_delete_user_cascade` классифицирован `BULK_DELETE` с **OPEN** PR2 child-cleanup dependency; B3 не закрыт |
 | 3a | тесты (наблюдено) | PR3a focused (transaction+bulk+inventory) → 15 passed; dormant boundary → 6 passed; `tests/m399` + 2 schema-пина → 104 passed |
 | 3a | lint/compile/diff | `uv run ruff check backend/app/api/ticker.py backend/app/simulation/engine.py tests/m399` → All checks passed; `compileall` OK; `git diff --check` чист |
-| 3a | гейт / review / CI / merge | полный `bash scripts/check.sh` → 2165 passed, 2 skipped, 13 deselected; независимый peer review → PASS; CI `gate`/`gitleaks`/`pip-audit` success на head; validator APPROVE; merge PR #428, head `f472afd41a06e00d29c5467eb9f20ed711688126` → `74646a1fdcf24b62073130fb9e75f253529d12de` (out-of-scope follow-up по `spec.md` §5.1/table/B3 остаётся записанным); deploy и production-миграция **не выполнялись** |
+| 3a | гейт / review / CI / merge | полный `bash scripts/check.sh` → 2165 passed, 2 skipped, 13 deselected; независимый peer review → PASS; CI `gate`/`gitleaks`/`pip-audit` success на head; validator APPROVE; merge PR #428, head `f472afd41a06e00d29c5467eb9f20ed711688126` → `74646a1fdcf24b62073130fb9e75f253529d12de` (out-of-scope follow-up по `spec.md` §5.1/table/B3 **закрыт** docs-изменением: 12-сайтовый инвентарь согласован; B3 не закрыт); deploy и production-миграция **не выполнялись** |
 | 3a | head SHA / merge | head `f472afd41a06e00d29c5467eb9f20ed711688126`; merge PR #428 → `74646a1fdcf24b62073130fb9e75f253529d12de` (2026-11-30) |
 | 3–4 | всё | `pending`/`blocked` |
 
@@ -131,9 +131,9 @@ git status --short
 - [x] Legacy `step_world_live` коммитит ровно один раз на успешном тик-пути; pause/sub-minute — без commit; дробный carry сохранён.
 - [x] Presence не импортируется, флаг не читается, маршруты не подключены; production presence authority остаётся выключенной.
 - [x] Bulk `query(CharacterTask)...delete()` детектируется AST-проходом; `_delete_user_cascade` классифицирован `BULK_DELETE` с OPEN PR2 child-cleanup dependency; B3 **не закрыт**.
-- Out-of-scope follow-up (PR3a): в следующем scope, разрешающем правку spec, согласовать `spec.md` §5.1/таблицу/B3 с исполняемым инвентарём — добавить `BULK_DELETE api/app.py::_delete_user_cascade` с его OPEN PR2 child-cleanup dependency; spec.md в PR3a **не правился**.
+- [x] Out-of-scope follow-up (PR3a) **закрыт docs-изменением**: `spec.md` §5.1/таблица/B3 согласованы с исполняемым 12-сайтовым инвентарём — 11→12, добавлен `BULK_DELETE api/app.py::_delete_user_cascade` с OPEN PR2 task-authority/presence FK child-cleanup dependency; B3 остаётся **не закрытым**, полный PR3 `pending`.
 - [x] Focused evidence: 15 / 6 / 104 passed; ruff/compileall/diff-check чисто.
-- [x] Полный `bash scripts/check.sh` → 2165 passed / 2 skipped / 13 deselected; независимый peer review → PASS для допущенного PR3a scope (out-of-scope follow-up по `spec.md` §5.1/table/B3 уже записан).
+- [x] Полный `bash scripts/check.sh` → 2165 passed / 2 skipped / 13 deselected; независимый peer review → PASS для допущенного PR3a scope (out-of-scope follow-up по `spec.md` §5.1/table/B3 закрыт docs-изменением).
 - [x] CI `gate`/`gitleaks`/`pip-audit` success на head; validator APPROVE; merge PR #428, head `f472afd41a06e00d29c5467eb9f20ed711688126` → `74646a1fdcf24b62073130fb9e75f253529d12de`. Deploy и production-миграция **не выполнялись**.
 - [x] Полный PR3 (арбитр/guard'ы/B4) и PR4 **не начаты**; #399 остаётся открытым.
 

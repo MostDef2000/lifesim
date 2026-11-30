@@ -1,6 +1,6 @@
 # 032 — Presence/authority (#399): контракт, инвентарь, dormant storage/lease
 
-**Статус:** `PR2 done` (merged в main). PR1 (`b812c2d6ba294121d597096f33561dc11734c28b`, ветка `specs/399-presence-inventory`, PR #424) зафиксировал контракт и исполняемый инвентарь писателей. PR2 (база `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`) добавляет аддитивную dormant-схему из пяти таблиц, сериализованный lease-сервис, backfill CLI и фокусные тесты (94 passed); PR #426: head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a` (2026-11-29). CI `gate`/`gitleaks`/`pip-audit` success на head; полный локальный гейт 2155 passed / 2 skipped / 13 deselected; peer PASS; validator APPROVE. PR3–PR4 `pending`/`blocked`. Нормативный источник — `specs/026-living-personality/spec.md` §3–5/§8/§9 (A01–A09, E01/E02, R01); допуск волны — `specs/030-delivery-roadmap/{spec,tasks}.md` (волна 1, #399 после #398). Документ не объявляет presence включённым в runtime: сервис dormant, не подключён к startup/API/ticker/engine; PR2 merged, но production-миграция и deploy не выполнялись и остаются отдельными гейтами (lane B/lane A).
+**Статус:** `PR2 done` (merged в main). PR1 (`b812c2d6ba294121d597096f33561dc11734c28b`, ветка `specs/399-presence-inventory`, PR #424) зафиксировал контракт и исполняемый инвентарь писателей. PR2 (база `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`) добавляет аддитивную dormant-схему из пяти таблиц, сериализованный lease-сервис, backfill CLI и фокусные тесты (94 passed); PR #426: head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a` (2026-11-29). CI `gate`/`gitleaks`/`pip-audit` success на head; полный локальный гейт 2155 passed / 2 skipped / 13 deselected; peer PASS; validator APPROVE. PR3a `done` (merged PR #428: caller-owned tick transaction seam + AST-детекция bulk `query(CharacterTask)...delete()`; 12-й сайт `_delete_user_cascade`); полный PR3–PR4 `pending`/`blocked`. Нормативный источник — `specs/026-living-personality/spec.md` §3–5/§8/§9 (A01–A09, E01/E02, R01); допуск волны — `specs/030-delivery-roadmap/{spec,tasks}.md` (волна 1, #399 после #398). Документ не объявляет presence включённым в runtime: сервис dormant, не подключён к startup/API/ticker/engine; PR2 merged, но production-миграция и deploy не выполнялись и остаются отдельными гейтами (lane B/lane A).
 
 ## 1. Outcome
 
@@ -8,7 +8,7 @@ Presence/authority — серверное состояние, а не режим
 
 ## 2. Scope
 
-- Included (PR1): `spec.md`/`plan.md`/`tasks.md` этой папки; `tests/m399/test_writer_inventory.py` (статический инвентарь, 11 сайтов, self-test); явные ограничения инвентаря.
+- Included (PR1): `spec.md`/`plan.md`/`tasks.md` этой папки; `tests/m399/test_writer_inventory.py` (статический инвентарь: 11 сайтов на момент PR1 → 12 после PR3a bulk-delete детекции; self-test); явные ограничения инвентаря.
 - Included (PR2): `specs/032-presence-authority/{spec,plan,tasks}.md`; пять аддитивных таблиц в `backend/app/db/models.py`; `backend/app/presence/{__init__,lease,backfill}.py` (lease-сервис + backfill CLI); тесты `tests/m399/{test_lease_service,test_lease_races,test_command_receipts,test_presence_migration,test_dormant_boundary}.py` и два schema-пина (`tests/db/test_bootstrap.py`, `tests/m186/test_partnership.py`, 48→53 таблиц).
 - Excluded: HTTP-роуты, подключение к startup/ticker/engine, клиент, конфиги/флаги; видимый UI; production-миграция/deploy; #400 (желания/цели), #401 (планировщик).
 - Protected boundaries: существующие presence-строки, задачи и task-authority, история, биография, балансы, инвентарь, место и события не переписываются; `control_mode` и legacy `/control` не меняются; тесты `tests/m398`, `tests/m67`, `tests/characters` не трогаются.
@@ -91,7 +91,7 @@ Presence/authority — серверное состояние, а не режим
 
 ### 5.1 Инвентарь прямых писателей (PR1, исполняемый)
 
-Скан `backend/app/**/*.py` четырьмя замороженными паттернами (`CharacterTask(`, `.status =` на любой переменной в task-related модулях, bulk `.update({"status": …})`, raw `UPDATE character_tasks`/`insert(CharacterTask`) даёт ровно 11 task-сайтов; известные доменные статусы goal/request/offer/desire/crime явно перечислены в ignore-list теста. `tests/m399/test_writer_inventory.py` падает на новом неклассифицированном сайте:
+Скан `backend/app/**/*.py` четырьмя замороженными regex-паттернами (`CharacterTask(`, `.status =` на любой переменной в task-related модулях, bulk `.update({"status": …})`, raw `UPDATE character_tasks`/`insert(CharacterTask`) **плюс AST-детекция точной ORM-цепочки** `query(CharacterTask)...delete(...)` даёт ровно 12 task-сайтов; известные доменные статусы goal/request/offer/desire/crime явно перечислены в ignore-list теста. `tests/m399/test_writer_inventory.py` падает на новом неклассифицированном сайте:
 
 | # | Сайт | Класс |
 |---|---|---|
@@ -106,10 +106,11 @@ Presence/authority — серверное состояние, а не режим
 | 9 | `api/app.py:2912` `admin_cancel_task` | terminal cancel |
 | 10 | `api/app.py:2942` `admin_disable_user` | bulk cancel planned/active |
 | 11 | `characters/health.py:40` `handle_death` | cancel всех незавершённых |
+| 12 | `api/app.py` `_delete_user_cascade` | `BULK_DELETE` — account deletion через bulk `query(CharacterTask)...delete()`; **OPEN**: PR2 task-authority/presence FK child-cleanup должен быть разрешён до того, как delete станет безопасным |
 
 Косвенные пути через те же ворота: goal conversion (`_convert_queued_goal` → `enqueue_task`, сайт 1) и IDLE preemption (`fail_task`, сайт 4).
 
-**Ограничения инвентаря (честно):** статический текстовый скан четырёх паттернов по `backend/app`; `.status =` сканируется на любой переменной, но ignore-list доменных статусов требует явного обновления при новом non-task writer; не покрывает raw SQL иной формы, ORM event hooks, `getattr`/`setattr`-записи, тесты/скрипты/миграции; не доказывает runtime-safety, транзакционный fencing и exactly-once; не является исчерпывающим аудитом доменных мутаций (market/wear/dialogue/desire проверяются отдельно тем, что не создают задачу).
+**Ограничения инвентаря (честно):** четырёхпаттерновый regex-скан плюс AST-детекция только точной формы `query(CharacterTask)...delete()` по `backend/app`; `.status =` сканируется на любой переменной, но ignore-list доменных статусов требует явного обновления при новом non-task writer. **Не покрывает:** aliased/indirect bulk deletes (`delete()` без прямой цепочки `query(CharacterTask)`), raw SQL иной формы, ORM event hooks (`@event.listens_for`), `getattr`/`setattr`-записи, тесты/скрипты/миграции. Не доказывает runtime-safety, транзакционный fencing и exactly-once; не является исчерпывающим аудитом доменных мутаций (market/wear/dialogue/desire проверяются отдельно тем, что не создают задачу).
 
 ## 6. Коды ошибок (нормативные для PR2–PR4)
 
@@ -246,7 +247,7 @@ Feature: Presence/authority #399
 
 - **B1. Per-login logout vs account-wide generation.** Session-token stateless (`app/api/auth.py`), `gen` — один на аккаунт с момента создания (`models.py:502`), серверной таблицы сессий нет; текущий `/auth/logout` только чистит cookie. Контракт требует отзыва lease «соответствующей сессии». Нужно решение: per-login session id в токене + реестр, либо явное принятие account-wide отзыва (тогда формулировка контракта уточняется). Без решения A08 не доказуем.
 - **B2. Runtime-generation владелец при нескольких API workers.** `ticker.py` держит single-writer flock на БД, но in-process lease registry не переживает restart и не разделяется между процессами. Нужен durable носитель epoch/generation (БД-строка) до PR2, иначе restart-инвалидация и stale-epoch проверка не атомарны. **PR2 закрывает носитель:** `character_presence` хранит `state`/`epoch`/`runtime_generation` в БД, а `invalidate_runtime`/`expire` работают по durable-строке. Остаётся координация между несколькими процессами API (кто владеет generation и как сериализует sweep) — вход в PR4.
-- **B3. Полный аудит indirect/bulk-записей.** PR1 доказывает 11 прямых сайтов и отсутствие прямых записей в market/wear/dialogue/desire. Не доказаны: ORM hooks, raw SQL иной формы, скрипты/миграции, будущие пути #400/#401. Требуется отдельный проход перед PR3, иначе «нет обходов арбитра» остаётся частичным.
+- **B3. Полный аудит indirect/bulk-записей.** PR1 доказал 11 прямых сайтов и отсутствие прямых записей в market/wear/dialogue/desire. PR3a добавил site-specific bulk-delete детекцию (AST `query(CharacterTask)...delete()`) и классифицировал account deletion (`api/app.py::_delete_user_cascade`, 12-й сайт с `BULK_DELETE`), однако **B3 остаётся открытым**: нет FK-safe child-cleanup для этого delete (OPEN PR2 task-authority/presence FK), и не доказаны ORM hooks (`@event.listens_for`), raw SQL иной формы, aliased/indirect bulk deletes, скрипты/миграции, будущие пути #400/#401. Требуется отдельный проход перед полным PR3, иначе «нет обходов арбитра» остаётся частичным.
 - **B4. Legacy STARTED/`queued` нормализация.** `ai/worker.py` пишет `STARTED`, read model в `api/app.py:852` учитывает `"queued"`/`"STARTED"`; `enqueue_task` пишет `planned`. Нужна аддитивная миграция статусов и правило, что нельзя активировать неизвестный legacy-шаг.
 
 ## 9. PR2 — dormant storage, lease-сервис, backfill (реализовано и merged PR #426; тесты, полный гейт и CI зелёные; peer PASS; validator APPROVE)
