@@ -17,6 +17,7 @@ from app.presence import lease as lease_module
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _BACKEND = _REPO_ROOT / "backend" / "app"
+_APP = _BACKEND / "api" / "app.py"
 _PRESENCE_DIR = _BACKEND / "presence"
 _MODELS = _BACKEND / "db" / "models.py"
 _ADDITIVE_MODELS = {
@@ -68,6 +69,56 @@ def _additive_model_lines():
     return found.values()
 
 
+def _account_deletion_cleanup_spans():
+    tree = ast.parse(_APP.read_text(encoding="utf-8"))
+    cleanup_functions = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name == "_delete_user_cascade"
+    ]
+    assert len(cleanup_functions) == 1
+    spans: dict[int, set[tuple[int, int]]] = {}
+
+    def allow(node):
+        assert node.end_lineno == node.lineno
+        spans.setdefault(node.lineno, set()).add((node.col_offset, node.end_col_offset))
+
+    for node in ast.walk(cleanup_functions[0]):
+        if isinstance(node, ast.ImportFrom) and node.module == "app.db.models":
+            for alias in node.names:
+                if alias.name in _ADDITIVE_MODELS:
+                    allow(alias)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "delete"
+        ):
+            queried_models = {
+                call.args[0].id
+                for call in ast.walk(node.func.value)
+                if isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Attribute)
+                and call.func.attr == "query"
+                and len(call.args) == 1
+                and isinstance(call.args[0], ast.Name)
+                and call.args[0].id in _ADDITIVE_MODELS
+            }
+            for name in ast.walk(node.func.value):
+                if isinstance(name, ast.Name) and name.id in queried_models:
+                    allow(name)
+    return spans
+
+
+def _mask_cleanup_references(line, spans):
+    encoded = line.encode("utf-8")
+    for start, end in sorted(spans, reverse=True):
+        start = len(encoded[:start].decode("utf-8"))
+        end = len(encoded[:end].decode("utf-8"))
+        line = line[:start] + " " * (end - start) + line[end:]
+    return line
+
+
 def _outside_presence_files():
     for path in sorted(_BACKEND.rglob("*.py")):
         if _PRESENCE_DIR in path.parents:
@@ -77,6 +128,7 @@ def _outside_presence_files():
 
 def _scan_outside_dormant(pattern, *, client=False):
     additive_lines = list(_additive_model_lines())
+    cleanup_spans = _account_deletion_cleanup_spans()
     violations = []
     for path in _outside_presence_files():
         for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
@@ -84,7 +136,10 @@ def _scan_outside_dormant(pattern, *, client=False):
                 continue
             if path == _MODELS and any(start <= line_no <= end for start, end in additive_lines):
                 continue
-            if pattern.search(line):
+            scan_line = line
+            if path == _APP:
+                scan_line = _mask_cleanup_references(line, cleanup_spans.get(line_no, ()))
+            if pattern.search(scan_line):
                 violations.append(f"{path.relative_to(_REPO_ROOT)}:{line_no}: {line.strip()}")
     if client:
         for path in sorted((_BACKEND / "web").rglob("*")):

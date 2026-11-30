@@ -451,14 +451,19 @@ def create_app(
             AdminAuditLog,
             AiRequest,
             CharacterAppearance,
+            CharacterCommandReceipt,
             CharacterGoal,
             CharacterHealth,
             CharacterJob,
             CharacterNeeds,
             CharacterPersonality,
             CharacterPersonalityPreset,
+            CharacterPresence,
+            CharacterPresenceEvent,
+            CharacterPresenceParticipant,
             CharacterProfile,
             CharacterTask,
+            CharacterTaskAuthority,
             CharacterTrait,
             Crime,
             DialogueMessage,
@@ -480,6 +485,12 @@ def create_app(
         )
 
         cids = [c.id for c in session.query(Character).filter_by(user_id=user.id).all()]
+        tids = [
+            row.id
+            for row in session.query(CharacterTask.id)
+            .filter(CharacterTask.character_id.in_(cids))
+            .all()
+        ]
         orphaned_assets: list[str] = []
 
         # 0) user-scoped NOT NULL FK children — must run even when the user
@@ -514,6 +525,52 @@ def create_app(
             session.query(DialogueSession).filter(
                 DialogueSession.id.in_(dlg_ids)
             ).delete(synchronize_session=False)
+
+        # #399 PR2: idempotent command receipts reference both users.id and
+        # characters.id. Rows owned by the doomed user must go even when they
+        # point at a survivor's character; rows for doomed characters must go
+        # even when owned by a survivor. Delete them before either parent.
+        session.query(CharacterCommandReceipt).filter(or_(
+            CharacterCommandReceipt.owner_id == user.id,
+            CharacterCommandReceipt.character_id.in_(cids),
+        )).delete(synchronize_session=False)
+
+        # #399 PR2: presence rows to remove are those for doomed characters
+        # plus any presence row still owned by the doomed user (e.g. a
+        # character that was transferred to another account). The union is
+        # expressed as the cids list OR a subquery on the owning presence row.
+        if cids:
+            # #399 PR2: task authority references both character_tasks.id and
+            # characters.id. Scope by doomed task OR doomed character so a
+            # cross-linked row cannot survive one of its parents.
+            session.query(CharacterTaskAuthority).filter(or_(
+                CharacterTaskAuthority.task_id.in_(tids),
+                CharacterTaskAuthority.character_id.in_(cids),
+            )).delete(synchronize_session=False)
+
+        # #399 PR2: presence participants and transition events are FK
+        # children of characters; they must go before character_presence
+        # and before the character row itself.
+        session.query(CharacterPresenceParticipant).filter(or_(
+            CharacterPresenceParticipant.character_id.in_(cids),
+            CharacterPresenceParticipant.character_id.in_(
+                session.query(CharacterPresence)
+                .with_entities(CharacterPresence.character_id)
+                .filter(CharacterPresence.owner_id == user.id)
+            ),
+        )).delete(synchronize_session=False)
+        session.query(CharacterPresenceEvent).filter(or_(
+            CharacterPresenceEvent.character_id.in_(cids),
+            CharacterPresenceEvent.character_id.in_(
+                session.query(CharacterPresence)
+                .with_entities(CharacterPresence.character_id)
+                .filter(CharacterPresence.owner_id == user.id)
+            ),
+        )).delete(synchronize_session=False)
+        session.query(CharacterPresence).filter(or_(
+            CharacterPresence.character_id.in_(cids),
+            CharacterPresence.owner_id == user.id,
+        )).delete(synchronize_session=False)
 
         if cids:
             # 1) nullable owner links: null, don't delete (abandoned property)
