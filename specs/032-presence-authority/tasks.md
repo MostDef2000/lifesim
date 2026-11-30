@@ -1,6 +1,6 @@
 # 032 — Tasks: presence/authority (#399), PR1–PR4
 
-**Статус:** `PR1 done`; `PR2 in-progress` (локально зелёный; полный гейт и peer PASS; CI/merge впереди); PR3–PR4 `pending`/`blocked`. PR1: база `b812c2d6ba294121d597096f33561dc11734c28b`, PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d`. PR2: база `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`, 2026-11-29.
+**Статус:** `PR1 done`; `PR2 done` (merged PR #426: head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`); PR3–PR4 `pending`/`blocked`; #399 остаётся открытым. PR1: база `b812c2d6ba294121d597096f33561dc11734c28b`, PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d`. PR2: база `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`.
 
 Легенда: `pending` — не начато; `in-progress` — выполняется; `done` — подтверждено observed evidence (команда + base/head SHA + вывод); `blocked` — внешний блокер. Задача не становится `done` по памяти. PR1 закрывается только после инвентарного теста, полного гейта, независимого review и CI/merge evidence.
 
@@ -17,7 +17,7 @@
 | P1-07 | Независимый review, CI `gate`/`gitleaks`/`pip-audit`, protected-action validator | `done` | A07 | peer PASS; CI #424 зелёный после rerun флейка; validator APPROVE |
 | P1-08 | Merge PR1 и evidence ledger (base/head SHA) | `done` | R01 | PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d` |
 
-## PR2 — dormant storage + lease-сервис (in-progress; локально зелёный; полный гейт и peer PASS; CI/merge впереди)
+## PR2 — dormant storage + lease-сервис (done; merged PR #426)
 
 | ID | Задача | Статус | Acceptance |
 |---|---|---|---|
@@ -26,7 +26,7 @@
 | P2-03 | `presence/lease.py`: join/heartbeat/leave/expire/revoke/invalidate_runtime, CAS по epoch, monotonic/UTC deadline, `BEGIN IMMEDIATE`+внешний commit, authority-bound `put/get_receipt` | `done` — код + 59 lease/receipt/race тестов зелёные | A02, A09 |
 | P2-04 | `presence/backfill.py`: legacy owner → ABSENT/epoch 0/legacy, dry-run default, повторный apply `inserted=0` | `done` — код + migration/backfill тесты зелёные | A08 (частично) |
 | P2-05 | Dormant-проверка: сервис/CLI не подключены к startup/API/ticker/engine, флаг не читается | `done` — `test_dormant_boundary.py` зелёный | R01 |
-| P2-06 | Регресс + полный гейт + review/CI/merge | `in-progress` — фокусные тесты и hygiene зелёные; полный `bash scripts/check.sh` → 2155 passed, 2 skipped, 13 deselected; final peer review PASS после двух последних фиксов; pending CI и merge | A02, A09 |
+| P2-06 | Регресс + полный гейт + review/CI/merge | `done` — полный `bash scripts/check.sh` → 2155 passed, 2 skipped, 13 deselected; final peer review PASS после двух последних фиксов; CI `gate`/`gitleaks`/`pip-audit` success на head `4b0c52e`; validator APPROVE; merge PR #426 → `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a` | A02, A09 |
 
 ## PR3 — арбитр и engine-интеграция за флагом (pending)
 
@@ -91,11 +91,21 @@ git status --short
 | 1 | review / CI / merge | peer PASS; CI #424 success (gate rerun после Chromium-port флейка); validator APPROVE; merge `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d` |
 | 2 | base SHA / ветка | `19d8b20f407ec7001a41dcee354a37c2a0062e7e` / `feat/399-presence-lease` |
 | 2 | схема `create_all` (наблюдено) | на fixture-базе с удалёнными пятью таблицами `_ensure_schema` создал ровно 5: `character_presence`, `character_presence_participants`, `character_presence_events`, `character_task_authority`, `character_command_receipts`; data-строк 0 |
+| 2 | head SHA / merge | head `4b0c52e3248aa9b426f073f0c2f2250b980f5955`; merge PR #426 → `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a` (2026-11-29) |
 | 2 | backfill smoke (наблюдено, ad-hoc fixture) | dry-run: `scanned=3 inserted=2 skipped=1 invalid=0`, 0 строк; apply: 2× `ABSENT/epoch=0/runtime_generation=legacy/updated_at=0` с `owner_id`+`world_id`; повтор apply: `inserted=0`; NPC пропущен; существующая `PRESENT`-строка не изменена |
 | 2 | compileall / ruff | `uv run python -m compileall -q backend/app/presence` → OK; `uv run ruff check backend/app/presence tests/m399` → All checks passed |
 | 2 | тесты (наблюдено) | `tests/m399` + 2 schema-пина → 94 passed; lease/receipt/race → 59 passed; migration/dormant → 12 passed; `git diff --check` чист |
-| 2 | гейт / review / CI / merge | `in-progress` (P2-06): полный `bash scripts/check.sh` → 2155 passed, 2 skipped, 13 deselected; final independent peer review PASS после двух последних фиксов; pending CI и merge |
+| 2 | гейт / review / CI / merge | `done` (P2-06): полный `bash scripts/check.sh` → 2155 passed, 2 skipped, 13 deselected; final independent peer review PASS после двух последних фиксов; CI `gate`/`gitleaks`/`pip-audit` success на head; validator APPROVE (CI condition satisfied); merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a` |
 | 3–4 | всё | `pending`/`blocked` |
+
+## Definition of Done (PR2)
+
+- [x] Согласованный scope = итоговый diff merged PR #426: `backend/app/db/models.py` (пять аддитивных таблиц), `backend/app/presence/{__init__,lease,backfill}.py`, `tests/m399/*` PR2, два schema-пина 48→53, docs `specs/032-presence-authority/*`.
+- [x] Фокусные тесты: 94 passed (76 `tests/m399` + 18 schema-пинов); полный гейт 2155 passed / 2 skipped / 13 deselected.
+- [x] Независимый peer review PASS; CI `gate`/`gitleaks`/`pip-audit` success на head; validator APPROVE.
+- [x] Merge выполнен: head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`.
+- [x] Сервис остаётся dormant: нет подключения к startup/API/ticker/engine; production-миграция/deploy не выполнялись.
+- [x] PR3–PR4 не начаты; #399 остаётся открытым.
 
 ## Definition of Done (PR1)
 

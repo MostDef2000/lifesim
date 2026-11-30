@@ -1,6 +1,6 @@
 # 032 — Plan: presence/authority, четыре последовательных PR
 
-**Статус:** `PR2 in-progress` (локально зелёный; полный гейт и peer PASS; CI/merge впереди). PR1 закрыт PR #424 → `d6871e2`. База PR2 — `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`. Контракт — `spec.md` этой папки и `specs/026-living-personality/spec.md` §3–5/§8/§9; допуск — `specs/030-delivery-roadmap/*` (волна 1). План не разрешает merge/deploy. Каждый PR — отдельный bounded scope с `commit approved`, RED-first тестами и CI.
+**Статус:** `PR2 done` (merged в main через PR #426). PR1 закрыт PR #424 → `d6871e2`. База PR2 — `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`; PR #426: head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`. Дальше — PR3, затем PR4; #399 остаётся открытым. Контракт — `spec.md` этой папки и `specs/026-living-personality/spec.md` §3–5/§8/§9; допуск — `specs/030-delivery-roadmap/*` (волна 1). План не разрешает deploy и production-миграцию. Каждый PR — отдельный bounded scope с `commit approved`, RED-first тестами и CI.
 
 ## 1. Current Behavior (наблюдено на `b812c2d6`)
 
@@ -19,12 +19,12 @@
 - Зависимости: нет (параллельно с #398 завершённым). Acceptance: A07 (частично — инвентарь), контрактная база для A01–A06/A08/A09/E01/E02/R01.
 - Migration/rollback: нет. Риск: инвентарь воспримут как runtime-гарантию — ограничения зафиксированы в spec §5.1 и docstring теста.
 
-### PR2 — dormant storage + сериализованный lease-сервис (эта ветка)
+### PR2 — dormant storage + сериализованный lease-сервис (done, merged PR #426)
 
 - Paths (факт): `backend/app/db/models.py` (+`CharacterPresence`, `CharacterPresenceParticipant`, `CharacterPresenceEvent`, `CharacterTaskAuthority`, `CharacterCommandReceipt` — аддитивно, в конец секции персонажей); новый `backend/app/presence/{__init__,lease}.py`; новый `backend/app/presence/backfill.py` (CLI, dry-run/apply). Тесты (факт): `tests/m399/{test_lease_service,test_lease_races,test_command_receipts,test_presence_migration,test_dormant_boundary}.py` + два schema-пина `tests/db/test_bootstrap.py`, `tests/m186/test_partnership.py` (48→53).
 - Содержание: durable lease-строка `(world_id, owner_id, session_generation, runtime_generation, epoch, joined_game_timestamp, event_cursor, last_heartbeat_at, expires_at)` + participant/event/task-authority/receipt таблицы; `join/heartbeat/leave/expire/revoke/invalidate_runtime/get_state` как единственный serialized writer; мутирующие вызовы идут под `with serialized(session):` — `BEGIN IMMEDIATE` до первого чтения, внешний вызывающий коммитит ровно один раз; monotonic/UTC clock с fail-closed; heartbeat 10 s / TTL 45 s включительно; backfill: legacy owner-персонажи без строки → ABSENT/epoch 0/legacy, dry-run по умолчанию, второй прогон `inserted=0`.
 - Feature: **dormant** — маршруты/startup/ticker/engine не подключены, флаг не читается; сервис недоступен из API.
-- Зависимости: PR1. Допуск: A02 (unit), A09 (TTL/монотоника), часть A08 (явное leave/expiry). Наблюдено ядро: `create_all` создаёт ровно пять таблиц на пред-#399 базе; backfill smoke (dry-run/apply/повтор) — evidence в `tasks.md`; фокусные тесты локально зелёные (94 passed: 76 в `tests/m399` — 59 lease/receipt/race + 12 migration/dormant + 5 inventory — и 18 schema-пинов).
+- Зависимости: PR1. Допуск: A02 (unit), A09 (TTL/монотоника), часть A08 (явное leave/expiry). Наблюдено ядро: `create_all` создаёт ровно пять таблиц на пред-#399 базе; backfill smoke (dry-run/apply/повтор) — evidence в `tasks.md`; фокусные тесты локально зелёные (94 passed: 76 в `tests/m399` — 59 lease/receipt/race + 12 migration/dormant + 5 inventory — и 18 schema-пинов). Merge (наблюдено): PR #426, head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge commit `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`; CI `gate`/`gitleaks`/`pip-audit` success на head; validator APPROVE.
 - Migration: аддитивные таблицы через `create_all`/idempotent `_ensure_schema` (`checkfirst=True`); backfill CLI `python -m app.presence.backfill --db PATH [--dry-run|--apply]`; rollback — flag off + удаление таблиц на фикстуре; production-прогон — отдельная lane B.
 - Риски: SQLite write-lock под конкуренцией; расхождение in-process и DB-clock. Митигация: единственный CAS-апдейт; тест параллельных join/expire (`test_lease_races.py`) и expiry-first heartbeat покрыты локально.
 
@@ -84,7 +84,7 @@
 ## 6. Test Design
 
 - PR1: `uv run pytest -q -rs tests/m399/test_writer_inventory.py` (5 тестов: exact inventory, declaration, status contract, indirect modules, self-test); `uv run ruff check tests/m399/test_writer_inventory.py`; `git diff --check`.
-- PR2: unit lease (renew не меняет epoch, expiry включительно, monotonic, stale epoch, authority-bound receipts, session-generation fence), concurrency (параллельные join/expire), migration дважды (`inserted=0`), dormant boundary. **Наблюдено локально:** `tests/m399` + два schema-пина → 94 passed (59 lease/receipt/race + 12 migration/dormant); полный `bash scripts/check.sh` → 2155 passed, 2 skipped, 13 deselected; final independent peer review → PASS после двух последних фиксов; CI и merge — впереди (P2-06).
+- PR2: unit lease (renew не меняет epoch, expiry включительно, monotonic, stale epoch, authority-bound receipts, session-generation fence), concurrency (параллельные join/expire), migration дважды (`inserted=0`), dormant boundary. **Наблюдено:** `tests/m399` + два schema-пина → 94 passed (59 lease/receipt/race + 12 migration/dormant); полный `bash scripts/check.sh` → 2155 passed, 2 skipped, 13 deselected; final independent peer review → PASS после двух последних фиксов; CI `gate`/`gitleaks`/`pip-audit` success на head PR #426; validator APPROVE; merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a` (P2-06 done).
 - PR3: arbiter-матрица (порядок, BUSY/NOT_INTERRUPTIBLE, takeover без телепортации, partial restore once, idempotent retry, stale LLM), legacy `/control`, регресс `tests/m67 tests/m120 tests/characters`.
 - PR4: presence API на реальном TestClient, старый/новый клиент, cutover-репетиция flag on→off, браузерная проверка heartbeat/reconnect.
 - Полный гейт каждого PR: `bash scripts/check.sh`; независимый review; CI + protected-action validator перед merge.

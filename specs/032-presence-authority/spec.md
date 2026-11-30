@@ -1,6 +1,6 @@
 # 032 — Presence/authority (#399): контракт, инвентарь, dormant storage/lease
 
-**Статус:** `PR2 in-progress` (локально зелёный; полный гейт 2155 passed, 2 skipped, 13 deselected и peer PASS; CI/merge впереди). PR1 (`b812c2d6ba294121d597096f33561dc11734c28b`, ветка `specs/399-presence-inventory`, PR #424) зафиксировал контракт и исполняемый инвентарь писателей. PR2 (база `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`, 2026-11-29) добавляет аддитивную dormant-схему из пяти таблиц, сериализованный lease-сервис, backfill CLI и фокусные тесты (локально 94 passed); CI и merge ещё не выполнены. Нормативный источник — `specs/026-living-personality/spec.md` §3–5/§8/§9 (A01–A09, E01/E02, R01); допуск волны — `specs/030-delivery-roadmap/{spec,tasks}.md` (волна 1, #399 после #398). Документ не объявляет presence включённым в runtime: сервис dormant, не подключён к startup/API/ticker/engine; merge, deploy и production-миграция не разрешены.
+**Статус:** `PR2 done` (merged в main). PR1 (`b812c2d6ba294121d597096f33561dc11734c28b`, ветка `specs/399-presence-inventory`, PR #424) зафиксировал контракт и исполняемый инвентарь писателей. PR2 (база `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`) добавляет аддитивную dormant-схему из пяти таблиц, сериализованный lease-сервис, backfill CLI и фокусные тесты (94 passed); PR #426: head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a` (2026-11-29). CI `gate`/`gitleaks`/`pip-audit` success на head; полный локальный гейт 2155 passed / 2 skipped / 13 deselected; peer PASS; validator APPROVE. PR3–PR4 `pending`/`blocked`. Нормативный источник — `specs/026-living-personality/spec.md` §3–5/§8/§9 (A01–A09, E01/E02, R01); допуск волны — `specs/030-delivery-roadmap/{spec,tasks}.md` (волна 1, #399 после #398). Документ не объявляет presence включённым в runtime: сервис dormant, не подключён к startup/API/ticker/engine; PR2 merged, но production-миграция и deploy не выполнялись и остаются отдельными гейтами (lane B/lane A).
 
 ## 1. Outcome
 
@@ -249,9 +249,9 @@ Feature: Presence/authority #399
 - **B3. Полный аудит indirect/bulk-записей.** PR1 доказывает 11 прямых сайтов и отсутствие прямых записей в market/wear/dialogue/desire. Не доказаны: ORM hooks, raw SQL иной формы, скрипты/миграции, будущие пути #400/#401. Требуется отдельный проход перед PR3, иначе «нет обходов арбитра» остаётся частичным.
 - **B4. Legacy STARTED/`queued` нормализация.** `ai/worker.py` пишет `STARTED`, read model в `api/app.py:852` учитывает `"queued"`/`"STARTED"`; `enqueue_task` пишет `planned`. Нужна аддитивная миграция статусов и правило, что нельзя активировать неизвестный legacy-шаг.
 
-## 9. PR2 — dormant storage, lease-сервис, backfill (реализовано; тесты и полный гейт зелёные; peer PASS; CI/merge впереди)
+## 9. PR2 — dormant storage, lease-сервис, backfill (реализовано и merged PR #426; тесты, полный гейт и CI зелёные; peer PASS; validator APPROVE)
 
-PR2 добавляет аддитивное durable-хранилище presence/authority и сериализованный lease-сервис, физически не подключённые к runtime (dormant). Код: `backend/app/db/models.py` (пять таблиц), `backend/app/presence/lease.py`, `backend/app/presence/backfill.py`.
+PR2 добавляет аддитивное durable-хранилище presence/authority и сериализованный lease-сервис, физически не подключённые к runtime (dormant). Код: `backend/app/db/models.py` (пять таблиц), `backend/app/presence/lease.py`, `backend/app/presence/backfill.py`. Merge: PR #426, head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge commit `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`.
 
 ### 9.1 Точная схема (пять аддитивных таблиц; `create_all`/`checkfirst`, без alembic)
 
@@ -307,7 +307,7 @@ PR2 добавляет аддитивное durable-хранилище presence/
 - `uv run pytest -q tests/m399/test_lease_service.py tests/m399/test_command_receipts.py tests/m399/test_lease_races.py` → **59 passed** (lease/heartbeat/leave/expire/revoke, receipts, гонки).
 - `uv run pytest -q tests/m399/test_presence_migration.py tests/m399/test_dormant_boundary.py` → **12 passed** (migration/backfill + dormant boundary).
 - Два schema-пина подняты 48→53 таблиц (`tests/db/test_bootstrap.py`, `tests/m186/test_partnership.py`).
-- Эти прогоны — фокусное локальное evidence. Полный гейт `bash scripts/check.sh` → **2155 passed, 2 skipped, 13 deselected**; final independent peer review → **PASS** после двух последних фиксов. P2-06 остаётся `in-progress`: CI и merge ещё не выполнены.
+- Эти прогоны — фокусное локальное evidence. Полный гейт `bash scripts/check.sh` → **2155 passed, 2 skipped, 13 deselected**; final independent peer review → **PASS** после двух последних фиксов; защитный validator в PR2-пайплайне → **APPROVE** (CI condition satisfied). Merge: PR #426 → `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a` (head `4b0c52e3248aa9b426f073f0c2f2250b980f5955`); CI `gate`/`gitleaks`/`pip-audit` success на head; P2-06 `done`. Production-миграция/deploy не выполнялись.
 
 ## 10. Ссылки
 
