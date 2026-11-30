@@ -36,6 +36,52 @@ logger = logging.getLogger("vl1.ticker")
 # process is not the ticker — second worker/server on the same DB).
 _TICK_LOCK_FD = None
 
+# session.info marker set by step_world_live_in_session when a real tick
+# stepped. The legacy wrapper reads it to commit only on the existing
+# successful tick path (pause / sub-minute no-ops must stay commit-free).
+_STEPPED_INFO = "ticker.step_world_live_in_session.stepped"
+
+
+def step_world_live_in_session(session, settings, carry: float) -> float:
+    """Run one live tick body on a caller-owned session; return the carry.
+
+    This is the real tick body: clock read, pause/no-op, due/minutes
+    calculation, Engine construction and step. It never creates a session
+    and never commits — an outer caller that takes the write lock and
+    serializes the call owns the single transaction and commit.
+    Engine.step runs with ``commit_interval=False`` so the persistence
+    interval does not commit from inside the step.
+    """
+    from app.db.models import WorldClock as WorldClockModel
+    from app.simulation.engine import Engine, TickScheduler, WorldClock
+
+    world_id = settings.world.world_id
+    row = (
+        session.query(WorldClockModel)
+        .filter_by(world_id=world_id)
+        .first()
+    )
+    if row is None or bool(row.is_paused):
+        return carry  # paused: skip ticking, keep the task alive
+    due = carry + float(row.time_scale) * (
+        settings.world.live_tick_interval_s / 60.0
+    )
+    minutes = int(due)
+    if minutes < 1:
+        return due
+    clock = WorldClock(initial_timestamp=int(row.game_timestamp))
+    engine = Engine(clock, TickScheduler())
+    # Exactly the batch-mode step (clock persist + weather/fire/external/
+    # crime/police/electricity + needs → character → health → hour/day
+    # boundaries); Engine.step writes the clock row back on this session.
+    # commit_interval=False: the caller owns the single commit.
+    engine.step(
+        minutes, session=session, world_id=world_id, settings=settings,
+        commit_interval=False,
+    )
+    session.info[_STEPPED_INFO] = True
+    return due - minutes
+
 
 def step_world_live(session_factory, settings, carry: float) -> float:
     """Run one live tick; return the fractional game-minute carry.
@@ -44,35 +90,16 @@ def step_world_live(session_factory, settings, carry: float) -> float:
     game-minute → no-op (the carry keeps accumulating). The clock row is
     re-read every tick, so /admin/world/pause, /resume and /timescale take
     effect without a restart.
-    """
-    from app.db.models import WorldClock as WorldClockModel
-    from app.simulation.engine import Engine, TickScheduler, WorldClock
 
-    world_id = settings.world.world_id
+    Legacy wrapper: opens the session, runs step_world_live_in_session and
+    commits exactly once on the successful tick path (pause / sub-minute
+    no-ops commit nothing).
+    """
     with session_factory() as session:
-        row = (
-            session.query(WorldClockModel)
-            .filter_by(world_id=world_id)
-            .first()
-        )
-        if row is None or bool(row.is_paused):
-            return carry  # paused: skip ticking, keep the task alive
-        due = carry + float(row.time_scale) * (
-            settings.world.live_tick_interval_s / 60.0
-        )
-        minutes = int(due)
-        if minutes < 1:
-            return due
-        clock = WorldClock(initial_timestamp=int(row.game_timestamp))
-        engine = Engine(clock, TickScheduler())
-        # Exactly the batch-mode step (clock persist + weather/fire/external/
-        # crime/police/electricity + needs → character → health → hour/day
-        # boundaries); Engine.step writes the clock row back on this session.
-        engine.step(
-            minutes, session=session, world_id=world_id, settings=settings
-        )
-        session.commit()
-        return due - minutes
+        result = step_world_live_in_session(session, settings, carry)
+        if session.info.pop(_STEPPED_INFO, False):
+            session.commit()
+        return result
 
 
 async def run_tick_loop(settings, session_factory) -> None:

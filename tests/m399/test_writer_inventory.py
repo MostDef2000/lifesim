@@ -8,7 +8,8 @@ deliberate inventory update and a review of the authority contract.
 
 What this proves (and only this):
 
-* the four frozen patterns below find exactly the eleven known sites;
+* the four frozen line patterns plus the AST-recognized bulk ORM delete find
+  exactly the twelve known sites;
 * every direct constructor declares ``status=`` and ``source=`` explicitly;
 * the observed status literals match the contract table, including the legacy
   ``STARTED`` wrote by ``ai/worker.py`` (normalization gap recorded in the
@@ -19,12 +20,13 @@ What this proves (and only this):
 
 Limitations (deliberate, not defects):
 
-* text scan of four frozen patterns — status assignment is scanned on ANY
-  variable in task-related modules, with an explicit ignore list for known
-  non-task domain statuses (goal/request/offer/desire); raw SQL writing
-  ``character_tasks`` in another shape, ORM ``@event.listens_for`` hooks,
-  ``getattr``/``setattr`` writes, and modules outside ``backend/app`` (tests,
-  scripts, migrations) are *not* covered;
+* text scan of four frozen line patterns plus an AST scan for the exact
+  ``query(CharacterTask)...delete(...)`` ORM shape — status assignment is
+  scanned on ANY variable in task-related modules, with an explicit ignore
+  list for known non-task domain statuses (goal/request/offer/desire); raw SQL
+  writing ``character_tasks`` in another shape, aliased/indirect bulk deletes,
+  ORM ``@event.listens_for`` hooks, ``getattr``/``setattr`` writes, and modules
+  outside ``backend/app`` (tests, scripts, migrations) are *not* covered;
 * it does not prove transaction fencing, exactly-once behaviour, or runtime
   safety — those belong to PR2/PR3 implementation;
 * it says nothing about ``CharacterGoal``/``CharacterDesire``/market/wear
@@ -33,6 +35,7 @@ Limitations (deliberate, not defects):
 
 from __future__ import annotations
 
+import ast
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,8 +43,8 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _BACKEND = _REPO_ROOT / "backend" / "app"
 
-# Frozen pattern set. Any new shape of a task write needs a contract review
-# before it is added here (PR1 plan §4, limitation note above).
+# Frozen line-pattern set. Any new shape of a task write needs a contract
+# review before it is added here (PR1 plan §4, limitation note above).
 _PATTERNS = {
     # A direct constructor: ``CharacterTask(`` (not the model class header).
     "CTOR": re.compile(r"(?<!\bclass )\bCharacterTask\s*\("),
@@ -78,6 +81,9 @@ KNOWN_SITES: tuple[tuple[str, str, str, str], ...] = (
      "death: cancel all non-completed tasks"),
     ("BULK", "api/app.py", "admin_disable_user",
      "POST /admin/users/{id}/disable cancels planned/active tasks"),
+    ("BULK_DELETE", "api/app.py", "_delete_user_cascade",
+     "account deletion bulk task delete; OPEN: PR2 task-authority/presence FK "
+     "child cleanup must be resolved before this delete is considered safe"),
 )
 
 # Indirect mutators named in the contract matrix: they must contain no direct
@@ -145,6 +151,40 @@ def _enclosing_function(lines: list[str], index: int) -> str:
     return "<module>"
 
 
+def _bulk_delete_hits(relpath: str, text: str, lines: list[str]) -> list[Hit]:
+    """Find exact ``query(CharacterTask)...delete(...)`` ORM call chains."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+
+    hits: list[Hit] = []
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "delete"
+        ):
+            continue
+        query = node.func.value
+        while isinstance(query, ast.Call) and isinstance(query.func, ast.Attribute):
+            if (
+                query.func.attr == "query"
+                and len(query.args) == 1
+                and isinstance(query.args[0], ast.Name)
+                and query.args[0].id == "CharacterTask"
+            ):
+                index = node.lineno - 1
+                hits.append(Hit(
+                    "BULK_DELETE", relpath,
+                    _enclosing_function(lines, index), node.lineno,
+                    lines[index].strip(),
+                ))
+                break
+            query = query.func.value
+    return hits
+
+
 def scan_text(relpath: str, text: str) -> list[Hit]:
     """Find every frozen-pattern hit in one file (comment lines excluded)."""
     lines = text.splitlines()
@@ -160,7 +200,8 @@ def scan_text(relpath: str, text: str) -> list[Hit]:
                     variable = match.group(1) if match else None
                 hits.append(Hit(kind, relpath, _enclosing_function(lines, index),
                                 index + 1, line.strip(), variable))
-    return hits
+    hits.extend(_bulk_delete_hits(relpath, text, lines))
+    return sorted(hits, key=lambda hit: hit.line_no)
 
 
 def is_ignored_status(hit: Hit) -> bool:

@@ -1,6 +1,6 @@
 # 032 — Tasks: presence/authority (#399), PR1–PR4
 
-**Статус:** `PR1 done`; `PR2 done` (merged PR #426: head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`); PR3–PR4 `pending`/`blocked`; #399 остаётся открытым. PR1: база `b812c2d6ba294121d597096f33561dc11734c28b`, PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d`. PR2: база `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`.
+**Статус:** `PR1 done`; `PR2 done` (merged PR #426: head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`); **PR3a реализован в текущем diff (не merged, bounded subdivision PR3)**; PR3 (остальное) `pending`, PR4 `blocked`/`pending`; #399 остаётся открытым. PR3a: база `ad0d506648757c0a746e0c9738329584e9a5f50e`, ветка `feat/399-pr3a-tick-transaction`. PR1: база `b812c2d6ba294121d597096f33561dc11734c28b`, PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d`. PR2: база `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`.
 
 Легенда: `pending` — не начато; `in-progress` — выполняется; `done` — подтверждено observed evidence (команда + base/head SHA + вывод); `blocked` — внешний блокер. Задача не становится `done` по памяти. PR1 закрывается только после инвентарного теста, полного гейта, независимого review и CI/merge evidence.
 
@@ -28,11 +28,23 @@
 | P2-05 | Dormant-проверка: сервис/CLI не подключены к startup/API/ticker/engine, флаг не читается | `done` — `test_dormant_boundary.py` зелёный | R01 |
 | P2-06 | Регресс + полный гейт + review/CI/merge | `done` — полный `bash scripts/check.sh` → 2155 passed, 2 skipped, 13 deselected; final peer review PASS после двух последних фиксов; CI `gate`/`gitleaks`/`pip-audit` success на head `4b0c52e`; validator APPROVE; merge PR #426 → `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a` | A02, A09 |
 
+## PR3a — caller-owned tick transaction seam + bulk-writer audit (реализован, не merged)
+
+Bounded subdivision PR3. Арбитр, authority-guard'ы, нормализация B4 и включение flag остаются в PR3 (`pending`); production presence authority не включена.
+
+| ID | Задача | Статус | Acceptance |
+|---|---|---|---|
+| P3a-01 | RED/acceptance: caller-owned tick transaction boundary (`tests/m399/test_transaction_boundary.py`) на real file-backed SQLite + SQLAlchemy events | `done` (implemented, not merged) | A07; предпосылка A01/A03/A06 |
+| P3a-02 | `step_world_live_in_session` (caller-owned tick body) + `Engine.step(commit_interval=False)` keyword (дефолт сохраняет legacy) + legacy wrapper single commit | `done` (implemented, not merged) | A07 |
+| P3a-03 | Bulk-delete AST-детекция в `test_writer_inventory.py` + `test_bulk_writer_inventory.py`; `_delete_user_cascade` классифицирован `BULK_DELETE` с **OPEN** PR2 child-cleanup | `done` (implemented, not merged) | A07 (частично; B3 не закрыт) |
+| P3a-04 | Focused evidence: PR3a focused → 15 passed; dormant boundary → 6 passed; `tests/m399`+schema-пины → 104 passed; ruff/compileall/diff-check чисто | `done` (observed) | A07 |
+| P3a-05 | Полный `bash scripts/check.sh`, peer review, CI, merge | `done` (full gate + peer review; CI/merge pending) — полный гейт 2165 passed / 2 skipped / 13 deselected; peer review PASS для допущенного PR3a scope | E01 |
+
 ## PR3 — арбитр и engine-интеграция за флагом (pending)
 
 | ID | Задача | Статус | Acceptance |
 |---|---|---|---|
-| P3-01 | B3-проход: indirect/bulk-аудит до включения арбитра | `blocked` (B3) | A07 |
+| P3-01 | B3-проход: indirect/bulk-аудит до включения арбитра | `blocked` (B3; PR3a закрыл bulk-delete детекцию, остальное pending) | A07 |
 | P3-02 | RED: порядок, takeover, BUSY/NOT_INTERRUPTIBLE, retry, stale LLM | `pending` | A01, A03–A06 |
 | P3-03 | `actions/arbiter.py` + authority-check в `enqueue/activate` | `pending` | A01, A03 |
 | P3-04 | Убрать прямой `STARTED` из `ai/worker.py`; нормализация B4 | `blocked` (B4) | A07 |
@@ -57,6 +69,13 @@
 # PR1 фокус
 uv run pytest -q -rs tests/m399/test_writer_inventory.py
 uv run ruff check tests/m399/test_writer_inventory.py
+
+# PR3a фокус (транзакционная граница + bulk-writer audit)
+uv run pytest -q tests/m399/test_transaction_boundary.py tests/m399/test_bulk_writer_inventory.py tests/m399/test_writer_inventory.py
+uv run pytest -q tests/m399/test_dormant_boundary.py
+uv run pytest -q tests/m399 tests/db/test_bootstrap.py tests/m186/test_partnership.py
+uv run ruff check backend/app/api/ticker.py backend/app/simulation/engine.py tests/m399
+uv run python -m compileall -q backend/app/api/ticker.py backend/app/simulation/engine.py
 
 # PR2 фокус (lease/receipt/race + migration/dormant + schema-пины)
 uv run pytest -q tests/m399/test_lease_service.py tests/m399/test_command_receipts.py tests/m399/test_lease_races.py
@@ -96,7 +115,26 @@ git status --short
 | 2 | compileall / ruff | `uv run python -m compileall -q backend/app/presence` → OK; `uv run ruff check backend/app/presence tests/m399` → All checks passed |
 | 2 | тесты (наблюдено) | `tests/m399` + 2 schema-пина → 94 passed; lease/receipt/race → 59 passed; migration/dormant → 12 passed; `git diff --check` чист |
 | 2 | гейт / review / CI / merge | `done` (P2-06): полный `bash scripts/check.sh` → 2155 passed, 2 skipped, 13 deselected; final independent peer review PASS после двух последних фиксов; CI `gate`/`gitleaks`/`pip-audit` success на head; validator APPROVE (CI condition satisfied); merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a` |
+| 3a | base SHA / ветка | `ad0d506648757c0a746e0c9738329584e9a5f50e` / `feat/399-pr3a-tick-transaction` |
+| 3a | поведение | `step_world_live_in_session(session, settings, carry)` — caller-owned tick body, без commit; `Engine.step(..., *, commit_interval=False)` skip persistence-commit, дефолт `True` сохраняет legacy; legacy `step_world_live` коммитит ровно один раз на успешном тик-пути (pause/sub-minute — без commit); presence не импортируется, флаг не читается, маршруты не подключены |
+| 3a | bulk-writer audit | `tests/m399/test_writer_inventory.py` AST-детекция `query(CharacterTask)...delete()`; `api/app.py::_delete_user_cascade` классифицирован `BULK_DELETE` с **OPEN** PR2 child-cleanup dependency; B3 не закрыт |
+| 3a | тесты (наблюдено) | PR3a focused (transaction+bulk+inventory) → 15 passed; dormant boundary → 6 passed; `tests/m399` + 2 schema-пина → 104 passed |
+| 3a | lint/compile/diff | `uv run ruff check backend/app/api/ticker.py backend/app/simulation/engine.py tests/m399` → All checks passed; `compileall` OK; `git diff --check` чист |
+| 3a | гейт / review / CI / merge | полный `bash scripts/check.sh` → 2165 passed, 2 skipped, 13 deselected; независимый peer review → PASS для допущенного PR3a scope (out-of-scope follow-up по `spec.md` §5.1/table/B3 записан); CI, merge, deploy, production-миграция **не выполнялись** |
 | 3–4 | всё | `pending`/`blocked` |
+
+## Definition of Done (PR3a — bounded subdivision, не merged)
+
+- [x] Scope = текущий uncommitted diff поверх `ad0d506648757c0a746e0c9738329584e9a5f50e`: `backend/app/api/ticker.py`, `backend/app/simulation/engine.py`, `tests/m399/{test_writer_inventory,test_transaction_boundary,test_bulk_writer_inventory}.py`, docs `specs/032-presence-authority/{plan,tasks}.md`.
+- [x] `step_world_live_in_session` caller-owned tick body, без создания session и без commit; `Engine.step(commit_interval=False)` keyword, дефолт `True` сохраняет legacy-commit.
+- [x] Legacy `step_world_live` коммитит ровно один раз на успешном тик-пути; pause/sub-minute — без commit; дробный carry сохранён.
+- [x] Presence не импортируется, флаг не читается, маршруты не подключены; production presence authority остаётся выключенной.
+- [x] Bulk `query(CharacterTask)...delete()` детектируется AST-проходом; `_delete_user_cascade` классифицирован `BULK_DELETE` с OPEN PR2 child-cleanup dependency; B3 **не закрыт**.
+- Out-of-scope follow-up (PR3a): в следующем scope, разрешающем правку spec, согласовать `spec.md` §5.1/таблицу/B3 с исполняемым инвентарём — добавить `BULK_DELETE api/app.py::_delete_user_cascade` с его OPEN PR2 child-cleanup dependency; spec.md в PR3a **не правился**.
+- [x] Focused evidence: 15 / 6 / 104 passed; ruff/compileall/diff-check чисто.
+- [x] Полный `bash scripts/check.sh` → 2165 passed / 2 skipped / 13 deselected; независимый peer review → PASS для допущенного PR3a scope (out-of-scope follow-up по `spec.md` §5.1/table/B3 уже записан).
+- [ ] CI, merge, deploy, production-миграция — **не выполнялись** в PR3a; полный PR3 и #399 остаются открытыми.
+- [ ] PR3 (арбитр/guard'ы/B4) и PR4 **не начаты**; #399 остаётся открытым.
 
 ## Definition of Done (PR2)
 
