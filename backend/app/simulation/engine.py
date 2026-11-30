@@ -45,7 +45,8 @@ class Engine:
         self.clock = clock
         self.scheduler = scheduler
 
-    def step(self, minutes: int = 1, session=None, world_id=None, settings=None):
+    def step(self, minutes: int = 1, session=None, world_id=None, settings=None,
+             *, commit_interval: bool = True):
         # Bulk step: needs decay is linear over the window and the action
         # system's progress_tick uses catch-up semantics (bulk restore +
         # task-boundary processing), so one call per step is equivalent to
@@ -154,9 +155,10 @@ class Engine:
                 lambda: self._phase_daily(session, world_id, day, timestamp, settings)
             )
 
-        # Persistence commit interval
+        # Persistence commit interval (skipped when the caller owns commit)
         if (
-            settings and session
+            commit_interval
+            and settings and session
             and timestamp % settings.ticks.persistence_commit_interval_game_minutes == 0
         ):
             session.commit()

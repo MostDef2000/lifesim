@@ -1,6 +1,6 @@
 # 032 — Plan: presence/authority, четыре последовательных PR
 
-**Статус:** `PR2 done` (merged в main через PR #426). PR1 закрыт PR #424 → `d6871e2`. База PR2 — `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`; PR #426: head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`. Дальше — PR3, затем PR4; #399 остаётся открытым. Контракт — `spec.md` этой папки и `specs/026-living-personality/spec.md` §3–5/§8/§9; допуск — `specs/030-delivery-roadmap/*` (волна 1). План не разрешает deploy и production-миграцию. Каждый PR — отдельный bounded scope с `commit approved`, RED-first тестами и CI.
+**Статус:** `PR2 done` (merged в main через PR #426). PR1 закрыт PR #424 → `d6871e2`. База PR2 — `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`; PR #426: head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`. Дальше — PR3 (PR3a — bounded subdivision, реализован в текущем diff, **не merged**; остальной PR3 — pending), затем PR4; #399 остаётся открытым. Контракт — `spec.md` этой папки и `specs/026-living-personality/spec.md` §3–5/§8/§9; допуск — `specs/030-delivery-roadmap/*` (волна 1). План не разрешает deploy и production-миграцию. Каждый PR — отдельный bounded scope с `commit approved`, RED-first тестами и CI.
 
 ## 1. Current Behavior (наблюдено на `b812c2d6`)
 
@@ -36,6 +36,14 @@
 - Migration: нормализация legacy `STARTED`/`queued` → `planned` (аддитивно, dry-run отчёт), правило «неизвестный шаг не активируется». Rollback — flag off возвращает старый путь; статусы не переписываются повторно.
 - Риски: изменение поведения существующих тестов/пин; двойной scheduler при включённом flag; потеря цели при takeover. Митигация: flag-gated интеграция, `tests/m67`/`m120`/`characters` в гейте, тест «цель не потеряна».
 
+#### PR3a — caller-owned tick transaction seam + bulk-writer audit (реализован, не merged)
+
+- Bounded subdivision PR3: только транзакционная граница live-тика и классификация bulk-удалений. Арбитр, authority-guard'ы, нормализация статусов и включение flag — по-прежнему PR3 (`pending`); production presence authority **не включена**, presence не импортируется, флаг не читается, маршруты не подключены.
+- Paths (факт): `backend/app/api/ticker.py`, `backend/app/simulation/engine.py`, `tests/m399/{test_writer_inventory,test_transaction_boundary,test_bulk_writer_inventory}.py`.
+- Поведение: `step_world_live_in_session(session, settings, carry)` в `ticker.py` — реальное тело тика на caller-owned session; сам не создаёт session и не коммитит. `Engine.step(..., *, commit_interval=False)` — keyword-only параметр; при `False` persistence-commit-interval не коммитит изнутри step, дефолт `True` сохраняет legacy-поведение. Legacy `step_world_live` — тонкая обёртка: открывает session, вызывает новое тело, коммитит ровно один раз только на успешном тик-пути (маркер `session.info`); pause и sub-minute no-op остаются без commit.
+- Допуск: A07 (bulk-аудит), предпосылка транзакционной границы для A01/A03/A06 (не полное доказательство — takeover/arbiter остаются в PR3).
+- Migration/rollback: изменений схемы нет; rollback — вернуть тело тика в обёртку. На выключенную presence-подсистему не влияет.
+
 ### PR4 — actor routes, совместимость клиента, cutover-репетиция
 
 - Paths (вероятные): `backend/app/api/presence_routes.py` (новый: `POST /presence/join|heartbeat|leave`, authority в read model), `backend/app/api/app.py` (подключение роутера, удаление legacy mode-guard после флага), `backend/app/web/app.js` (heartbeat 10 s, reconnect без replay mutating-запросов, статус связи), `backend/app/web/style.css` (индикатор связи), `tests/m399/test_presence_api.py`, `tests/m399/test_client_compat.py`, `tests/m399/test_cutover_rehearsal.py`.
@@ -50,6 +58,9 @@
 |---|---|---|---|
 | `specs/032-presence-authority/*` | 1 | контракт, план, задачи | §4–§6 |
 | `tests/m399/test_writer_inventory.py` | 1 | статический инвентарь 11 писателей + self-test | §5.1, A07 |
+| `tests/m399/test_writer_inventory.py` | 3a | AST-детекция bulk `query(CharacterTask)...delete()`; 12-й сайт `_delete_user_cascade` с OPEN PR2 child-cleanup | §5.1, A07 |
+| `backend/app/api/ticker.py` | 3a | `step_world_live_in_session` (caller-owned tick body) + legacy wrapper single commit | §4, §5 |
+| `backend/app/simulation/engine.py` | 3a | `Engine.step(commit_interval=)` keyword, default сохраняет legacy-commit | §5 |
 | `backend/app/db/models.py` | 2 | пять аддитивных presence/authority таблиц | §4.1, §9.1 |
 | `backend/app/presence/{lease,backfill}.py` | 2 | сериализованный lease-сервис + backfill CLI (dormant) | §4.1–4.3, §9 |
 | `backend/app/actions/{lifecycle,arbiter}.py` | 3 | authority-check, порядок, takeover | §4, §5 |
@@ -65,7 +76,7 @@
 
 | Риск | Вероятность | Влияние | Митигация |
 |---|---|---|---|
-| Инвентарь принимают за runtime-гарантию | высокая | среднее | явные ограничения в spec §5.1 и docstring; B3-проход перед PR3 |
+| Инвентарь принимают за runtime-гарантию | высокая | среднее | явные ограничения в spec §5.1 и docstring; B3-проход перед PR3 (PR3a дал bulk-delete детекцию, остальное — pending) |
 | Гонка tick/join/команда на SQLite | средняя | высокое | один CAS-writer, транзакция на boundary, тест параллельных join/expire |
 | Двойной scheduler при включении flag | средняя | высокое | flag переключает, не сосуществует; тест «ровно один путь» |
 | Потеря цели/цепочки при takeover | средняя | высокое | dependent chain settle, тест A06 |
@@ -78,13 +89,14 @@
 
 - **B1 — per-login logout vs account-wide generation.** Токены stateless, `gen` один на аккаунт, серверного реестра сессий нет; `/auth/logout` чистит только cookie. Нужно: per-login session id + реестр, либо явное принятие account-wide отзыва с правкой формулировки контракта.
 - **B2 — владелец runtime-generation при нескольких API workers.** `ticker.py` держит flock на БД, но presence-состояние должно жить в БД до PR2; иначе restart-инвалидация и stale-epoch не атомарны. PR2 реализовал durable-строку `character_presence`; остаётся координация нескольких API-процессов — вход в PR4.
-- **B3 — полный аудит indirect/bulk-записей.** PR1 доказывает 11 прямых сайтов и отсутствие прямых записей в market/wear/dialogue/desire. Не покрыты ORM hooks, raw SQL иной формы, скрипты/миграции, будущие #400/#401. Отдельный проход перед PR3.
+- **B3 — полный аудит indirect/bulk-записей.** PR1 доказывает 11 прямых сайтов и отсутствие прямых записей в market/wear/dialogue/desire. Не покрыты ORM hooks, raw SQL иной формы, скрипты/миграции, будущие #400/#401. Отдельный проход перед PR3. **PR3a закрыл часть:** bulk `query(CharacterTask)...delete()` теперь детектируется AST-проходом в `tests/m399/test_writer_inventory.py`; найденный сайт `api/app.py::_delete_user_cascade` (account deletion) помечен `BULK_DELETE` с **OPEN**-зависимостью — child-cleanup по presence/task-authority FK (PR2) должен быть разрешён до того, как этот delete станет безопасным. B3 **не закрыт**: ORM `@event.listens_for` hooks, raw SQL иной формы, aliased/indirect bulk deletes остаются вне покрытия.
 - **B4 — legacy STARTED/`queued` нормализация.** `ai/worker.py` пишет STARTED, read model знает `queued`/`STARTED`, `enqueue_task` — `planned`. Нужна аддитивная миграция и запрет активации неизвестного шага.
 
 ## 6. Test Design
 
 - PR1: `uv run pytest -q -rs tests/m399/test_writer_inventory.py` (5 тестов: exact inventory, declaration, status contract, indirect modules, self-test); `uv run ruff check tests/m399/test_writer_inventory.py`; `git diff --check`.
 - PR2: unit lease (renew не меняет epoch, expiry включительно, monotonic, stale epoch, authority-bound receipts, session-generation fence), concurrency (параллельные join/expire), migration дважды (`inserted=0`), dormant boundary. **Наблюдено:** `tests/m399` + два schema-пина → 94 passed (59 lease/receipt/race + 12 migration/dormant); полный `bash scripts/check.sh` → 2155 passed, 2 skipped, 13 deselected; final independent peer review → PASS после двух последних фиксов; CI `gate`/`gitleaks`/`pip-audit` success на head PR #426; validator APPROVE; merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a` (P2-06 done).
+- PR3a (реализован, не merged): `tests/m399/test_transaction_boundary.py` — real file-backed SQLite + SQLAlchemy-события: один outer commit на persistence-interval, rollback целиком при сбое после step, ordering join/tick по committed clock, legacy wrapper commit, default `Engine.step` commit, pause без commit; `tests/m399/test_bulk_writer_inventory.py` — account-delete классифицирован с OPEN PR2 child-cleanup, rogue bulk delete репортится; `tests/m399/test_writer_inventory.py` обновлён AST-детекцией `query(CharacterTask)...delete()`. **Наблюдено:** PR3a focused (transaction+bulk+inventory) → 15 passed; dormant boundary → 6 passed; `tests/m399` + два schema-пина → 104 passed; ruff/compileall/`git diff --check` чисто; полный `bash scripts/check.sh` → 2165 passed, 2 skipped, 13 deselected; независимый peer review → PASS для допущенного PR3a scope (follow-up по spec.md §5.1/table/B3 уже записан как out-of-scope). CI, merge, deploy, production-миграция — **не выполнялись** в PR3a; полный PR3 и #399 остаются открытыми.
 - PR3: arbiter-матрица (порядок, BUSY/NOT_INTERRUPTIBLE, takeover без телепортации, partial restore once, idempotent retry, stale LLM), legacy `/control`, регресс `tests/m67 tests/m120 tests/characters`.
 - PR4: presence API на реальном TestClient, старый/новый клиент, cutover-репетиция flag on→off, браузерная проверка heartbeat/reconnect.
 - Полный гейт каждого PR: `bash scripts/check.sh`; независимый review; CI + protected-action validator перед merge.
