@@ -51,12 +51,12 @@
 
 ## Волна 1 — P0 runtime foundation + видимый purchase slice
 
-**Статус волны:** `in-progress`. #398 завершён; #399 — PR1 done, PR2 done (merged PR #426: head `4b0c52e` → merge `71f6e49`), дальше PR3; issue #399 остаётся открытым; purchase slice ожидает отдельного scope.
+**Статус волны:** `in-progress`. #398 завершён; #399 — PR1 done, PR2 done (merged PR #426: head `4b0c52e` → merge `71f6e49`), PR3a done (merged PR #428: head `f472afd` → merge `74646a1`), дальше полный PR3; issue #399 остаётся открытым; purchase slice ожидает отдельного scope.
 
 | Order | Issue | Зависимость | Done condition |
 |---|---|---|---|
 | 1 | #398 — личность, пресеты, шкалы, интересы, биография, custom | параллельно с #399 | `done` — PR #422 → `f6defb24189912a4088a3ca1824c7580b661c33a`; P01–P03 evidence; issue closed completed |
-| 1 | #399 — presence/lease и единый арбитр инициативы | после #398 | `in-progress` — PR1 контракт/inventory done (PR #424 → `d6871e2`); PR2 dormant storage/lease merged (PR #426: head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`; 94 passed фокус: 76 `tests/m399` + 18 schema-пинов, schema 48→53; полный гейт 2155 passed / 2 skipped / 13 deselected; CI gate/gitleaks/pip-audit success; peer PASS; validator APPROVE); next — PR3; PR3–PR4 не начаты (часть `blocked` на B1–B4); #399 OPEN; production-миграция/deploy не выполнялись; A01–A09/E01/E02/R01 evidence |
+| 1 | #399 — presence/lease и единый арбитр инициативы | после #398 | `in-progress` — PR1 контракт/inventory done (PR #424 → `d6871e2`); PR2 dormant storage/lease merged (PR #426: head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`; 94 passed фокус: 76 `tests/m399` + 18 schema-пинов, schema 48→53; полный гейт 2155 passed / 2 skipped / 13 deselected; CI gate/gitleaks/pip-audit success; peer PASS; validator APPROVE); PR3a caller-owned tick transaction seam merged (PR #428: head `f472afd41a06e00d29c5467eb9f20ed711688126` → merge `74646a1fdcf24b62073130fb9e75f253529d12de`; focused 104 passed; полный гейт 2165 passed / 2 skipped / 13 deselected; CI gate/gitleaks/pip-audit success; peer PASS; validator APPROVE; deploy/production-миграция не выполнялись); next — полный PR3; PR3–PR4 не начаты (часть `blocked` на B1–B4); #399 OPEN; production-миграция/deploy не выполнялись; A01–A09/E01/E02/R01 evidence |
 | 2 | новый bounded implementation issue — purchase panel в Place | после #399; принятые #373/#358; существующий API | панель показывает price/итог/баланс/статус/журнал, состояния before→accepted→active→completed/refused; вещь и баланс меняются только после confirmed; browser evidence |
 
 **Done condition волны:** #398/#399 закрыты с acceptance evidence; purchase panel реализован и принят без новой механики/API; номер implementation issue зафиксирован в ledger.
@@ -69,9 +69,9 @@
 | База | `8cd6949af051dc846936c4b8edf1b2f55fe9d6b7` |
 | #398 | PR #422 → `f6defb24189912a4088a3ca1824c7580b661c33a`; issue closed completed |
 | Проверки #398 | `tests/m398` 166 passed; `bash scripts/check.sh` 2079 passed / 2 skipped; peer PASS WITH MINOR ISSUES; validator APPROVE |
-| #399 | PR1 done: PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d`; `tests/m399` 5 passed; полный gate 2084 passed / 2 skipped; peer PASS; validator APPROVE. PR2 done/merged: PR #426, head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`; 94 passed фокус (76 `tests/m399` + 18 schema-пинов, schema 48→53); полный гейт 2155 passed / 2 skipped / 13 deselected; CI gate/gitleaks/pip-audit success; peer PASS; validator APPROVE. Next: PR3. PR3–PR4 не начаты; #399 OPEN |
+| #399 | PR1 done: PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d`; `tests/m399` 5 passed; полный gate 2084 passed / 2 skipped; peer PASS; validator APPROVE. PR2 done/merged: PR #426, head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`; 94 passed фокус (76 `tests/m399` + 18 schema-пинов, schema 48→53); полный гейт 2155 passed / 2 skipped / 13 deselected; CI gate/gitleaks/pip-audit success; peer PASS; validator APPROVE. PR3a done/merged: PR #428, head `f472afd41a06e00d29c5467eb9f20ed711688126` → merge `74646a1fdcf24b62073130fb9e75f253529d12de`; focused 104 passed; полный гейт 2165 passed / 2 skipped / 13 deselected; CI gate/gitleaks/pip-audit success; peer PASS; validator APPROVE; deploy/production-миграция не выполнялись. Next: полный PR3. PR3–PR4 не начаты; #399 OPEN |
 | Purchase slice | `pending` — после #399; отдельный implementation issue |
-| Production migration / deploy | не выполнялись; отдельные lane-B/lane-A гейты; PR2 их не выполняет |
+| Production migration / deploy | не выполнялись; отдельные lane-B/lane-A гейты; PR2/PR3a их не выполняют |
 
 ## Волна 2 — мотивация + идентичность
 
