@@ -20,7 +20,18 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _BACKEND = _REPO_ROOT / "backend" / "app"
 _APP = _BACKEND / "api" / "app.py"
 _TICKER = _BACKEND / "api" / "ticker.py"
-_RUNTIME_WIRING_FILES = {_APP, _TICKER}
+_ARBITER = _BACKEND / "actions" / "arbiter.py"
+_LIFECYCLE = _BACKEND / "actions" / "lifecycle.py"
+_AI_WORKER = _BACKEND / "ai" / "worker.py"
+_NPC_TRIPS = _BACKEND / "external" / "npc_trips.py"
+_RUNTIME_WIRING_FILES = {
+    _APP,
+    _TICKER,
+    _ARBITER,
+    _LIFECYCLE,
+    _AI_WORKER,
+    _NPC_TRIPS,
+}
 _PRESENCE_DIR = _BACKEND / "presence"
 _MODELS = _BACKEND / "db" / "models.py"
 _ADDITIVE_MODELS = {

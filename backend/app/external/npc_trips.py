@@ -8,6 +8,7 @@ import json
 
 from sqlalchemy.orm import Session
 
+from app.actions import arbiter
 from app.db.models import (
     Character,
     CharacterHealth,
@@ -75,6 +76,12 @@ def run_npc_trip_phase(
             .first()
         )
         if active_trip is not None:
+            continue
+        # #399 PR3 step 3: ownerless NPCs hold no PRESENT authority. Under the
+        # flag ON a raw ``planned`` task would bypass the arbiter, so the trip
+        # is skipped rather than written unstamped. Flag OFF keeps the legacy
+        # direct enqueue byte-for-byte.
+        if arbiter.flag_enabled(settings):
             continue
         travel_cost = settings.external.travel_cost
         basket_cost = int(

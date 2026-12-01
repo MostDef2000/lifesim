@@ -206,6 +206,21 @@ def create_app(
         lifespan=_lifespan,
     )
     app.add_exception_handler(RequestValidationError, _masked_validation_handler)
+
+    # #399 PR3 step 3 (F3): any route that reaches the presence service under
+    # the authority flag must return a clean 409 JSON error instead of a 500
+    # traceback. The domain error carries its own stable code.
+    from fastapi.responses import JSONResponse
+
+    from app.presence.lease import PresenceError
+
+    @app.exception_handler(PresenceError)
+    async def _presence_error_handler(_request, exc: PresenceError):
+        return JSONResponse(
+            status_code=409,
+            content={"detail": getattr(exc, "code", "presence_error")},
+        )
+
     state: dict[str, Any] = {"settings": settings, "session_factory": session_factory}
 
     # M8 (§27): per-IP sliding-window rate limits (in-memory, per-process)
@@ -3410,7 +3425,9 @@ def create_app(
         user: User = Depends(current_user),
     ):
         """012 (§75, R4): enqueue a CONSTRUCT task for the character."""
+        from app.actions import arbiter
         from app.db.models import CharacterTask
+        from app.presence import lease as _lease
 
         data = payload or {}
         char = session.query(Character).filter_by(
@@ -3427,6 +3444,64 @@ def create_app(
         now = _world_now(session)
         import json as _json
 
+        # #399 PR3 step 3: under the flag ON a plan write must carry the
+        # caller's live authority; without it the route rejects instead of
+        # writing an unstamped task. The command is idempotent by
+        # ``idempotency_key``: a stored outcome replays the recorded task, a
+        # different payload conflicts, and a fresh command records its
+        # outcome after creation. Flag OFF is the legacy path untouched.
+        authority_on = arbiter.flag_enabled(state["settings"])
+        authority_epoch = data.get("authority_epoch")
+        idempotency_key = data.get("idempotency_key")
+        if authority_on:
+            if (
+                authority_epoch is None
+                or idempotency_key is None
+                or user.session_generation is None
+            ):
+                raise HTTPException(status_code=403, detail="authority_required")
+            authority_now = arbiter.utc_now(None)
+            receipt_payload = {
+                "route": "build",
+                "character_id": char.id,
+                "object_type": object_type,
+            }
+            try:
+                arbiter.validate_authority(
+                    session, char.id,
+                    authority_epoch=authority_epoch,
+                    session_generation=user.session_generation,
+                    now_utc=authority_now,
+                )
+                receipt = _lease.get_receipt(
+                    session,
+                    character_id=char.id,
+                    owner_id=char.user_id,
+                    session_generation=user.session_generation,
+                    authority_epoch=authority_epoch,
+                    idempotency_key=idempotency_key,
+                    now_utc=authority_now,
+                )
+            except _lease.PresenceError as exc:
+                raise HTTPException(status_code=exc.status, detail=exc.code)
+            if receipt is not None:
+                if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
+                    raise HTTPException(
+                        status_code=409, detail=_lease.COMMAND_CONFLICT
+                    )
+                replayed_id = receipt.get("outcome", {}).get("task_id")
+                replayed = (
+                    session.get(CharacterTask, replayed_id)
+                    if replayed_id is not None else None
+                )
+                if replayed is not None:
+                    return {
+                        "task_id": replayed.id, "object_type": object_type,
+                        "ends_at": replayed.ends_at,
+                    }
+                # A recorded rejection (e.g. an active build already exists).
+                raise HTTPException(status_code=409, detail="command_rejected")
+
         task = CharacterTask(
             character_id=char.id, priority=5, task_type="CONSTRUCT",
             target_id=None, status="planned", source="player",
@@ -3438,6 +3513,30 @@ def create_app(
             ends_at=now + days * 1440,
         )
         session.add(task)
+        if authority_on:
+            session.flush()
+            try:
+                _lease.put_receipt(
+                    session,
+                    character_id=char.id,
+                    owner_id=char.user_id,
+                    session_generation=user.session_generation,
+                    authority_epoch=authority_epoch,
+                    idempotency_key=idempotency_key,
+                    payload=receipt_payload,
+                    outcome={"task_id": task.id},
+                    now_utc=authority_now,
+                )
+            except _lease.PresenceError as exc:
+                session.rollback()
+                raise HTTPException(status_code=exc.status, detail=exc.code)
+            arbiter.stamp_authority(
+                session, task,
+                character_id=char.id,
+                authority_epoch=authority_epoch,
+                source="player",
+                now_utc=authority_now,
+            )
         session.commit()
         return {"task_id": task.id, "object_type": object_type,
                 "ends_at": task.ends_at}

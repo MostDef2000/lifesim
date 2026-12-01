@@ -4,6 +4,7 @@ from typing import Any, Dict, Optional
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.actions import arbiter
 from app.actions.utility import choose_action
 from app.config.config import Settings
 from app.db.models import (
@@ -15,6 +16,7 @@ from app.db.models import (
 from app.economy import transfer as economy_transfer
 from app.events.events import EventType, log_event
 from app.inventory import adjust_resource, consume_object, transfer_object
+from app.presence import lease
 from app.world.seed_world import find_path
 
 
@@ -26,16 +28,91 @@ def enqueue_task(
     source: str,
     params: Dict[str, Any],
     timestamp: int,
-    settings: Settings
+    settings: Settings,
+    *,
+    authority_epoch: Optional[int] = None,
+    session_generation: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
+    now_utc: Optional[float] = None,
 ) -> Optional[CharacterTask]:
     """
     Adds a task to the character's planned queue.
     Rejects if an active task already exists.
+
+    #399 PR3 step 3: with ``world.presence_authority_enabled`` ON the caller
+    must present the live PRESENT lease (``authority_epoch`` +
+    ``session_generation``); the accepted task is stamped with a
+    ``CharacterTaskAuthority`` row and the command is idempotent by
+    ``idempotency_key``. Missing/stale authority raises ``PresenceError``
+    before any write. Flag OFF ignores the authority arguments entirely.
     """
+    authority_now: Optional[float] = None
+    receipt_payload: Optional[Dict[str, Any]] = None
+    has_receipt = False
+    if arbiter.flag_enabled(settings):
+        # #399 PR3 step 3: only a player-sourced command needs the live
+        # PRESENT authority. System tick sources (need/ai/utility/...) carry
+        # no session and must keep advancing, so they enqueue without it. A
+        # system caller that does pass authority kwargs is still validated.
+        needs_authority = (
+            source == "player"
+            or authority_epoch is not None
+            or session_generation is not None
+        )
+        if needs_authority:
+            authority_now = arbiter.utc_now(now_utc)
+            arbiter.validate_authority(
+                session,
+                character.id,
+                authority_epoch=authority_epoch,
+                session_generation=session_generation,
+                now_utc=authority_now,
+            )
+        receipt_payload = {
+            "task_type": task_type, "source": source, "params": params,
+        }
+        has_receipt = bool(idempotency_key) and needs_authority
+        if has_receipt:
+            # Replay only under the caller's current live authority. A stored
+            # outcome returns the original task; a different payload is a
+            # command conflict with no second write.
+            receipt = lease.get_receipt(
+                session,
+                character_id=character.id,
+                owner_id=character.user_id,
+                session_generation=session_generation,
+                authority_epoch=authority_epoch,
+                idempotency_key=idempotency_key,
+                now_utc=authority_now,
+            )
+            if receipt is not None:
+                if lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
+                    raise lease.PresenceError(
+                        lease.COMMAND_CONFLICT, 409,
+                        "idempotency key reused with different payload",
+                    )
+                task_id = receipt.get("outcome", {}).get("task_id")
+                return session.get(CharacterTask, task_id) if task_id else None
+
     active_task = session.query(CharacterTask).filter_by(
         character_id=character.id, status="active"
     ).first()
     if active_task:
+        # #399 PR3 step 3 (F5): record the rejection under the same idempotency
+        # key so a later retry replays the rejection instead of creating a
+        # task; a conflicting payload still raises COMMAND_CONFLICT.
+        if has_receipt:
+            lease.put_receipt(
+                session,
+                character_id=character.id,
+                owner_id=character.user_id,
+                session_generation=session_generation,
+                authority_epoch=authority_epoch,
+                idempotency_key=idempotency_key,
+                payload=receipt_payload,
+                outcome={"task_id": None, "rejected": "active_task"},
+                now_utc=authority_now,
+            )
         return None
 
     task = CharacterTask(
@@ -49,12 +126,60 @@ def enqueue_task(
     )
     session.add(task)
     session.flush()
+
+    if arbiter.flag_enabled(settings):
+        if has_receipt:
+            lease.put_receipt(
+                session,
+                character_id=character.id,
+                owner_id=character.user_id,
+                session_generation=session_generation,
+                authority_epoch=authority_epoch,
+                idempotency_key=idempotency_key,
+                payload=receipt_payload,
+                outcome={"task_id": task.id},
+                now_utc=authority_now,
+            )
+        if authority_epoch is not None:
+            arbiter.stamp_authority(
+                session,
+                task,
+                character_id=character.id,
+                authority_epoch=authority_epoch,
+                source=source,
+                now_utc=authority_now,
+            )
     return task
 
-def activate(session: Session, character: Character, timestamp: int, settings: Settings):
+def activate(
+    session: Session, character: Character, timestamp: int, settings: Settings,
+    *,
+    authority_epoch: Optional[int] = None,
+    session_generation: Optional[str] = None,
+    now_utc: Optional[float] = None,
+):
     """
     Activates the next planned task for a character.
+
+    #399 PR3 step 3: flag ON requires the live PRESENT lease before the
+    planned→active mutation; a stale/missing caller raises ``PresenceError``
+    and leaves the task ``planned``. Flag OFF is the legacy path.
     """
+    # #399 PR3 step 3: a caller that supplies authority kwargs is a
+    # player-sourced activation and must hold the live PRESENT lease. System
+    # tick calls pass no authority and keep the legacy activation path so the
+    # autonomous schedule never freezes under the flag.
+    if arbiter.flag_enabled(settings) and (
+        authority_epoch is not None or session_generation is not None
+    ):
+        arbiter.validate_authority(
+            session,
+            character.id,
+            authority_epoch=authority_epoch,
+            session_generation=session_generation,
+            now_utc=arbiter.utc_now(now_utc),
+        )
+
     next_task = session.query(CharacterTask).filter_by(
         character_id=character.id, status="planned"
     ).order_by(CharacterTask.id).first()
@@ -831,6 +956,18 @@ def _advance_character(
                 ):
                     return
                 if action_type != "IDLE":
+                    # #399 PR3 step 3: replacing an active IDLE is an
+                    # authority-bearing mutation. The autonomous tick holds no
+                    # PRESENT authority, so under the flag it fails closed
+                    # before cancelling the IDLE work.
+                    if arbiter.flag_enabled(settings):
+                        arbiter.validate_authority(
+                            session,
+                            char.id,
+                            authority_epoch=None,
+                            session_generation=None,
+                            now_utc=None,
+                        )
                     fail_task(
                         session, world_id, char, active_task, now, "прервано"
                     )
