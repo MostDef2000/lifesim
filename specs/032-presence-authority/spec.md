@@ -311,7 +311,19 @@ PR2 добавляет аддитивное durable-хранилище presence/
 - Два schema-пина подняты 48→53 таблиц (`tests/db/test_bootstrap.py`, `tests/m186/test_partnership.py`).
 - Эти прогоны — фокусное локальное evidence. Полный гейт `bash scripts/check.sh` → **2155 passed, 2 skipped, 13 deselected**; final independent peer review → **PASS** после двух последних фиксов; защитный validator в PR2-пайплайне → **APPROVE** (CI condition satisfied). Merge: PR #426 → `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a` (head `4b0c52e3248aa9b426f073f0c2f2250b980f5955`); CI `gate`/`gitleaks`/`pip-audit` success на head; P2-06 `done`. Production-миграция/deploy не выполнялись.
 
-## 10. Ссылки
+## 10. PR3 — flag-gated арбитр, authority runtime, account cleanup (ветка `feat/399-pr3-arbiter`; не смержена)
+
+Под флагом `world.presence_authority_enabled` (дефолт `False`) PR3 добавляет сериализованный арбитр и authority-проверки на писателях задач; при OFF сохраняется legacy-поведение byte-for-byte. Presence **не включён** в runtime по умолчанию.
+
+- `actions/arbiter.py`: `flag_enabled`, `validate_authority` (fail closed: нет аренды → `PRESENCE_UNAVAILABLE`, stale epoch/session → `PRESENCE_STALE`, истёкшая аренда → `PRESENCE_EXPIRED`), `stamp_authority` (fencing-строка `character_task_authority`). Модуль не коммитит и не берёт lock — внешний вызывающий коммитит ровно один раз.
+- `actions/lifecycle.py`: под флагом `enqueue_task` для player-команды валидирует authority, пишет/читает receipt по `idempotency_key` (replay того же outcome, конфликт payload → `COMMAND_CONFLICT`), штампует задачу; `activate` с authority-аргументами валидирует live PRESENT; IDLE-preemption под флагом fail-closed без PRESENT authority.
+- `api/app.py`: `/build` под флагом требует `authority_epoch`+`idempotency_key`, валидирует lease, реплеит receipt, штампует задачу; `/auth/logout` под флагом ротирует `user.session_generation` и revoke'ит все lease владельца в одной транзакции (B1). Legacy `/control` пока не переведён в `LEGACY_CONTROL_REMOVED`.
+- `api/ticker.py`: под флагом владелец tick-flock публикует новую durable `runtime_generation` и инвалидирует прежние поколения (B2); второй worker не инвалидирует.
+- `ai/worker.py`: под флагом ON прямой `STARTED` не пишется (fail-closed), legacy OFF сохранён; `external/npc_trips.py` под флагом не пишет незаштампованную AI-задачу.
+- Account deletion: `_delete_user_cascade` FK-safe по presence/participants/events/task-authority/receipts до bulk-delete задач (B3).
+- Наблюдено: `tests/m399` + 2 schema-пина → 129 passed; полный `bash scripts/check.sh` → 2190 passed / 2 skipped / 13 deselected; peer review PASS после F1–F5. Merge не выполнен (merge SHA нет), CI/validator для ветки не зафиксированы; deploy/production-миграция не выполнялись.
+
+## 11. Ссылки
 
 - Контракт и матрица: `specs/026-living-personality/spec.md` §3–5, §8, §9.
 - Очередь и допуск: `specs/030-delivery-roadmap/{spec,tasks}.md`, волна 1.
