@@ -12,12 +12,15 @@ from sqlalchemy.orm import sessionmaker
 from tests.m399 import test_writer_inventory as writer_inventory
 
 from app.api.app import create_app
+from app.config.config import WorldConfig
 from app.presence import backfill as backfill_module
 from app.presence import lease as lease_module
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _BACKEND = _REPO_ROOT / "backend" / "app"
 _APP = _BACKEND / "api" / "app.py"
+_TICKER = _BACKEND / "api" / "ticker.py"
+_RUNTIME_WIRING_FILES = {_APP, _TICKER}
 _PRESENCE_DIR = _BACKEND / "presence"
 _MODELS = _BACKEND / "db" / "models.py"
 _ADDITIVE_MODELS = {
@@ -126,11 +129,13 @@ def _outside_presence_files():
         yield path
 
 
-def _scan_outside_dormant(pattern, *, client=False):
+def _scan_outside_dormant(pattern, *, client=False, allow_runtime_wiring=False):
     additive_lines = list(_additive_model_lines())
     cleanup_spans = _account_deletion_cleanup_spans()
     violations = []
     for path in _outside_presence_files():
+        if allow_runtime_wiring and path in _RUNTIME_WIRING_FILES:
+            continue
         for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if line.lstrip().startswith("#"):
                 continue
@@ -154,14 +159,14 @@ def _scan_outside_dormant(pattern, *, client=False):
     return violations
 
 
-def test_presence_references_are_confined_to_package_and_additive_models():
-    assert _scan_outside_dormant(_REFERENCE) == []
+def test_presence_references_are_confined_to_package_models_and_runtime_seams():
+    assert _scan_outside_dormant(_REFERENCE, allow_runtime_wiring=True) == []
 
 
-def test_no_runtime_or_client_presence_wiring_exists():
-    assert _scan_outside_dormant(_WIRING) == []
-    assert _scan_outside_dormant(_CONFIG_READ) == []
-    assert _scan_outside_dormant(_CLIENT_WIRING, client=True) == []
+def test_no_presence_wiring_exists_outside_flag_gated_runtime_seams():
+    assert _scan_outside_dormant(_WIRING, allow_runtime_wiring=True) == []
+    assert _scan_outside_dormant(_CONFIG_READ, allow_runtime_wiring=True) == []
+    assert _scan_outside_dormant(_CLIENT_WIRING, client=True, allow_runtime_wiring=True) == []
 
 
 def test_create_app_registers_no_presence_routes_or_state(default_settings, db_engine):
@@ -177,14 +182,16 @@ def test_create_app_registers_no_presence_routes_or_state(default_settings, db_e
         assert client.post(path).status_code == 404
 
 
-def test_config_defines_no_presence_flag():
-    paths = [_BACKEND / "config" / "config.py", *sorted((_REPO_ROOT / "config").glob("*.yaml"))]
-    violations = []
-    for path in paths:
-        for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if _CONFIG_FLAG.search(line):
-                violations.append(f"{path.relative_to(_REPO_ROOT)}:{line_no}: {line.strip()}")
-    assert violations == []
+def test_config_defaults_presence_authority_off_without_yaml_override(default_settings):
+    field = WorldConfig.model_fields.get("presence_authority_enabled")
+    assert field is not None, "WorldConfig must declare presence_authority_enabled"
+    assert field.default is False
+    assert default_settings.world.presence_authority_enabled is False
+
+    for path in sorted((_REPO_ROOT / "config").glob("*.yaml")):
+        assert re.search(
+            r"^\s*presence_authority_enabled\s*:", path.read_text(encoding="utf-8"), re.MULTILINE
+        ) is None, f"{path.relative_to(_REPO_ROOT)} must rely on the default-off field"
 
 
 def test_startup_never_invokes_backfill_or_lease(default_settings, db_engine, monkeypatch):

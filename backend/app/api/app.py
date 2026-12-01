@@ -372,7 +372,7 @@ def create_app(
     # ---------- Auth routes (§81) ----------
 
     @app.post("/auth/logout")
-    def logout(response: Response):
+    def logout(request: Request, response: Response):
         """Clear the session cookie (#138).
 
         Sessions are stateless HMAC tokens (app.api.auth sign_token/
@@ -388,6 +388,65 @@ def create_app(
         attributes mirror the set attributes (Path/Secure/SameSite/HttpOnly)
         — the browser only drops a cookie when they match.
         """
+        if settings.world.presence_authority_enabled:
+            # #399 PR3 step 2: flag-gated authority runtime. Decode the bearer
+            # token WITHOUT a DB read, then take the write lock before reading
+            # the user/authority so generation rotation and every lease
+            # revocation share exactly one serialized transaction and commit.
+            # Flag OFF skips this block entirely — legacy stateless logout.
+            import uuid as _uuid
+
+            from app.db.models import (
+                CharacterPresence,
+            )
+            from app.db.models import (
+                WorldClock as WorldClockModel,
+            )
+            from app.presence import lease as _lease
+
+            token = request.cookies.get(settings.api.cookie_name)
+            if not token:
+                auth = request.headers.get("authorization", "")
+                if auth.startswith("Bearer "):
+                    token = auth[7:]
+            payload = (
+                verify_token(token, get_secret(settings)) if token else None
+            )
+            if (
+                payload is not None
+                and payload.get("v") == SESSION_TOKEN_VERSION
+                and payload.get("sub") is not None
+            ):
+                user_id = int(payload["sub"])
+                with state["session_factory"]() as authority_session:
+                    with _lease.serialized(authority_session):
+                        user = authority_session.get(User, user_id)
+                        if user is not None:
+                            user.session_generation = _uuid.uuid4().hex
+                            clock_row = (
+                                authority_session.query(WorldClockModel)
+                                .filter_by(world_id=settings.world.world_id)
+                                .first()
+                            )
+                            game_timestamp = (
+                                int(clock_row.game_timestamp)
+                                if clock_row is not None else 0
+                            )
+                            for presence in (
+                                authority_session.query(CharacterPresence)
+                                .filter(CharacterPresence.owner_id == user.id)
+                                .all()
+                            ):
+                                _lease.revoke(
+                                    authority_session,
+                                    character_id=presence.character_id,
+                                    owner_id=user.id,
+                                    reason="logout",
+                                    runtime_generation=presence.runtime_generation,
+                                    game_timestamp=game_timestamp,
+                                    event_cursor=None,
+                                )
+                    authority_session.commit()
         response.delete_cookie(
             settings.api.cookie_name,
             path="/",
