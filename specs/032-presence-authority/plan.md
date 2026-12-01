@@ -38,12 +38,12 @@
 
 #### PR3a — caller-owned tick transaction seam + bulk-writer audit (done, merged PR #428)
 
-- Bounded subdivision PR3: только транзакционная граница live-тика и классификация bulk-удалений. Арбитр, authority-guard'ы, нормализация статусов и включение flag — по-прежнему PR3 (`pending`); production presence authority **не включена**, presence не импортируется, флаг не читается, маршруты не подключены.
+- Bounded subdivision PR3: только транзакционная граница live-тика и классификация bulk-удалений. Арбитр, authority-guard'ы, нормализация статусов и включение flag — по-прежнему PR3 (`pending` на момент PR3a; на 2026-12-01 арбитр/guard'ы реализованы на ветке `feat/399-pr3-arbiter`, нормализация B4 всё ещё `blocked`); production presence authority **не включена**, presence не импортируется, флаг не читается, маршруты не подключены.
 - Paths (факт): `backend/app/api/ticker.py`, `backend/app/simulation/engine.py`, `tests/m399/{test_writer_inventory,test_transaction_boundary,test_bulk_writer_inventory}.py`.
 - Поведение: `step_world_live_in_session(session, settings, carry)` в `ticker.py` — реальное тело тика на caller-owned session; сам не создаёт session и не коммитит. `Engine.step(..., *, commit_interval=False)` — keyword-only параметр; при `False` persistence-commit-interval не коммитит изнутри step, дефолт `True` сохраняет legacy-поведение. Legacy `step_world_live` — тонкая обёртка: открывает session, вызывает новое тело, коммитит ровно один раз только на успешном тик-пути (маркер `session.info`); pause и sub-minute no-op остаются без commit.
 - Допуск: A07 (bulk-аудит), предпосылка транзакционной границы для A01/A03/A06 (не полное доказательство — takeover/arbiter остаются в PR3).
 - Migration/rollback: изменений схемы нет; rollback — вернуть тело тика в обёртку. На выключенную presence-подсистему не влияет.
-- Docs follow-up (PR3a) **закрыт** этим docs-изменением: `spec.md` §5.1/таблица/B3 согласованы с исполняемым 12-сайтовым инвентарём (11→12, добавлен `BULK_DELETE api/app.py::_delete_user_cascade` с OPEN PR2 child-cleanup). B3 **не закрыт**, полный PR3 `pending`.
+- Docs follow-up (PR3a) **закрыт** этим docs-изменением: `spec.md` §5.1/таблица/B3 согласованы с исполняемым 12-сайтовым инвентарём (11→12, добавлен `BULK_DELETE api/app.py::_delete_user_cascade` с OPEN PR2 child-cleanup). B3 **не закрыт** на момент PR3a; на 2026-12-01 B3 закрыт account-delete cleanup'ом в PR3.
 
 #### PR3 — flag-gated арбитр (in-progress; ветка `feat/399-pr3-arbiter`, не смержена)
 
@@ -85,7 +85,7 @@
 
 | Риск | Вероятность | Влияние | Митигация |
 |---|---|---|---|
-| Инвентарь принимают за runtime-гарантию | высокая | среднее | явные ограничения в spec §5.1 и docstring; B3-проход перед PR3 (PR3a дал bulk-delete детекцию, остальное — pending) |
+| Инвентарь принимают за runtime-гарантию | высокая | среднее | явные ограничения в spec §5.1 и docstring; B3-проход закрыт account-delete cleanup'ом в PR3; остаточные ограничения — §5.1 |
 | Гонка tick/join/команда на SQLite | средняя | высокое | один CAS-writer, транзакция на boundary, тест параллельных join/expire |
 | Двойной scheduler при включении flag | средняя | высокое | flag переключает, не сосуществует; тест «ровно один путь» |
 | Потеря цели/цепочки при takeover | средняя | высокое | dependent chain settle, тест A06 |
