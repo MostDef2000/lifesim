@@ -436,7 +436,15 @@ def create_app(
                 with state["session_factory"]() as authority_session:
                     with _lease.serialized(authority_session):
                         user = authority_session.get(User, user_id)
-                        if user is not None:
+                        # #399 PR3: a signature-valid token is not enough here
+                        # — only the token carrying the CURRENT generation may
+                        # fence the session. A stale-generation token changes
+                        # no account state: skip the rotation and every lease
+                        # revocation below.
+                        if (
+                            user is not None
+                            and payload.get("gen") == user.session_generation
+                        ):
                             user.session_generation = _uuid.uuid4().hex
                             clock_row = (
                                 authority_session.query(WorldClockModel)
@@ -3453,31 +3461,72 @@ def create_app(
         authority_on = arbiter.flag_enabled(state["settings"])
         authority_epoch = data.get("authority_epoch")
         idempotency_key = data.get("idempotency_key")
-        if authority_on:
-            if (
-                authority_epoch is None
-                or idempotency_key is None
-                or user.session_generation is None
-            ):
-                raise HTTPException(status_code=403, detail="authority_required")
-            authority_now = arbiter.utc_now(None)
+        # The route's single CharacterTask constructor (the writer inventory
+        # pins exactly one per writer). Under the flag the in-memory row is
+        # persisted only inside the serialized transaction below, so the
+        # INSERT, receipt write and stamp still commit together.
+        task = CharacterTask(
+            character_id=char.id, priority=5, task_type="CONSTRUCT",
+            target_id=None, status="planned", source="player",
+            parameters=_json.dumps({
+                "object_type": object_type,
+                "required_items": costs.get("required_items", {}),
+            }),
+            created_at=now, started_at=None,
+            ends_at=now + days * 1440,
+        )
+        if not authority_on:
+            session.add(task)
+            session.commit()
+            return {"task_id": task.id, "object_type": object_type,
+                    "ends_at": task.ends_at}
+
+        if (
+            authority_epoch is None
+            or idempotency_key is None
+            or user.session_generation is None
+        ):
+            raise HTTPException(status_code=403, detail="authority_required")
+        # Capture the scalars the locked work needs while the read
+        # transaction is still live: the request session must be fresh (no
+        # active transaction) to take the write lock, so it is reused for the
+        # serialized transaction instead of checking out a second session.
+        session_generation = user.session_generation
+        char_id = char.id
+        char_user_id = char.user_id
+        session.rollback()
+        # Validation, receipt read, task creation, receipt write and the
+        # authority stamp share ONE ``serialized`` transaction on the request
+        # session. The authority clock is sampled under the write lock so a
+        # request that waited behind a writer validates against the current
+        # time, not a stale one — a lease that expired while waiting leaves
+        # no task, receipt or stamp. Exactly one commit follows the block.
+        # The write lock (``BEGIN IMMEDIATE``) held for the whole block is
+        # the concurrency guarantee: no other writer can record a receipt
+        # between our read and write.
+        result = None
+        with _lease.serialized(session):
+            locked_char = session.get(Character, char_id)
+            if locked_char is None:
+                raise HTTPException(status_code=409, detail="no character")
             receipt_payload = {
                 "route": "build",
-                "character_id": char.id,
+                "character_id": locked_char.id,
                 "object_type": object_type,
             }
+            authority_now = arbiter.utc_now(None)
             try:
                 arbiter.validate_authority(
-                    session, char.id,
+                    session, locked_char.id,
                     authority_epoch=authority_epoch,
-                    session_generation=user.session_generation,
+                    session_generation=session_generation,
                     now_utc=authority_now,
                 )
                 receipt = _lease.get_receipt(
                     session,
-                    character_id=char.id,
-                    owner_id=char.user_id,
-                    session_generation=user.session_generation,
+                    character_id=locked_char.id,
+                    owner_id=char_user_id,
+                    session_generation=session_generation,
                     authority_epoch=authority_epoch,
                     idempotency_key=idempotency_key,
                     now_utc=authority_now,
@@ -3494,52 +3543,67 @@ def create_app(
                     session.get(CharacterTask, replayed_id)
                     if replayed_id is not None else None
                 )
-                if replayed is not None:
-                    return {
+                if replayed is None:
+                    # A recorded rejection (e.g. an active build exists).
+                    raise HTTPException(
+                        status_code=409, detail="command_rejected"
+                    )
+                result = {
+                    "task_id": replayed.id, "object_type": object_type,
+                    "ends_at": replayed.ends_at,
+                }
+            else:
+                session.add(task)
+                session.flush()
+                try:
+                    written = _lease.put_receipt(
+                        session,
+                        character_id=locked_char.id,
+                        owner_id=char_user_id,
+                        session_generation=session_generation,
+                        authority_epoch=authority_epoch,
+                        idempotency_key=idempotency_key,
+                        payload=receipt_payload,
+                        outcome={"task_id": task.id},
+                        now_utc=authority_now,
+                    )
+                except _lease.PresenceError as exc:
+                    raise HTTPException(
+                        status_code=exc.status, detail=exc.code
+                    )
+                if written.get("replayed"):
+                    # Defensive only: the write lock above rules out a live
+                    # race, so this can only fire for a receipt pre-recorded
+                    # by an earlier request with the same key. Drop our task
+                    # and replay the recorded task.
+                    session.rollback()
+                    replayed_id = written.get("outcome", {}).get("task_id")
+                    replayed = (
+                        session.get(CharacterTask, replayed_id)
+                        if replayed_id is not None else None
+                    )
+                    if replayed is None:
+                        raise HTTPException(
+                            status_code=409, detail="command_rejected"
+                        )
+                    result = {
                         "task_id": replayed.id, "object_type": object_type,
                         "ends_at": replayed.ends_at,
                     }
-                # A recorded rejection (e.g. an active build already exists).
-                raise HTTPException(status_code=409, detail="command_rejected")
-
-        task = CharacterTask(
-            character_id=char.id, priority=5, task_type="CONSTRUCT",
-            target_id=None, status="planned", source="player",
-            parameters=_json.dumps({
-                "object_type": object_type,
-                "required_items": costs.get("required_items", {}),
-            }),
-            created_at=now, started_at=None,
-            ends_at=now + days * 1440,
-        )
-        session.add(task)
-        if authority_on:
-            session.flush()
-            try:
-                _lease.put_receipt(
-                    session,
-                    character_id=char.id,
-                    owner_id=char.user_id,
-                    session_generation=user.session_generation,
-                    authority_epoch=authority_epoch,
-                    idempotency_key=idempotency_key,
-                    payload=receipt_payload,
-                    outcome={"task_id": task.id},
-                    now_utc=authority_now,
-                )
-            except _lease.PresenceError as exc:
-                session.rollback()
-                raise HTTPException(status_code=exc.status, detail=exc.code)
-            arbiter.stamp_authority(
-                session, task,
-                character_id=char.id,
-                authority_epoch=authority_epoch,
-                source="player",
-                now_utc=authority_now,
-            )
+                else:
+                    arbiter.stamp_authority(
+                        session, task,
+                        character_id=locked_char.id,
+                        authority_epoch=authority_epoch,
+                        source="player",
+                        now_utc=authority_now,
+                    )
+                    result = {
+                        "task_id": task.id, "object_type": object_type,
+                        "ends_at": task.ends_at,
+                    }
         session.commit()
-        return {"task_id": task.id, "object_type": object_type,
-                "ends_at": task.ends_at}
+        return result
 
     @app.post("/interactions/romantic")
     def romantic_request_route(

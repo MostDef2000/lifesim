@@ -30,9 +30,11 @@ deterministic clock; nothing mocks away authority behaviour.
 from __future__ import annotations
 
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 from tests.helpers import auth_client
 
@@ -42,6 +44,7 @@ from app.ai.worker import _apply_decision
 from app.api.app import create_app
 from app.db.models import (
     Character,
+    CharacterCommandReceipt,
     CharacterHealth,
     CharacterNeeds,
     CharacterTask,
@@ -517,6 +520,83 @@ def test_flag_on_build_task_is_arbiter_stamped_or_rejected(arbiter_env):
         assert response.status_code in (403, 409), response.text
 
 
+def test_flag_on_build_concurrent_same_key_replays_existing_task(arbiter_env):
+    # Real same-key concurrency: two independent TestClient requests with the
+    # same idempotency_key and payload start simultaneously (barrier) against
+    # the real file-backed WAL database. The route serializes on
+    # ``BEGIN IMMEDIATE``: the winner creates the CONSTRUCT task, records the
+    # receipt and stamps authority in one transaction; the loser's
+    # ``get_receipt`` then finds the committed receipt and replays the
+    # winner's task. Both responses must return the same task_id, and exactly
+    # one task, one receipt and one authority stamp may exist. Forcing an
+    # interleaving inside the serialized block is impossible under
+    # ``BEGIN IMMEDIATE`` (the second writer cannot even begin its
+    # transaction until the first commits), so the barrier-based concurrent
+    # start is the real race; no receipts are fabricated or monkeypatched.
+    state = _join(arbiter_env)
+    app = create_app(arbiter_env.settings, arbiter_env.factory)
+    payload = {
+        "object_type": "shed",
+        "authority_epoch": state["epoch"],
+        "idempotency_key": "build-race",
+    }
+    barrier = threading.Barrier(2)
+    responses = {}
+    errors = []
+
+    def _post(name):
+        client = auth_client(app, arbiter_env.settings, arbiter_env.owner)
+        try:
+            barrier.wait(timeout=15)
+            responses[name] = client.post("/build", json=payload)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            client.close()
+
+    threads = [
+        threading.Thread(target=_post, args=(name,)) for name in ("a", "b")
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert not any(thread.is_alive() for thread in threads), "request thread hung"
+    assert not errors, errors
+    first, second = responses["a"], responses["b"]
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    assert first.json()["task_id"] == second.json()["task_id"], (
+        "concurrent same-key commands returned different task ids"
+    )
+    task_id = first.json()["task_id"]
+
+    constructs = [
+        row for row in _task_rows(arbiter_env) if row.task_type == "CONSTRUCT"
+    ]
+    assert [row.id for row in constructs] == [task_id], (
+        "concurrent same-key commands committed more than one CONSTRUCT task"
+    )
+    with arbiter_env.factory() as session:
+        receipts = (
+            session.query(CharacterCommandReceipt)
+            .filter_by(character_id=arbiter_env.character_id)
+            .all()
+        )
+        stamps = (
+            session.query(CharacterTaskAuthority)
+            .filter_by(character_id=arbiter_env.character_id)
+            .all()
+        )
+    assert len(receipts) == 1, "expected exactly one command receipt"
+    assert receipts[0].idempotency_key == "build-race"
+    assert json.loads(receipts[0].outcome_json)["task_id"] == task_id
+    assert [row.task_id for row in stamps] == [task_id], (
+        "expected exactly one authority stamp, on the winner's task"
+    )
+
+
 def test_flag_on_idle_preemption_keeps_idle_when_no_authority(arbiter_env, monkeypatch):
     # Fail closed: the ownerless advance has no PRESENT authority, so the
     # preemption enqueue is rejected and the unit of work is discarded. The
@@ -560,6 +640,77 @@ def test_flag_on_idle_preemption_never_cancels_non_idle_work(arbiter_env, monkey
 
     with arbiter_env.factory() as session:
         assert session.get(CharacterTask, work_id).status == "active"
+
+
+# ---------------------------------------------------------------------------
+# logout generation fence
+# ---------------------------------------------------------------------------
+
+def test_flag_on_logout_with_stale_generation_keeps_session_and_lease(
+    arbiter_env,
+):
+    # A validly signed v2 token whose ``gen`` claim no longer matches the live
+    # user row must not be allowed to rotate the session generation or revoke
+    # the real lease: only the current generation may fence out the session.
+    from app.api.app import get_secret
+    from app.api.auth import sign_token
+    from app.presence import lease as _lease
+
+    app = create_app(arbiter_env.settings, arbiter_env.factory)
+    cookie_name = arbiter_env.settings.api.cookie_name
+    ttl = arbiter_env.settings.api.session_ttl_min
+
+    def _client_with(generation):
+        client = TestClient(app)
+        client.cookies.set(cookie_name, sign_token(
+            arbiter_env.owner_id,
+            arbiter_env.owner.role,
+            get_secret(arbiter_env.settings),
+            ttl,
+            generation,
+        ))
+        return client
+
+    def _generation():
+        with arbiter_env.factory() as session:
+            return session.get(User, arbiter_env.owner_id).session_generation
+
+    def _lease_state():
+        with arbiter_env.factory() as session:
+            return _lease.get_state(
+                session, arbiter_env.character_id
+            )["state"]
+
+    # Control: a current-generation token does rotate the generation and
+    # revoke the live lease, so the stale-token assertions are non-vacuous.
+    _join(arbiter_env, generation="owner-gen")
+    valid = _client_with("owner-gen")
+    try:
+        assert valid.post("/auth/logout").status_code == 200
+    finally:
+        valid.close()
+    rotated = _generation()
+    assert rotated != "owner-gen"
+    assert _lease_state() == _lease.STATE_ABSENT
+
+    # A token signed under the pre-rotation generation is still
+    # signature-valid and carries the same version/sub, but its gen is stale.
+    _join(arbiter_env, generation=rotated)
+    assert _lease_state() == _lease.STATE_PRESENT
+    stale = _client_with("owner-gen")
+    try:
+        response = stale.post("/auth/logout")
+    finally:
+        stale.close()
+
+    assert response.status_code == 200
+    assert _generation() == rotated, (
+        "logout rotated the session generation for a token whose gen claim "
+        "does not match the live session"
+    )
+    assert _lease_state() == _lease.STATE_PRESENT, (
+        "logout revoked the live lease for a stale-generation token"
+    )
 
 
 # ---------------------------------------------------------------------------
