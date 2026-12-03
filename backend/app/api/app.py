@@ -206,6 +206,21 @@ def create_app(
         lifespan=_lifespan,
     )
     app.add_exception_handler(RequestValidationError, _masked_validation_handler)
+
+    # #399 PR3 step 3 (F3): any route that reaches the presence service under
+    # the authority flag must return a clean 409 JSON error instead of a 500
+    # traceback. The domain error carries its own stable code.
+    from fastapi.responses import JSONResponse
+
+    from app.presence.lease import PresenceError
+
+    @app.exception_handler(PresenceError)
+    async def _presence_error_handler(_request, exc: PresenceError):
+        return JSONResponse(
+            status_code=409,
+            content={"detail": getattr(exc, "code", "presence_error")},
+        )
+
     state: dict[str, Any] = {"settings": settings, "session_factory": session_factory}
 
     # M8 (§27): per-IP sliding-window rate limits (in-memory, per-process)
@@ -372,7 +387,7 @@ def create_app(
     # ---------- Auth routes (§81) ----------
 
     @app.post("/auth/logout")
-    def logout(response: Response):
+    def logout(request: Request, response: Response):
         """Clear the session cookie (#138).
 
         Sessions are stateless HMAC tokens (app.api.auth sign_token/
@@ -388,6 +403,73 @@ def create_app(
         attributes mirror the set attributes (Path/Secure/SameSite/HttpOnly)
         — the browser only drops a cookie when they match.
         """
+        if settings.world.presence_authority_enabled:
+            # #399 PR3 step 2: flag-gated authority runtime. Decode the bearer
+            # token WITHOUT a DB read, then take the write lock before reading
+            # the user/authority so generation rotation and every lease
+            # revocation share exactly one serialized transaction and commit.
+            # Flag OFF skips this block entirely — legacy stateless logout.
+            import uuid as _uuid
+
+            from app.db.models import (
+                CharacterPresence,
+            )
+            from app.db.models import (
+                WorldClock as WorldClockModel,
+            )
+            from app.presence import lease as _lease
+
+            token = request.cookies.get(settings.api.cookie_name)
+            if not token:
+                auth = request.headers.get("authorization", "")
+                if auth.startswith("Bearer "):
+                    token = auth[7:]
+            payload = (
+                verify_token(token, get_secret(settings)) if token else None
+            )
+            if (
+                payload is not None
+                and payload.get("v") == SESSION_TOKEN_VERSION
+                and payload.get("sub") is not None
+            ):
+                user_id = int(payload["sub"])
+                with state["session_factory"]() as authority_session:
+                    with _lease.serialized(authority_session):
+                        user = authority_session.get(User, user_id)
+                        # #399 PR3: a signature-valid token is not enough here
+                        # — only the token carrying the CURRENT generation may
+                        # fence the session. A stale-generation token changes
+                        # no account state: skip the rotation and every lease
+                        # revocation below.
+                        if (
+                            user is not None
+                            and payload.get("gen") == user.session_generation
+                        ):
+                            user.session_generation = _uuid.uuid4().hex
+                            clock_row = (
+                                authority_session.query(WorldClockModel)
+                                .filter_by(world_id=settings.world.world_id)
+                                .first()
+                            )
+                            game_timestamp = (
+                                int(clock_row.game_timestamp)
+                                if clock_row is not None else 0
+                            )
+                            for presence in (
+                                authority_session.query(CharacterPresence)
+                                .filter(CharacterPresence.owner_id == user.id)
+                                .all()
+                            ):
+                                _lease.revoke(
+                                    authority_session,
+                                    character_id=presence.character_id,
+                                    owner_id=user.id,
+                                    reason="logout",
+                                    runtime_generation=presence.runtime_generation,
+                                    game_timestamp=game_timestamp,
+                                    event_cursor=None,
+                                )
+                    authority_session.commit()
         response.delete_cookie(
             settings.api.cookie_name,
             path="/",
@@ -451,14 +533,19 @@ def create_app(
             AdminAuditLog,
             AiRequest,
             CharacterAppearance,
+            CharacterCommandReceipt,
             CharacterGoal,
             CharacterHealth,
             CharacterJob,
             CharacterNeeds,
             CharacterPersonality,
             CharacterPersonalityPreset,
+            CharacterPresence,
+            CharacterPresenceEvent,
+            CharacterPresenceParticipant,
             CharacterProfile,
             CharacterTask,
+            CharacterTaskAuthority,
             CharacterTrait,
             Crime,
             DialogueMessage,
@@ -480,6 +567,12 @@ def create_app(
         )
 
         cids = [c.id for c in session.query(Character).filter_by(user_id=user.id).all()]
+        tids = [
+            row.id
+            for row in session.query(CharacterTask.id)
+            .filter(CharacterTask.character_id.in_(cids))
+            .all()
+        ]
         orphaned_assets: list[str] = []
 
         # 0) user-scoped NOT NULL FK children — must run even when the user
@@ -514,6 +607,52 @@ def create_app(
             session.query(DialogueSession).filter(
                 DialogueSession.id.in_(dlg_ids)
             ).delete(synchronize_session=False)
+
+        # #399 PR2: idempotent command receipts reference both users.id and
+        # characters.id. Rows owned by the doomed user must go even when they
+        # point at a survivor's character; rows for doomed characters must go
+        # even when owned by a survivor. Delete them before either parent.
+        session.query(CharacterCommandReceipt).filter(or_(
+            CharacterCommandReceipt.owner_id == user.id,
+            CharacterCommandReceipt.character_id.in_(cids),
+        )).delete(synchronize_session=False)
+
+        # #399 PR2: presence rows to remove are those for doomed characters
+        # plus any presence row still owned by the doomed user (e.g. a
+        # character that was transferred to another account). The union is
+        # expressed as the cids list OR a subquery on the owning presence row.
+        if cids:
+            # #399 PR2: task authority references both character_tasks.id and
+            # characters.id. Scope by doomed task OR doomed character so a
+            # cross-linked row cannot survive one of its parents.
+            session.query(CharacterTaskAuthority).filter(or_(
+                CharacterTaskAuthority.task_id.in_(tids),
+                CharacterTaskAuthority.character_id.in_(cids),
+            )).delete(synchronize_session=False)
+
+        # #399 PR2: presence participants and transition events are FK
+        # children of characters; they must go before character_presence
+        # and before the character row itself.
+        session.query(CharacterPresenceParticipant).filter(or_(
+            CharacterPresenceParticipant.character_id.in_(cids),
+            CharacterPresenceParticipant.character_id.in_(
+                session.query(CharacterPresence)
+                .with_entities(CharacterPresence.character_id)
+                .filter(CharacterPresence.owner_id == user.id)
+            ),
+        )).delete(synchronize_session=False)
+        session.query(CharacterPresenceEvent).filter(or_(
+            CharacterPresenceEvent.character_id.in_(cids),
+            CharacterPresenceEvent.character_id.in_(
+                session.query(CharacterPresence)
+                .with_entities(CharacterPresence.character_id)
+                .filter(CharacterPresence.owner_id == user.id)
+            ),
+        )).delete(synchronize_session=False)
+        session.query(CharacterPresence).filter(or_(
+            CharacterPresence.character_id.in_(cids),
+            CharacterPresence.owner_id == user.id,
+        )).delete(synchronize_session=False)
 
         if cids:
             # 1) nullable owner links: null, don't delete (abandoned property)
@@ -3294,7 +3433,9 @@ def create_app(
         user: User = Depends(current_user),
     ):
         """012 (§75, R4): enqueue a CONSTRUCT task for the character."""
+        from app.actions import arbiter
         from app.db.models import CharacterTask
+        from app.presence import lease as _lease
 
         data = payload or {}
         char = session.query(Character).filter_by(
@@ -3311,6 +3452,19 @@ def create_app(
         now = _world_now(session)
         import json as _json
 
+        # #399 PR3 step 3: under the flag ON a plan write must carry the
+        # caller's live authority; without it the route rejects instead of
+        # writing an unstamped task. The command is idempotent by
+        # ``idempotency_key``: a stored outcome replays the recorded task, a
+        # different payload conflicts, and a fresh command records its
+        # outcome after creation. Flag OFF is the legacy path untouched.
+        authority_on = arbiter.flag_enabled(state["settings"])
+        authority_epoch = data.get("authority_epoch")
+        idempotency_key = data.get("idempotency_key")
+        # The route's single CharacterTask constructor (the writer inventory
+        # pins exactly one per writer). Under the flag the in-memory row is
+        # persisted only inside the serialized transaction below, so the
+        # INSERT, receipt write and stamp still commit together.
         task = CharacterTask(
             character_id=char.id, priority=5, task_type="CONSTRUCT",
             target_id=None, status="planned", source="player",
@@ -3321,10 +3475,135 @@ def create_app(
             created_at=now, started_at=None,
             ends_at=now + days * 1440,
         )
-        session.add(task)
+        if not authority_on:
+            session.add(task)
+            session.commit()
+            return {"task_id": task.id, "object_type": object_type,
+                    "ends_at": task.ends_at}
+
+        if (
+            authority_epoch is None
+            or idempotency_key is None
+            or user.session_generation is None
+        ):
+            raise HTTPException(status_code=403, detail="authority_required")
+        # Capture the scalars the locked work needs while the read
+        # transaction is still live: the request session must be fresh (no
+        # active transaction) to take the write lock, so it is reused for the
+        # serialized transaction instead of checking out a second session.
+        session_generation = user.session_generation
+        char_id = char.id
+        char_user_id = char.user_id
+        session.rollback()
+        # Validation, receipt read, task creation, receipt write and the
+        # authority stamp share ONE ``serialized`` transaction on the request
+        # session. The authority clock is sampled under the write lock so a
+        # request that waited behind a writer validates against the current
+        # time, not a stale one — a lease that expired while waiting leaves
+        # no task, receipt or stamp. Exactly one commit follows the block.
+        # The write lock (``BEGIN IMMEDIATE``) held for the whole block is
+        # the concurrency guarantee: no other writer can record a receipt
+        # between our read and write.
+        result = None
+        with _lease.serialized(session):
+            locked_char = session.get(Character, char_id)
+            if locked_char is None:
+                raise HTTPException(status_code=409, detail="no character")
+            receipt_payload = {
+                "route": "build",
+                "character_id": locked_char.id,
+                "object_type": object_type,
+            }
+            authority_now = arbiter.utc_now(None)
+            try:
+                arbiter.validate_authority(
+                    session, locked_char.id,
+                    authority_epoch=authority_epoch,
+                    session_generation=session_generation,
+                    now_utc=authority_now,
+                )
+                receipt = _lease.get_receipt(
+                    session,
+                    character_id=locked_char.id,
+                    owner_id=char_user_id,
+                    session_generation=session_generation,
+                    authority_epoch=authority_epoch,
+                    idempotency_key=idempotency_key,
+                    now_utc=authority_now,
+                )
+            except _lease.PresenceError as exc:
+                raise HTTPException(status_code=exc.status, detail=exc.code)
+            if receipt is not None:
+                if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
+                    raise HTTPException(
+                        status_code=409, detail=_lease.COMMAND_CONFLICT
+                    )
+                replayed_id = receipt.get("outcome", {}).get("task_id")
+                replayed = (
+                    session.get(CharacterTask, replayed_id)
+                    if replayed_id is not None else None
+                )
+                if replayed is None:
+                    # A recorded rejection (e.g. an active build exists).
+                    raise HTTPException(
+                        status_code=409, detail="command_rejected"
+                    )
+                result = {
+                    "task_id": replayed.id, "object_type": object_type,
+                    "ends_at": replayed.ends_at,
+                }
+            else:
+                session.add(task)
+                session.flush()
+                try:
+                    written = _lease.put_receipt(
+                        session,
+                        character_id=locked_char.id,
+                        owner_id=char_user_id,
+                        session_generation=session_generation,
+                        authority_epoch=authority_epoch,
+                        idempotency_key=idempotency_key,
+                        payload=receipt_payload,
+                        outcome={"task_id": task.id},
+                        now_utc=authority_now,
+                    )
+                except _lease.PresenceError as exc:
+                    raise HTTPException(
+                        status_code=exc.status, detail=exc.code
+                    )
+                if written.get("replayed"):
+                    # Defensive only: the write lock above rules out a live
+                    # race, so this can only fire for a receipt pre-recorded
+                    # by an earlier request with the same key. Drop our task
+                    # and replay the recorded task.
+                    session.rollback()
+                    replayed_id = written.get("outcome", {}).get("task_id")
+                    replayed = (
+                        session.get(CharacterTask, replayed_id)
+                        if replayed_id is not None else None
+                    )
+                    if replayed is None:
+                        raise HTTPException(
+                            status_code=409, detail="command_rejected"
+                        )
+                    result = {
+                        "task_id": replayed.id, "object_type": object_type,
+                        "ends_at": replayed.ends_at,
+                    }
+                else:
+                    arbiter.stamp_authority(
+                        session, task,
+                        character_id=locked_char.id,
+                        authority_epoch=authority_epoch,
+                        source="player",
+                        now_utc=authority_now,
+                    )
+                    result = {
+                        "task_id": task.id, "object_type": object_type,
+                        "ends_at": task.ends_at,
+                    }
         session.commit()
-        return {"task_id": task.id, "object_type": object_type,
-                "ends_at": task.ends_at}
+        return result
 
     @app.post("/interactions/romantic")
     def romantic_request_route(
