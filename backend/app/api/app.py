@@ -1579,6 +1579,11 @@ def create_app(
 
     class TravelPlanIn(BaseModel):
         text: str
+        # #399 PR4 A2b-1: flag-ON command-adapter fields. Optional so flag OFF
+        # keeps working byte-for-byte; under the flag ON both are required
+        # (409 authority_required when absent).
+        expected_epoch: int | None = None
+        idempotency_key: str | None = None
 
     @app.post("/travel/plan", status_code=201)
     def travel_plan(
@@ -1615,6 +1620,153 @@ def create_app(
                 status_code=409,
                 detail="character is AUTONOMOUS; switch to GUIDED or DIRECT first (§61)",
             )
+
+        if state["settings"].world.presence_authority_enabled:
+            # #399 PR4 A2b-1: the authoritative player-command adapter — the
+            # SAME fence+receipt contract as POST /actions (A2a). The stable
+            # command intent is the raw destination text + character; owner
+            # and session generation are NEVER client-supplied (derived from
+            # the authenticated user under the write lock).
+            from app.actions import arbiter
+            from app.db.models import CharacterPresence, CharacterTask
+            from app.presence import lease as _lease
+
+            if body.expected_epoch is None or body.idempotency_key is None:
+                raise HTTPException(status_code=409, detail="authority_required")
+            # Capture the scalars the locked work needs while the read
+            # transaction is still live; the request session must be fresh
+            # (no active transaction) to take the write lock, so it is
+            # rolled back and reused for the serialized transaction.
+            user_id = user.id
+            char_id = character.id
+            expected_epoch = body.expected_epoch
+            idempotency_key = body.idempotency_key
+            session.rollback()
+            # Fence check, receipt read, destination grounding, MOVE
+            # validation, receipt write and the authority stamp share ONE
+            # ``serialized`` transaction on the request session; exactly one
+            # commit follows the block.
+            with _lease.serialized(session):
+                live_user = session.get(User, user_id)
+                if live_user is None:
+                    raise HTTPException(status_code=401, detail="user not found")
+                if live_user.disabled:
+                    raise HTTPException(status_code=403, detail="account disabled")
+                session_generation = live_user.session_generation
+                live_char = session.get(Character, char_id)
+                if live_char is None:
+                    raise HTTPException(status_code=404, detail="character not found")
+                if live_char.user_id != user_id:
+                    raise HTTPException(status_code=403, detail="not your character")
+                # Fence: the caller's epoch must match the LIVE lease epoch.
+                presence_row = session.get(CharacterPresence, char_id)
+                if presence_row is None or \
+                        int(presence_row.epoch) != int(expected_epoch):
+                    raise _lease.PresenceError(
+                        _lease.PRESENCE_STALE, 409, "authority epoch mismatch"
+                    )
+                authority_now = arbiter.utc_now(None)
+                # The receipt is keyed on the STABLE command intent (the raw
+                # destination text as sent), never on the resolved location:
+                # a retry of the same command replays the recorded outcome
+                # even if the world moved in between.
+                receipt_payload = {
+                    "route": "travel_plan",
+                    "character_id": char_id,
+                    "text": text,
+                }
+                try:
+                    receipt = _lease.get_receipt(
+                        session,
+                        character_id=char_id,
+                        owner_id=user_id,
+                        session_generation=session_generation,
+                        authority_epoch=expected_epoch,
+                        idempotency_key=idempotency_key,
+                        now_utc=authority_now,
+                    )
+                except _lease.PresenceError as exc:
+                    raise HTTPException(status_code=exc.status, detail=exc.code)
+                if receipt is not None:
+                    if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
+                        raise HTTPException(
+                            status_code=409, detail=_lease.COMMAND_CONFLICT
+                        )
+                    outcome = receipt.get("outcome", {})
+                    replayed_id = outcome.get("task_id")
+                    replayed = (
+                        session.get(CharacterTask, replayed_id)
+                        if replayed_id is not None else None
+                    )
+                    if replayed is None:
+                        # A recorded rejection (e.g. an active task existed).
+                        raise HTTPException(
+                            status_code=409, detail="command_rejected"
+                        )
+                    result = {
+                        "location_id": outcome.get("location_id"),
+                        "name": outcome.get("name"),
+                        "travel_minutes": outcome.get("travel_minutes"),
+                        "task_id": replayed.id,
+                        "task_type": replayed.task_type,
+                        "status": replayed.status,
+                    }
+                else:
+                    resolved = ground_destination(
+                        session, live_char.world_id, state["settings"], text)
+                    if isinstance(resolved, dict):
+                        # {"detail": ...} | {"detail": ..., "options": [...]}
+                        # — read-only refusal, no mutation, no receipt.
+                        session.rollback()
+                        return JSONResponse(status_code=422, content=resolved)
+                    now_ts = _world_now(session)
+                    ok, reason, _needs_move, vparams = validate(
+                        session, live_char.world_id, live_char, "MOVE", now_ts,
+                        state["settings"], params={"location_id": resolved.id},
+                    )
+                    if not ok:
+                        session.rollback()
+                        return JSONResponse(
+                            status_code=422, content={"detail": reason})
+                    task = enqueue_task(
+                        session, live_char.world_id, live_char, "MOVE", "player",
+                        {**vparams}, now_ts, state["settings"],
+                        authority_epoch=expected_epoch,
+                        session_generation=session_generation,
+                        now_utc=authority_now,
+                    )
+                    if task is None:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="character already has an active task")
+                    try:
+                        _lease.put_receipt(
+                            session,
+                            character_id=char_id,
+                            owner_id=user_id,
+                            session_generation=session_generation,
+                            authority_epoch=expected_epoch,
+                            idempotency_key=idempotency_key,
+                            payload=receipt_payload,
+                            outcome={
+                                "task_id": task.id,
+                                "location_id": resolved.id,
+                                "name": resolved.name,
+                                "travel_minutes": vparams.get("total_minutes"),
+                            },
+                            now_utc=authority_now,
+                        )
+                    except _lease.PresenceError as exc:
+                        raise HTTPException(status_code=exc.status, detail=exc.code)
+                    result = {
+                        "location_id": resolved.id, "name": resolved.name,
+                        "travel_minutes": vparams.get("total_minutes"),
+                        "task_id": task.id, "task_type": task.task_type,
+                        "status": task.status,
+                    }
+            session.commit()
+            return result
+
         resolved = ground_destination(
             session, character.world_id, state["settings"], text)
         if isinstance(resolved, dict):
@@ -1648,6 +1800,11 @@ def create_app(
 
     class SceneActIn(BaseModel):
         text: str
+        # #399 PR4 A2b-1: flag-ON command-adapter fields. Optional so flag OFF
+        # keeps working byte-for-byte; under the flag ON both are required
+        # (409 authority_required when absent).
+        expected_epoch: int | None = None
+        idempotency_key: str | None = None
 
     # scene intent → registry action_type (IDLE is NOT here — see below).
     _SCENE_TASK_TYPES = {
@@ -1663,7 +1820,13 @@ def create_app(
         toggle_wear — the SAME path POST /wear uses) and toggle it. No task
         is created; the worn-flag flip is the whole mutation. The intent
         maps to the expected outcome: «надеть» picks an object that is not
-        worn yet, «снять» a worn one (toggle_wear itself stays a toggle)."""
+        worn yet, «снять» a worn one (toggle_wear itself stays a toggle).
+        The caller owns the commit (flag OFF: the route's commit; flag ON:
+        the single commit after the serialized block — never inside the
+        lock). Returns ``(status_code, content, outcome)``: ``outcome`` is
+        ``{"wear": object_id, "worn": bool}`` on a successful toggle (the
+        flag-ON adapter records it as the command receipt) and None on a
+        refusal (no mutation, nothing to replay)."""
         import json as _json
 
         from fastapi.responses import JSONResponse
@@ -1674,12 +1837,12 @@ def create_app(
         interpretation = {"intent": kind, "params": params}
         wtype = params.get("wearable")
         if not wtype:
-            return JSONResponse(status_code=200, content={
+            return 200, JSONResponse(status_code=200, content={
                 "ok": False, "reason": "not_possible",
                 "detail": "Вещь не распознана (каталог: jacket/куртка, "
                           "boots/сапоги, hat/шляпа).",
                 "interpretation": interpretation, "events": [],
-            })
+            }), None
         own = (
             session.query(WorldObject)
             .filter(
@@ -1705,84 +1868,49 @@ def create_app(
                 detail = "Уже надето." if want_worn else "Вещь не надета."
             else:
                 detail = f"Нет такой вещи: {wtype}."
-            return JSONResponse(status_code=200, content={
+            return 200, JSONResponse(status_code=200, content={
                 "ok": False, "reason": "not_possible", "detail": detail,
                 "interpretation": interpretation, "events": [],
-            })
+            }), None
         try:
             result = toggle_wear(session, wid, character.id, pick.id)
         except WearError as exc:
             session.rollback()
-            return JSONResponse(status_code=200, content={
+            return 200, JSONResponse(status_code=200, content={
                 "ok": False, "reason": "not_possible", "detail": exc.code,
                 "interpretation": interpretation, "events": [],
-            })
-        session.commit()
-        return JSONResponse(status_code=201, content={
+            }), None
+        return 201, JSONResponse(status_code=201, content={
             "ok": True, "action": kind, "object_id": pick.id,
             "worn": result["worn"], "slot": result["slot"],
             "interpretation": interpretation,
             "events": _actor_events_since(session, wid, character.id, watermark),
-        })
+        }), {"wear": pick.id, "worn": result["worn"]}
 
-    @app.post("/scene/act")
-    def scene_act(
-        body: SceneActIn, user: User = Depends(current_user), session: Session = Depends(db)
+    def _scene_act_resolve(
+        session: Session, character: Character, intent: dict,
+        *, authority_epoch: int | None = None,
+        session_generation: str | None = None,
+        now_utc: float | None = None,
     ):
-        """#87 (A5): free-text scene action → interpret → validate → commit.
-
-        Deterministic only: llm.enabled=false in dev and there is NO LLM call
-        on any path of this endpoint — the interpreter
-        (app.api.scene_act.interpret_scene_action) is a PURE text→intent
-        function without a Session parameter, so neither it nor any model
-        can write the DB/world directly. Every mutation goes through the
-        existing authoritative paths only: validate()+enqueue_task() (the
-        POST /actions path, shared via _validated_enqueue) and toggle_wear()
-        (the POST /wear path). Unsupported/ambiguous/validator-rejected
-        intents return 200 {"ok": false, "reason", "detail"} with NO
-        mutation (validate() is read-only).
-
-        IDLE: validate() has no IDLE branch ("Unknown action type"); the
-        engine itself enqueues IDLE directly (lifecycle.py path-not-found
-        fallback), so this endpoint follows that existing precedent with
-        source="player" instead of a doomed validate() call.
-
-        Status codes: 201 task/wear committed; 200 look (pure read) or
-        ok:false; 409 AUTONOMOUS (same as POST /actions); 401 unauthenticated.
-        """
-        from fastapi.responses import JSONResponse
+        """#87 (A5) + #399 PR4 A2b-1: interpret a scene intent and resolve it
+        to a task (or a pure read / refusal). Shared by the legacy path and
+        the flag-ON command adapter so the two cannot diverge. Returns
+        ``(status_code, content, task_id, wear_outcome)``: ``task_id`` is set
+        only when a task was created and ``wear_outcome`` only when a
+        wear/take_off toggle succeeded (``{"wear": object_id, "worn":
+        bool}``); the caller records the non-None one as the command receipt
+        and owns the commit (the wear branch returns a JSONResponse as
+        ``content`` and leaves the toggle uncommitted). Authority kwargs are
+        forwarded to the enqueue so a flag-ON accepted task is stamped; flag
+        OFF ignores them (enqueue_task and _validated_enqueue do)."""
         from sqlalchemy import func
 
         from app.actions.lifecycle import enqueue_task
         from app.api.intent import ground_destination
-        from app.api.scene_act import (
-            UNSUPPORTED_DETAIL,
-            ground_social_target,
-            interpret_scene_action,
-        )
+        from app.api.scene_act import ground_social_target
         from app.db.models import WorldEvent
         from app.visual.descriptor import build_scene_descriptor
-
-        text = (body.text or "").strip()
-        intent = interpret_scene_action(text)
-        if intent is None:
-            # Interpreter could not classify: explanation + catalog, no
-            # mutation (the character is not even resolved yet).
-            return JSONResponse(status_code=200, content={
-                "ok": False, "reason": "unsupported_action",
-                "detail": UNSUPPORTED_DETAIL, "events": [],
-            })
-
-        character = _owned_character_by_user(session, user)
-        # #399 PR4 A2a: under the flag the legacy AUTONOMOUS mode gate no
-        # longer blocks a joined player (the authority adapter owns the
-        # check); flag OFF keeps the exact legacy rejection.
-        if character.control_mode == "AUTONOMOUS" and \
-                not state["settings"].world.presence_authority_enabled:
-            raise HTTPException(
-                status_code=409,
-                detail="character is AUTONOMOUS; switch to GUIDED or DIRECT first (§61)",
-            )
 
         wid = character.world_id
         settings_ = state["settings"]
@@ -1803,14 +1931,16 @@ def create_app(
                 session, wid, character.location_id,
                 player_character_id=character.id,
             )
-            return {
+            return 200, {
                 "ok": True, "action": "look", "result": "Вы осматриваетесь.",
                 "scene": descriptor, "interpretation": interpretation,
                 "events": [],
-            }
+            }, None, None
 
         if kind in ("wear", "take_off"):
-            return _scene_act_wear(session, wid, character, kind, params, watermark)
+            status_w, response, wear_outcome = _scene_act_wear(
+                session, wid, character, kind, params, watermark)
+            return status_w, response, None, wear_outcome
 
         request_params: dict = {}
         if kind == "move":
@@ -1818,17 +1948,17 @@ def create_app(
                 session, wid, settings_, params.get("destination_text", ""))
             if isinstance(resolved, dict):
                 if resolved.get("options"):
-                    return JSONResponse(status_code=200, content={
+                    return 200, {
                         "ok": False, "reason": "ambiguous",
                         "detail": "Уточните пункт назначения: "
                                   + ", ".join(resolved["options"]),
                         "options": resolved["options"], "events": [],
-                    })
-                return JSONResponse(status_code=200, content={
+                    }, None, None
+                return 200, {
                     "ok": False, "reason": "not_possible",
                     "detail": resolved.get("detail", "unknown destination"),
                     "events": [],
-                })
+                }, None, None
             request_params = {"location_id": resolved.id}
             interpretation["params"] = {
                 "destination_id": resolved.id, "destination_name": resolved.name}
@@ -1857,60 +1987,272 @@ def create_app(
                 candidates, params.get("target_text", ""))
             options_t = list(name_t) if isinstance(name_t, list) else []
             if status_t == "ambiguous":
-                return JSONResponse(status_code=200, content={
+                return 200, {
                     "ok": False, "reason": "ambiguous",
                     "detail": "Уточните, с кем говорить: " + ", ".join(options_t),
                     "options": options_t, "events": [],
-                })
+                }, None, None
             if status_t == "none":
                 detail = (
                     "Рядом нет такого персонажа. Кто здесь: " + ", ".join(options_t)
                     if options_t else "Рядом никого — некому говорить."
                 )
-                return JSONResponse(status_code=200, content={
+                return 200, {
                     "ok": False, "reason": "ambiguous", "detail": detail,
                     "options": options_t, "events": [],
-                })
+                }, None, None
             interpretation["params"] = {"target_id": _tid, "target_name": name_t}
 
         elif kind == "buy":
             if not params.get("item"):
-                return JSONResponse(status_code=200, content={
+                return 200, {
                     "ok": False, "reason": "not_possible",
                     "detail": "Предмет не распознан (каталог: еда, вода, "
                               "инструменты, лекарства, одежда, книга).",
                     "interpretation": interpretation, "events": [],
-                })
+                }, None, None
             # The BUY_ITEM validator derives the stocked object itself; the
             # parsed key only documents the interpretation.
             interpretation["params"] = {"item": params["item"]}
 
         if kind == "idle":
-            # validate() has no IDLE branch — see the docstring; direct
-            # enqueue follows the engine's own IDLE fallback precedent.
+            # validate() has no IDLE branch — see the scene_act docstring;
+            # direct enqueue follows the engine's own IDLE fallback precedent.
             task = enqueue_task(
-                session, wid, character, "IDLE", "player", {}, now_ts, settings_)
+                session, wid, character, "IDLE", "player", {}, now_ts, settings_,
+                authority_epoch=authority_epoch,
+                session_generation=session_generation,
+                now_utc=now_utc,
+            )
             reject_reason = None
         else:
             task, reject_reason = _validated_enqueue(
-                session, character, _SCENE_TASK_TYPES[kind], request_params, now_ts)
+                session, character, _SCENE_TASK_TYPES[kind], request_params,
+                now_ts,
+                authority_epoch=authority_epoch,
+                session_generation=session_generation,
+                now_utc=now_utc,
+            )
 
         if reject_reason is not None:
             # validate() refused — read-only, so nothing was mutated.
-            return JSONResponse(status_code=200, content={
+            return 200, {
                 "ok": False, "reason": "not_possible", "detail": reject_reason,
                 "interpretation": interpretation, "events": [],
-            })
+            }, None, None
         if task is None:
             raise HTTPException(
                 status_code=409, detail="character already has an active task")
-        session.commit()
-        return JSONResponse(status_code=201, content={
+        return 201, {
             "ok": True, "task_id": task.id, "task_type": task.task_type,
             "task_label": label(TASK_TYPE, task.task_type),
             "status": task.status, "interpretation": interpretation,
             "events": _actor_events_since(session, wid, character.id, watermark),
-        })
+        }, task.id, None
+
+    @app.post("/scene/act")
+    def scene_act(
+        body: SceneActIn, user: User = Depends(current_user), session: Session = Depends(db)
+    ):
+        """#87 (A5): free-text scene action → interpret → validate → commit.
+
+        Deterministic only: llm.enabled=false in dev and there is NO LLM call
+        on any path of this endpoint — the interpreter
+        (app.api.scene_act.interpret_scene_action) is a PURE text→intent
+        function without a Session parameter, so neither it nor any model
+        can write the DB/world directly. Every mutation goes through the
+        existing authoritative paths only: validate()+enqueue_task() (the
+        POST /actions path, shared via _validated_enqueue) and toggle_wear()
+        (the POST /wear path). Unsupported/ambiguous/validator-rejected
+        intents return 200 {"ok": false, "reason", "detail"} with NO
+        mutation (validate() is read-only).
+
+        IDLE: validate() has no IDLE branch ("Unknown action type"); the
+        engine itself enqueues IDLE directly (lifecycle.py path-not-found
+        fallback), so this endpoint follows that existing precedent with
+        source="player" instead of a doomed validate() call.
+
+        Status codes: 201 task/wear committed; 200 look (pure read) or
+        ok:false; 409 AUTONOMOUS (same as POST /actions); 401 unauthenticated.
+        """
+        from fastapi.responses import JSONResponse
+
+        from app.api.scene_act import (
+            UNSUPPORTED_DETAIL,
+            interpret_scene_action,
+        )
+
+        text = (body.text or "").strip()
+        intent = interpret_scene_action(text)
+        if intent is None:
+            # Interpreter could not classify: explanation + catalog, no
+            # mutation (the character is not even resolved yet).
+            return JSONResponse(status_code=200, content={
+                "ok": False, "reason": "unsupported_action",
+                "detail": UNSUPPORTED_DETAIL, "events": [],
+            })
+
+        character = _owned_character_by_user(session, user)
+        # #399 PR4 A2a: under the flag the legacy AUTONOMOUS mode gate no
+        # longer blocks a joined player (the authority adapter owns the
+        # check); flag OFF keeps the exact legacy rejection.
+        if character.control_mode == "AUTONOMOUS" and \
+                not state["settings"].world.presence_authority_enabled:
+            raise HTTPException(
+                status_code=409,
+                detail="character is AUTONOMOUS; switch to GUIDED or DIRECT first (§61)",
+            )
+
+        if state["settings"].world.presence_authority_enabled:
+            # #399 PR4 A2b-1: the authoritative player-command adapter — the
+            # SAME fence+receipt contract as POST /actions (A2a). The stable
+            # command intent is the raw text + character; owner and session
+            # generation are NEVER client-supplied (derived from the
+            # authenticated user under the write lock).
+            from app.actions import arbiter
+            from app.db.models import CharacterPresence, CharacterTask
+            from app.presence import lease as _lease
+
+            if body.expected_epoch is None or body.idempotency_key is None:
+                raise HTTPException(status_code=409, detail="authority_required")
+            # Capture the scalars the locked work needs while the read
+            # transaction is still live; the request session must be fresh
+            # (no active transaction) to take the write lock, so it is
+            # rolled back and reused for the serialized transaction.
+            user_id = user.id
+            char_id = character.id
+            expected_epoch = body.expected_epoch
+            idempotency_key = body.idempotency_key
+            session.rollback()
+            # Fence check, receipt read, intent resolution, receipt write and
+            # the authority stamp share ONE ``serialized`` transaction on the
+            # request session; exactly one commit follows the block.
+            with _lease.serialized(session):
+                live_user = session.get(User, user_id)
+                if live_user is None:
+                    raise HTTPException(status_code=401, detail="user not found")
+                if live_user.disabled:
+                    raise HTTPException(status_code=403, detail="account disabled")
+                session_generation = live_user.session_generation
+                live_char = session.get(Character, char_id)
+                if live_char is None:
+                    raise HTTPException(status_code=404, detail="character not found")
+                if live_char.user_id != user_id:
+                    raise HTTPException(status_code=403, detail="not your character")
+                # Fence: the caller's epoch must match the LIVE lease epoch.
+                presence_row = session.get(CharacterPresence, char_id)
+                if presence_row is None or \
+                        int(presence_row.epoch) != int(expected_epoch):
+                    raise _lease.PresenceError(
+                        _lease.PRESENCE_STALE, 409, "authority epoch mismatch"
+                    )
+                authority_now = arbiter.utc_now(None)
+                # The receipt is keyed on the STABLE command intent (the raw
+                # text as sent), never on the resolved action: a retry of the
+                # same command replays the recorded outcome even if the world
+                # moved in between.
+                receipt_payload = {
+                    "route": "scene_act",
+                    "character_id": char_id,
+                    "text": text,
+                }
+                try:
+                    receipt = _lease.get_receipt(
+                        session,
+                        character_id=char_id,
+                        owner_id=user_id,
+                        session_generation=session_generation,
+                        authority_epoch=expected_epoch,
+                        idempotency_key=idempotency_key,
+                        now_utc=authority_now,
+                    )
+                except _lease.PresenceError as exc:
+                    raise HTTPException(status_code=exc.status, detail=exc.code)
+                if receipt is not None:
+                    if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
+                        raise HTTPException(
+                            status_code=409, detail=_lease.COMMAND_CONFLICT
+                        )
+                    outcome = receipt.get("outcome", {})
+                    replayed_id = outcome.get("task_id")
+                    if replayed_id is not None:
+                        replayed = session.get(CharacterTask, replayed_id)
+                        if replayed is None:
+                            # A recorded rejection (e.g. an active task existed).
+                            raise HTTPException(
+                                status_code=409, detail="command_rejected"
+                            )
+                        # Rebuild the success response from the replayed task +
+                        # the (pure) interpretation of the same raw text.
+                        result_status, result_content = 201, {
+                            "ok": True, "task_id": replayed.id,
+                            "task_type": replayed.task_type,
+                            "task_label": label(TASK_TYPE, replayed.task_type),
+                            "status": replayed.status,
+                            "interpretation": {
+                                "intent": intent["intent"], "params": {}},
+                            "events": [],
+                        }
+                    elif "wear" in outcome:
+                        # A recorded wear/take_off mutation: replay the
+                        # recorded outcome WITHOUT re-running toggle_wear
+                        # (a same-key retry must not toggle the item back).
+                        result_status, result_content = 201, {
+                            "ok": True, "action": intent["intent"],
+                            "object_id": outcome["wear"],
+                            "worn": outcome["worn"],
+                            "interpretation": {
+                                "intent": intent["intent"], "params": {}},
+                            "events": [],
+                        }
+                    else:
+                        raise HTTPException(
+                            status_code=409, detail="command_rejected"
+                        )
+                else:
+                    (result_status, result_content, task_id,
+                     wear_outcome) = _scene_act_resolve(
+                        session, live_char, intent,
+                        authority_epoch=expected_epoch,
+                        session_generation=session_generation,
+                        now_utc=authority_now,
+                    )
+                    # A task and a wear/take_off toggle are both recorded
+                    # outcomes: a same-key retry replays the receipt instead
+                    # of re-running the mutation.
+                    receipt_outcome = (
+                        {"task_id": task_id} if task_id is not None
+                        else wear_outcome
+                    )
+                    if receipt_outcome is not None:
+                        try:
+                            _lease.put_receipt(
+                                session,
+                                character_id=char_id,
+                                owner_id=user_id,
+                                session_generation=session_generation,
+                                authority_epoch=expected_epoch,
+                                idempotency_key=idempotency_key,
+                                payload=receipt_payload,
+                                outcome=receipt_outcome,
+                                now_utc=authority_now,
+                            )
+                        except _lease.PresenceError as exc:
+                            raise HTTPException(
+                                status_code=exc.status, detail=exc.code)
+            session.commit()
+            if isinstance(result_content, JSONResponse):
+                return result_content
+            return JSONResponse(
+                status_code=result_status, content=result_content)
+
+        # Flag OFF: the legacy path, byte-for-byte unchanged.
+        status_code, content, _task_id, _wear_outcome = _scene_act_resolve(
+            session, character, intent)
+        session.commit()
+        if isinstance(content, JSONResponse):
+            return content
+        return JSONResponse(status_code=status_code, content=content)
 
     # ---------- Goals (R6, §62) ----------
 
@@ -3609,7 +3951,7 @@ def create_app(
     ):
         """012 (§75, R4): enqueue a CONSTRUCT task for the character."""
         from app.actions import arbiter
-        from app.db.models import CharacterTask
+        from app.db.models import CharacterPresence, CharacterTask
         from app.presence import lease as _lease
 
         data = payload or {}
@@ -3627,14 +3969,17 @@ def create_app(
         now = _world_now(session)
         import json as _json
 
-        # #399 PR3 step 3: under the flag ON a plan write must carry the
-        # caller's live authority; without it the route rejects instead of
+        # #399 PR4 A2b-1b: under the flag ON a plan write must carry the
+        # caller's live fencing epoch (``expected_epoch``, uniform with
+        # /actions, /scene/act and /travel/plan; PR3's ``authority_epoch``
+        # is kept as a backwards-compatible alias) and a stable
+        # ``idempotency_key``; without them the route rejects instead of
         # writing an unstamped task. The command is idempotent by
         # ``idempotency_key``: a stored outcome replays the recorded task, a
         # different payload conflicts, and a fresh command records its
         # outcome after creation. Flag OFF is the legacy path untouched.
         authority_on = arbiter.flag_enabled(state["settings"])
-        authority_epoch = data.get("authority_epoch")
+        expected_epoch = data.get("expected_epoch", data.get("authority_epoch"))
         idempotency_key = data.get("idempotency_key")
         # The route's single CharacterTask constructor (the writer inventory
         # pins exactly one per writer). Under the flag the in-memory row is
@@ -3656,19 +4001,14 @@ def create_app(
             return {"task_id": task.id, "object_type": object_type,
                     "ends_at": task.ends_at}
 
-        if (
-            authority_epoch is None
-            or idempotency_key is None
-            or user.session_generation is None
-        ):
-            raise HTTPException(status_code=403, detail="authority_required")
+        if expected_epoch is None or idempotency_key is None:
+            raise HTTPException(status_code=409, detail="authority_required")
         # Capture the scalars the locked work needs while the read
         # transaction is still live: the request session must be fresh (no
         # active transaction) to take the write lock, so it is reused for the
         # serialized transaction instead of checking out a second session.
-        session_generation = user.session_generation
+        user_id = user.id
         char_id = char.id
-        char_user_id = char.user_id
         session.rollback()
         # Validation, receipt read, task creation, receipt write and the
         # authority stamp share ONE ``serialized`` transaction on the request
@@ -3681,9 +4021,22 @@ def create_app(
         # between our read and write.
         result = None
         with _lease.serialized(session):
+            live_user = session.get(User, user_id)
+            if live_user is None:
+                raise HTTPException(status_code=401, detail="user not found")
+            if live_user.disabled:
+                raise HTTPException(status_code=403, detail="account disabled")
+            session_generation = live_user.session_generation
             locked_char = session.get(Character, char_id)
             if locked_char is None:
                 raise HTTPException(status_code=409, detail="no character")
+            # Fence: the caller's epoch must match the LIVE lease epoch.
+            presence_row = session.get(CharacterPresence, char_id)
+            if presence_row is None or \
+                    int(presence_row.epoch) != int(expected_epoch):
+                raise _lease.PresenceError(
+                    _lease.PRESENCE_STALE, 409, "authority epoch mismatch"
+                )
             receipt_payload = {
                 "route": "build",
                 "character_id": locked_char.id,
@@ -3691,18 +4044,12 @@ def create_app(
             }
             authority_now = arbiter.utc_now(None)
             try:
-                arbiter.validate_authority(
-                    session, locked_char.id,
-                    authority_epoch=authority_epoch,
-                    session_generation=session_generation,
-                    now_utc=authority_now,
-                )
                 receipt = _lease.get_receipt(
                     session,
                     character_id=locked_char.id,
-                    owner_id=char_user_id,
+                    owner_id=user_id,
                     session_generation=session_generation,
-                    authority_epoch=authority_epoch,
+                    authority_epoch=expected_epoch,
                     idempotency_key=idempotency_key,
                     now_utc=authority_now,
                 )
@@ -3734,9 +4081,9 @@ def create_app(
                     written = _lease.put_receipt(
                         session,
                         character_id=locked_char.id,
-                        owner_id=char_user_id,
+                        owner_id=user_id,
                         session_generation=session_generation,
-                        authority_epoch=authority_epoch,
+                        authority_epoch=expected_epoch,
                         idempotency_key=idempotency_key,
                         payload=receipt_payload,
                         outcome={"task_id": task.id},
@@ -3769,7 +4116,7 @@ def create_app(
                     arbiter.stamp_authority(
                         session, task,
                         character_id=locked_char.id,
-                        authority_epoch=authority_epoch,
+                        authority_epoch=expected_epoch,
                         source="player",
                         now_utc=authority_now,
                     )
