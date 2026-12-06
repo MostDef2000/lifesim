@@ -1241,6 +1241,12 @@ def create_app(
         from app.db.models import CharacterTask
         from app.events.events import EventType, log_event
 
+        if state["settings"].world.presence_authority_enabled:
+            # #399 PR4 A2a: legacy control is removed under the flag — the
+            # authority adapter owns mode changes. No control_mode write, no
+            # task cancellation, no CONTROL_CHANGED event. Flag OFF keeps the
+            # legacy path byte-for-byte.
+            raise HTTPException(status_code=409, detail="LEGACY_CONTROL_REMOVED")
         if body.mode not in ("AUTONOMOUS", "GUIDED", "DIRECT"):
             raise HTTPException(status_code=422, detail="mode must be AUTONOMOUS|GUIDED|DIRECT")
         character = _owned_character(session, user, cid)
@@ -1308,10 +1314,18 @@ def create_app(
         character_id: str
         action_type: str
         params: dict = {}
+        # #399 PR4 A2a: flag-ON command-adapter fields. Optional so flag OFF
+        # (and the legacy /scene/act caller) keep working byte-for-byte; under
+        # the flag ON both are required (409 authority_required when absent).
+        expected_epoch: int | None = None
+        idempotency_key: str | None = None
 
     def _validated_enqueue(
         session: Session, character: Character, action_type: str,
         request_params: dict, now_ts: int,
+        *, authority_epoch: int | None = None,
+        session_generation: str | None = None,
+        now_utc: float | None = None,
     ):
         """Authoritative player-action path shared by POST /actions and
         POST /scene/act (#87 A5): the SAME validate() → enqueue_task()
@@ -1319,7 +1333,14 @@ def create_app(
         read-only (world queries + find_path); enqueue_task() is the only
         write here. Returns (task, reject_reason): reject_reason set →
         validate() refused (no mutation happened); task None without a
-        reason → the character already has an active task. Caller commits."""
+        reason → the character already has an active task. Caller commits.
+
+        #399 PR4 A2a: the optional authority kwargs are forwarded to
+        enqueue_task() so the accepted task is stamped with a
+        CharacterTaskAuthority row. idempotency_key is deliberately NOT
+        forwarded: the /actions route owns the command receipt (keyed on the
+        stable command intent), so enqueue_task()'s internal receipt stays
+        disabled and it only validates + stamps authority."""
         from app.actions.lifecycle import enqueue_task
         from app.actions.validators import validate
 
@@ -1333,6 +1354,9 @@ def create_app(
         task = enqueue_task(
             session, character.world_id, character, action_type,
             "player", {**vparams, **params}, now_ts, state["settings"],
+            authority_epoch=authority_epoch,
+            session_generation=session_generation,
+            now_utc=now_utc,
         )
         return task, None
 
@@ -1380,7 +1404,11 @@ def create_app(
         from app.actions.registry import ACTION_REGISTRY
 
         character = _owned_character(session, user, body.character_id)
-        if character.control_mode == "AUTONOMOUS":
+        # #399 PR4 A2a: under the flag the legacy AUTONOMOUS mode gate no
+        # longer blocks a joined player (the authority adapter owns the
+        # check); flag OFF keeps the exact legacy rejection.
+        if character.control_mode == "AUTONOMOUS" and \
+                not state["settings"].world.presence_authority_enabled:
             raise HTTPException(
                 status_code=409,
                 detail="character is AUTONOMOUS; switch to GUIDED or DIRECT first (§61)",
@@ -1388,6 +1416,134 @@ def create_app(
         if not any(a.name == body.action_type for a in ACTION_REGISTRY) and \
                 body.action_type != "TRAVEL_EXTERNAL":
             raise HTTPException(status_code=422, detail=f"unknown action_type {body.action_type}")
+
+        if state["settings"].world.presence_authority_enabled:
+            # #399 PR4 A2a: the authoritative player-command adapter. The
+            # command must carry the caller's live fencing epoch and a stable
+            # idempotency key; owner and session generation are NEVER
+            # client-supplied — they are derived from the authenticated user
+            # under the write lock.
+            from app.actions import arbiter
+            from app.db.models import CharacterPresence, CharacterTask
+            from app.presence import lease as _lease
+
+            if body.expected_epoch is None or body.idempotency_key is None:
+                raise HTTPException(status_code=409, detail="authority_required")
+            # Capture the scalars the locked work needs while the read
+            # transaction is still live; the request session must be fresh
+            # (no active transaction) to take the write lock, so it is
+            # rolled back and reused for the serialized transaction.
+            user_id = user.id
+            char_id = body.character_id
+            action_type = body.action_type
+            raw_params = body.params
+            expected_epoch = body.expected_epoch
+            idempotency_key = body.idempotency_key
+            session.rollback()
+            # Fence check, receipt read, action resolution, receipt write and
+            # the authority stamp share ONE ``serialized`` transaction on the
+            # request session; exactly one commit follows the block.
+            with _lease.serialized(session):
+                live_user = session.get(User, user_id)
+                if live_user is None:
+                    raise HTTPException(status_code=401, detail="user not found")
+                if live_user.disabled:
+                    raise HTTPException(status_code=403, detail="account disabled")
+                session_generation = live_user.session_generation
+                live_char = session.get(Character, char_id)
+                if live_char is None:
+                    raise HTTPException(status_code=404, detail="character not found")
+                if live_char.user_id != user_id:
+                    raise HTTPException(status_code=403, detail="not your character")
+                # Fence: the caller's epoch must match the LIVE lease epoch.
+                presence_row = session.get(CharacterPresence, char_id)
+                if presence_row is None or \
+                        int(presence_row.epoch) != int(expected_epoch):
+                    raise _lease.PresenceError(
+                        _lease.PRESENCE_STALE, 409, "authority epoch mismatch"
+                    )
+                authority_now = arbiter.utc_now(None)
+                # The receipt is keyed on the STABLE command intent (the raw
+                # command as sent), never on resolved params: a retry of the
+                # same command replays the recorded outcome even if the world
+                # moved in between.
+                receipt_payload = {
+                    "route": "actions",
+                    "character_id": char_id,
+                    "action_type": action_type,
+                    "params": raw_params,
+                }
+                try:
+                    receipt = _lease.get_receipt(
+                        session,
+                        character_id=char_id,
+                        owner_id=user_id,
+                        session_generation=session_generation,
+                        authority_epoch=expected_epoch,
+                        idempotency_key=idempotency_key,
+                        now_utc=authority_now,
+                    )
+                except _lease.PresenceError as exc:
+                    raise HTTPException(status_code=exc.status, detail=exc.code)
+                if receipt is not None:
+                    if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
+                        raise HTTPException(
+                            status_code=409, detail=_lease.COMMAND_CONFLICT
+                        )
+                    replayed_id = receipt.get("outcome", {}).get("task_id")
+                    replayed = (
+                        session.get(CharacterTask, replayed_id)
+                        if replayed_id is not None else None
+                    )
+                    if replayed is None:
+                        # A recorded rejection (e.g. an active task existed).
+                        raise HTTPException(
+                            status_code=409, detail="command_rejected"
+                        )
+                    result = {
+                        "task_id": replayed.id,
+                        "task_type": replayed.task_type,
+                        "status": replayed.status,
+                    }
+                else:
+                    now_ts = _world_now(session)
+                    task, reject_reason = _validated_enqueue(
+                        session, live_char, action_type, raw_params, now_ts,
+                        authority_epoch=expected_epoch,
+                        session_generation=session_generation,
+                        now_utc=authority_now,
+                    )
+                    if reject_reason is not None:
+                        raise HTTPException(
+                            status_code=422,
+                            detail=f"action not possible: {reject_reason}",
+                        )
+                    if task is None:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="character already has an active task",
+                        )
+                    try:
+                        _lease.put_receipt(
+                            session,
+                            character_id=char_id,
+                            owner_id=user_id,
+                            session_generation=session_generation,
+                            authority_epoch=expected_epoch,
+                            idempotency_key=idempotency_key,
+                            payload=receipt_payload,
+                            outcome={"task_id": task.id},
+                            now_utc=authority_now,
+                        )
+                    except _lease.PresenceError as exc:
+                        raise HTTPException(status_code=exc.status, detail=exc.code)
+                    result = {
+                        "task_id": task.id,
+                        "task_type": task.task_type,
+                        "status": task.status,
+                    }
+            session.commit()
+            return result
 
         now_ts = _world_now(session)
         task, reject_reason = _validated_enqueue(
@@ -1450,7 +1606,11 @@ def create_app(
             return JSONResponse(
                 status_code=422, content={"detail": "unknown destination"})
         character = _owned_character_by_user(session, user)
-        if character.control_mode == "AUTONOMOUS":
+        # #399 PR4 A2a: under the flag the legacy AUTONOMOUS mode gate no
+        # longer blocks a joined player (the authority adapter owns the
+        # check); flag OFF keeps the exact legacy rejection.
+        if character.control_mode == "AUTONOMOUS" and \
+                not state["settings"].world.presence_authority_enabled:
             raise HTTPException(
                 status_code=409,
                 detail="character is AUTONOMOUS; switch to GUIDED or DIRECT first (§61)",
@@ -1614,7 +1774,11 @@ def create_app(
             })
 
         character = _owned_character_by_user(session, user)
-        if character.control_mode == "AUTONOMOUS":
+        # #399 PR4 A2a: under the flag the legacy AUTONOMOUS mode gate no
+        # longer blocks a joined player (the authority adapter owns the
+        # check); flag OFF keeps the exact legacy rejection.
+        if character.control_mode == "AUTONOMOUS" and \
+                not state["settings"].world.presence_authority_enabled:
             raise HTTPException(
                 status_code=409,
                 detail="character is AUTONOMOUS; switch to GUIDED or DIRECT first (§61)",
