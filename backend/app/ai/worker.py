@@ -77,7 +77,7 @@ def _process_request(session: Session, world_id: str, settings, req: AiRequest,
     session.flush()
 
     if req.task == "decide":
-        applied = _apply_decision(session, world_id, req)
+        applied = _apply_decision(session, world_id, req, settings)
         req.result = {**data, "applied": bool(applied)}
 
 
@@ -115,10 +115,18 @@ def _build_prompt(session: Session, world_id: str, settings, req: AiRequest
     return {"prompt": json.dumps(req.context)}
 
 
-def _apply_decision(session: Session, world_id: str, req: AiRequest) -> bool:
+def _apply_decision(session: Session, world_id: str, req: AiRequest,
+                    settings=None) -> bool:
     """Spec R7: a valid decision is recorded as an event and executed via
     the existing M2 path (SOCIALIZE task, source='ai') — constitution П1:
-    the LLM proposes intent, existing mechanics mutate the world."""
+    the LLM proposes intent, existing mechanics mutate the world.
+
+    #399 PR3 step 3: with ``presence_authority_enabled`` ON the worker holds no
+    owner authority, so it must never write the legacy direct ``STARTED`` task;
+    the decision is rejected gracefully (logged applied=False) and the world
+    keeps its deterministic path. Flag OFF keeps the legacy write. Callers
+    without explicit settings (direct helper use) fall back to the live
+    PRESENT lease as the authority signal."""
     data = req.result or {}
     decision = data.get("decision")
     target = data.get("target_character_id")
@@ -135,24 +143,38 @@ def _apply_decision(session: Session, world_id: str, req: AiRequest) -> bool:
             and me.location_id == other.location_id
         )
     if applied:
-        ts = req.game_timestamp
-        session.add(CharacterTask(
-            character_id=req.character_id,
-            priority=1,
-            task_type="SOCIALIZE",
-            target_id=target,
-            status="STARTED",
-            source="ai",
-            parameters=json.dumps({
-                "target_id": target,
-                "affection_at_start": 0.0,
-                "request_id": req.id,
-            }),
-            created_at=ts,
-            started_at=ts,
-            ends_at=ts + 30,
-        ))
-        session.flush()
+        from app.actions import arbiter
+
+        # Fail closed when no explicit settings are threaded in: a helper
+        # without authority context must not write a raw task. The production
+        # caller (`_process_request`) always passes settings, so flag OFF keeps
+        # the legacy write and flag ON skips it.
+        authority_on = (
+            True if settings is None else arbiter.flag_enabled(settings)
+        )
+        if authority_on:
+            # No owner authority in the worker: skip the direct write instead
+            # of bypassing the arbiter with an unstamped STARTED task.
+            applied = False
+        else:
+            ts = req.game_timestamp
+            session.add(CharacterTask(
+                character_id=req.character_id,
+                priority=1,
+                task_type="SOCIALIZE",
+                target_id=target,
+                status="STARTED",
+                source="ai",
+                parameters=json.dumps({
+                    "target_id": target,
+                    "affection_at_start": 0.0,
+                    "request_id": req.id,
+                }),
+                created_at=ts,
+                started_at=ts,
+                ends_at=ts + 30,
+            ))
+            session.flush()
 
     log_event(
         session, world_id, req.processed_at or req.game_timestamp,

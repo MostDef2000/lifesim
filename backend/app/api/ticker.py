@@ -124,6 +124,61 @@ async def run_tick_loop(settings, session_factory) -> None:
         await asyncio.sleep(interval)
 
 
+def _publish_runtime_generation(settings, session_factory) -> str:
+    """Publish one fresh durable runtime generation (ticker owner only).
+
+    #399 PR3 step 2: the process that owns the ticker flock is the sole
+    runtime authority. In one serialized write transaction it invalidates
+    every row still carrying any prior distinct ``runtime_generation``
+    (never a hardcoded value), committing exactly once. ``serialized()``
+    rolls the whole transaction back on any error, so a failed invalidation
+    leaves no partial rows.
+    """
+    import uuid
+
+    from app.db.models import (
+        CharacterPresence,
+    )
+    from app.db.models import (
+        WorldClock as WorldClockModel,
+    )
+    from app.presence import lease as presence_lease
+
+    new_generation = f"runtime-{uuid.uuid4().hex}"
+    with session_factory() as session:
+        with presence_lease.serialized(session):
+            clock_row = (
+                session.query(WorldClockModel)
+                .filter_by(world_id=settings.world.world_id)
+                .first()
+            )
+            game_timestamp = (
+                int(clock_row.game_timestamp) if clock_row is not None else 0
+            )
+            prior_generations = [
+                generation
+                for (generation,) in (
+                    session.query(CharacterPresence.runtime_generation)
+                    .filter(CharacterPresence.runtime_generation.isnot(None))
+                    .filter(
+                        CharacterPresence.runtime_generation != new_generation
+                    )
+                    .distinct()
+                    .all()
+                )
+            ]
+            for old_generation in prior_generations:
+                presence_lease.invalidate_runtime(
+                    session,
+                    old_generation=old_generation,
+                    new_generation=new_generation,
+                    game_timestamp=game_timestamp,
+                    event_cursor=game_timestamp // 10,
+                )
+        session.commit()
+    return new_generation
+
+
 def start_tick_driver(settings, session_factory) -> "asyncio.Task | None":
     """Spawn the driver on the running loop (lifespan startup).
 
@@ -131,6 +186,12 @@ def start_tick_driver(settings, session_factory) -> "asyncio.Task | None":
     ``<db>.tick.lock`` — kernel-released on process death, so a crash can
     never wedge the next start. Only the process that takes the lock ticks;
     a second worker/server on the same DB logs and stays read-only on TIME.
+
+    #399 PR3 step 2: when ``presence_authority_enabled`` is on, only this
+    flock owner publishes a new durable runtime generation — a worker that
+    fails to acquire the lock never invalidates anything. Failure to
+    invalidate raises (the whole transaction is already rolled back) and the
+    process does not start ticking.
     """
     db_path = settings.persistence.db_path
     lock_path = f"{db_path}.tick.lock"
@@ -147,6 +208,13 @@ def start_tick_driver(settings, session_factory) -> "asyncio.Task | None":
     # Keep fd open for the process lifetime: closing it releases the lock.
     global _TICK_LOCK_FD
     _TICK_LOCK_FD = fd
+    if settings.world.presence_authority_enabled:
+        try:
+            _publish_runtime_generation(settings, session_factory)
+        except BaseException:
+            _TICK_LOCK_FD = None
+            fd.close()
+            raise
     return asyncio.create_task(
         run_tick_loop(settings, session_factory), name="vl1-live-tick"
     )

@@ -20,6 +20,10 @@ class WorldConfig(BaseModel):
     # it never starts the driver — no config guard needed there.
     live_tick_enabled: bool = True
     live_tick_interval_s: float = 2.0
+    # #399 PR3 step 2: presence authority runtime seam. Default OFF so the
+    # legacy stateless logout and tick-only startup stay byte-for-byte
+    # unchanged; the flag is never set in YAML (tests flip it explicitly).
+    presence_authority_enabled: bool = False
 
 class TicksConfig(BaseModel):
     time_scale: float
