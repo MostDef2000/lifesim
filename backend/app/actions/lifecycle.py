@@ -157,6 +157,7 @@ def activate(
     authority_epoch: Optional[int] = None,
     session_generation: Optional[str] = None,
     now_utc: Optional[float] = None,
+    sources: Optional[tuple[str, ...]] = None,
 ):
     """
     Activates the next planned task for a character.
@@ -164,6 +165,11 @@ def activate(
     #399 PR3 step 3: flag ON requires the live PRESENT lease before the
     planned→active mutation; a stale/missing caller raises ``PresenceError``
     and leaves the task ``planned``. Flag OFF is the legacy path.
+
+    #399 PR4 A3b (C3): ``sources`` narrows activation to the given task
+    sources. The tick passes the player sources while the owner holds a live
+    PRESENT lease so unstarted AI work is fenced; ``None`` keeps the legacy
+    unfiltered query byte-for-byte.
     """
     # #399 PR3 step 3: a caller that supplies authority kwargs is a
     # player-sourced activation and must hold the live PRESENT lease. System
@@ -180,9 +186,14 @@ def activate(
             now_utc=arbiter.utc_now(now_utc),
         )
 
-    next_task = session.query(CharacterTask).filter_by(
+    next_task_query = session.query(CharacterTask).filter_by(
         character_id=character.id, status="planned"
-    ).order_by(CharacterTask.id).first()
+    )
+    if sources is not None:
+        next_task_query = next_task_query.filter(
+            CharacterTask.source.in_(sources)
+        )
+    next_task = next_task_query.order_by(CharacterTask.id).first()
 
     if not next_task:
         return None
@@ -907,6 +918,26 @@ def _apply_gradual_restore(
     task.parameters = json.dumps(params)
 
 
+def _owner_present(
+    session: Session, character: Character, settings: Settings
+) -> bool:
+    """#399 PR4 A3b (C3): True while the owner holds a live PRESENT lease.
+
+    The lease TTL is real UTC time (independent of game pause/time_scale),
+    so an expired row is not PRESENT even before the sweep marks it. Flag OFF
+    or an NPC (ownerless) character is never present.
+    """
+    if not arbiter.flag_enabled(settings):
+        return False
+    if getattr(character, "user_id", None) is None:
+        return False
+    state = lease.get_state(session, character.id)
+    if state.get("state") != lease.STATE_PRESENT:
+        return False
+    expires_at = state.get("expires_at")
+    return expires_at is not None and float(expires_at) > arbiter.utc_now(None)
+
+
 def _advance_character(
     session: Session, world_id: str, char: Character,
     now: int, settings: Settings
@@ -933,6 +964,12 @@ def _advance_character(
     # tasks are time-consistent. Always <= now by construction.
     chain_time: int | None = None
 
+    # #399 PR4 A3b (C3): takeover while the owner holds the live PRESENT
+    # lease. Active work is preserved (no preemption/timeout cancel),
+    # unstarted AI work is fenced, player work activates at the current
+    # game clock (no backdating) and no new AI decision starts.
+    present = _owner_present(session, char, settings)
+
     for _ in range(1000):  # safety cap against pathological loops
         active_task = session.query(CharacterTask).filter_by(
             character_id=char.id, status="active"
@@ -940,7 +977,11 @@ def _advance_character(
 
         if active_task:
             # IDLE interrupt: only IDLE may be preempted by a better action
-            if active_task.task_type == "IDLE" and now < active_task.ends_at:
+            if (
+                not present
+                and active_task.task_type == "IDLE"
+                and now < active_task.ends_at
+            ):
                 action_type, params, needs_move_id = choose_action(
                     session, world_id, char, now, settings
                 )
@@ -993,7 +1034,7 @@ def _advance_character(
                 continue
 
             max_dur = getattr(settings.actions, active_task.task_type).max_duration_minutes
-            if active_task.ends_at - active_task.started_at > max_dur:
+            if not present and active_task.ends_at - active_task.started_at > max_dur:
                 fail_task(session, world_id, char, active_task, now, "время вышло")
                 continue
 
@@ -1006,7 +1047,11 @@ def _advance_character(
         # task end (0 for a fresh character) so the first catch-up of a new
         # character reconstructs its schedule from genesis instead of
         # starting at `now` with already-collapsed needs.
-        if chain_time is not None:
+        if present:
+            # #399 PR4 A3b (C3/A09): player work activated after join is
+            # dated at the current game clock, never at a pre-join chain end.
+            start_at = now
+        elif chain_time is not None:
             start_at = chain_time
         else:
             last_end = (
@@ -1024,9 +1069,17 @@ def _advance_character(
         # it (#261), so their new tasks start at max(start_at, now).
         if getattr(char, "user_id", None) is not None and char.control_mode == "DIRECT":
             start_at = max(start_at, now)
-        activated = activate(session, char, start_at, settings)
+        activated = activate(
+            session, char, start_at, settings,
+            sources=("player",) if present else None,
+        )
         if activated:
             continue
+
+        if present:
+            # #399 PR4 A3b (C3/A01/A06): fence unstarted AI work and new AI
+            # decisions while the owner holds the live PRESENT lease.
+            return
 
         # Nothing planned: M5 player control gates first (SPEC §104/R1/R4)
         if getattr(char, "user_id", None) is not None:

@@ -6,6 +6,7 @@ from typing import Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
+from app.actions import arbiter
 from app.ai.memory import select_memories
 from app.ai.transports import character_identity
 from app.db.models import (
@@ -73,13 +74,21 @@ def _needs_line(session: Session, character_id: str) -> str:
     return "needs: " + ", ".join(f"{k}={v:.0f}" for k, v in lowest)
 
 
-def _goal_line(session: Session, character_id: str) -> str:
-    task = (
-        session.query(CharacterTask)
-        .filter_by(character_id=character_id, status="STARTED")
-        .order_by(CharacterTask.id.desc())
-        .first()
-    )
+def _goal_line(session: Session, character_id: str,
+               legacy_blocked: bool = False) -> str:
+    """#399 PR4 A3b-2 (C5): current task line.
+
+    Flag OFF keeps the legacy selection (newest ``STARTED``). Flag ON treats
+    legacy ``STARTED``/``queued`` rows as non-actionable and reports the
+    currently ``active`` task instead (or none) — it never selects a legacy
+    row as the AI's current task.
+    """
+    query = session.query(CharacterTask).filter_by(character_id=character_id)
+    if legacy_blocked:
+        query = query.filter(CharacterTask.status == "active")
+    else:
+        query = query.filter(CharacterTask.status == "STARTED")
+    task = query.order_by(CharacterTask.id.desc()).first()
     return f"current_task: {task.task_type}" if task else "current_task: none"
 
 
@@ -143,7 +152,9 @@ def build_decision_prompt(session: Session, world_id: str, character_id: str,
     lines += [
         _traits_line(session, character_id),
         _needs_line(session, character_id),
-        _goal_line(session, character_id),
+        _goal_line(
+            session, character_id, legacy_blocked=arbiter.flag_enabled(settings)
+        ),
         f"current_location: {location}",
         f"nearby_characters: {json.dumps(nearby)}",
         "important_relationships: "

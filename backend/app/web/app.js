@@ -8334,6 +8334,10 @@ function taskRow(t) {
   const reason = params.reason || codeLabel(OBJECT_TYPE_RU, params.object_type) || "";
   return el("div", { class: "task-row" },
     el("span", { class: "status" }, codeLabel(TASK_STATUS_RU, t.status) || ""),
+    // #399 PR4 A3b-2 (C5): legacy STARTED/queued rows are visible but
+    // non-actionable; the backend marks them with `legacy` only under the
+    // presence flag, so flag-OFF tasks never render this marker.
+    t.legacy ? el("span", { class: "muted" }, " · устаревший статус") : null,
     el("span", {}, codeLabel(TASK_TYPE_RU, t.task_type) || ""),
     t.source ? el("span", { class: "muted" }, ` · ${codeLabel(TASK_SOURCE_RU, t.source)}`) : null,
     // #304: the ends_at estimate is the SERVER's estimate, worded as such —

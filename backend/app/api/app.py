@@ -1009,13 +1009,19 @@ def create_app(
                 params = _json.loads(t.parameters) if t.parameters else {}
             except (ValueError, TypeError):
                 params = {}
-            return {
+            row = {
                 "id": t.id, "task_type": t.task_type, "status": t.status,
                 "target_id": t.target_id, "source": t.source,
                 "created_at": t.created_at, "started_at": t.started_at,
                 "ends_at": t.ends_at, "completed_at": t.completed_at,
                 "parameters": params,
             }
+            if settings.world.presence_authority_enabled:
+                # #399 PR4 A3b-2 (C5): legacy STARTED/queued rows stay visible
+                # and unchanged; the marker only tells the UI they are
+                # non-actionable. Flag OFF keeps the payload byte-equivalent.
+                row["legacy"] = t.status in ("STARTED", "queued")
+            return row
 
         return {
             "planned": [task_to_dict(t) for t in planned],
