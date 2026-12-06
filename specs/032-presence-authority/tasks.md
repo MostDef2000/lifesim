@@ -1,6 +1,6 @@
 # 032 — Tasks: presence/authority (#399), PR1–PR4
 
-**Статус:** `PR1 done`; `PR2 done` (merged PR #426: head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`); `PR3a done` (merged PR #428: head `f472afd41a06e00d29c5467eb9f20ed711688126` → merge `74646a1fdcf24b62073130fb9e75f253529d12de`); `PR3 in-progress` — flag-gated арбитр реализован на ветке `feat/399-pr3-arbiter` (не смержен, merge SHA нет): полный гейт 2192 passed / 2 skipped / 13 deselected; focused `tests/m399` + 2 schema-пина → 131 passed; peer review PASS после F1–F5; B1/B2/B3 закрыты, B4 `blocked`; PR4 `pending`; #399 остаётся открытым. PR3a: база `ad0d506648757c0a746e0c9738329584e9a5f50e`, ветка `feat/399-pr3a-tick-transaction`. PR1: база `b812c2d6ba294121d597096f33561dc11734c28b`, PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d`. PR2: база `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`.
+**Статус:** `PR1 done`; `PR2 done` (merged PR #426: head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`); `PR3a done` (merged PR #428: head `f472afd41a06e00d29c5467eb9f20ed711688126` → merge `74646a1fdcf24b62073130fb9e75f253529d12de`); `PR3 done` (merged PR #431: head `f6f9022b01e9a8b1ac6cc42c62245631690bc6eb` → merge `fdea9819d9683164a14776011a7517a8f37313fe` (2026-12-06)): полный гейт 2192 passed / 2 skipped / 13 deselected; focused `tests/m399` + 2 schema-пина → 131 passed; CI зелёный на head (run `47618309740`); peer review PASS после F1–F5; validator APPROVE; architect APPROVE; B1/B2/B3 закрыты, B4 `blocked`; PR4 `pending`; #399 остаётся открытым. PR3a: база `ad0d506648757c0a746e0c9738329584e9a5f50e`, ветка `feat/399-pr3a-tick-transaction`. PR1: база `b812c2d6ba294121d597096f33561dc11734c28b`, PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d`. PR2: база `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`.
 
 Легенда: `pending` — не начато; `in-progress` — выполняется; `done` — подтверждено observed evidence (команда + base/head SHA + вывод); `blocked` — внешний блокер. Задача не становится `done` по памяти. PR1 закрывается только после инвентарного теста, полного гейта, независимого review и CI/merge evidence.
 
@@ -40,7 +40,7 @@ Bounded subdivision PR3. Арбитр, authority-guard'ы, нормализац�
 | P3a-04 | Focused evidence: PR3a focused → 15 passed; dormant boundary → 6 passed; `tests/m399`+schema-пины → 104 passed; ruff/compileall/diff-check чисто | `done` (observed) | A07 |
 | P3a-05 | Полный `bash scripts/check.sh`, peer review, CI, merge | `done` — полный гейт 2165 passed / 2 skipped / 13 deselected; peer review PASS; CI `gate`/`gitleaks`/`pip-audit` success на head; validator APPROVE; merge PR #428 head `f472afd41a06e00d29c5467eb9f20ed711688126` → `74646a1fdcf24b62073130fb9e75f253529d12de` | E01 |
 
-## PR3 — арбитр и engine-интеграция за флагом (in-progress; ветка `feat/399-pr3-arbiter`, не смержен)
+## PR3 — арбитр и engine-интеграция за флагом (done; merged PR #431: head `f6f9022b01e9a8b1ac6cc42c62245631690bc6eb` → merge `fdea9819d9683164a14776011a7517a8f37313fe` (2026-12-06))
 
 | ID | Задача | Статус | Acceptance |
 |---|---|---|---|
@@ -50,7 +50,7 @@ Bounded subdivision PR3. Арбитр, authority-guard'ы, нормализац�
 | P3-04 | Убрать прямой `STARTED` из `ai/worker.py`; нормализация B4 | `blocked` (B4) — под флагом ON worker fail-closed (STARTED не пишется), legacy OFF сохранён; миграция/нормализация статусов pending | A07 |
 | P3-05 | Guard'ы `/actions`, `/scene/act`, `/travel/plan`, `/build`; legacy `/control` → `LEGACY_CONTROL_REMOVED` | `in-progress` — `/actions`, `/scene/act`, `/travel/plan` идут через `enqueue_task` gate, `/build` с receipt+stamp; legacy `/control` ещё не переведён в `LEGACY_CONTROL_REMOVED` | A05, A07 |
 | P3-06 | Death/admin/disable: revoke lease, UNAVAILABLE, синхронизация цепочек | `pending` — logout-ревокация реализована в B1; death/admin/disable revoke ещё не сделаны | A08 (частично) |
-| P3-07 | Регресс-пины + полный гейт + review/CI/merge | `in-progress` — полный гейт 2192 passed / 2 skipped / 13 deselected; focused 131 passed; peer review PASS после F1–F5; CI зелёный на head `6c2d39918d7a15065b3438d29b0b6ca1354c0c6b` (run `47214005393`, `conclusion=success`); merge pending (merge SHA нет) | E01 |
+| P3-07 | Регресс-пины + полный гейт + review/CI/merge | `done` — полный гейт 2192 passed / 2 skipped / 13 deselected; focused 131 passed; peer review PASS после F1–F5; CI зелёный на head `f6f9022b01e9a8b1ac6cc42c62245631690bc6eb` (run `47618309740`, `conclusion=success`); validator APPROVE; architect APPROVE; merge PR #431, head `f6f9022b01e9a8b1ac6cc42c62245631690bc6eb` → `fdea9819d9683164a14776011a7517a8f37313fe` (2026-12-06) | E01 |
 
 ## PR4 — actor routes, клиент, cutover-репетиция (pending)
 
@@ -127,16 +127,16 @@ git status --short
 | 3a | lint/compile/diff | `uv run ruff check backend/app/api/ticker.py backend/app/simulation/engine.py tests/m399` → All checks passed; `compileall` OK; `git diff --check` чист |
 | 3a | гейт / review / CI / merge | полный `bash scripts/check.sh` → 2165 passed, 2 skipped, 13 deselected; независимый peer review → PASS; CI `gate`/`gitleaks`/`pip-audit` success на head; validator APPROVE; merge PR #428, head `f472afd41a06e00d29c5467eb9f20ed711688126` → `74646a1fdcf24b62073130fb9e75f253529d12de` (out-of-scope follow-up по `spec.md` §5.1/table/B3 **закрыт** docs-изменением: 12-сайтовый инвентарь согласован; B3 не закрыт); deploy и production-миграция **не выполнялись** |
 | 3a | head SHA / merge | head `f472afd41a06e00d29c5467eb9f20ed711688126`; merge PR #428 → `74646a1fdcf24b62073130fb9e75f253529d12de` (2026-11-30) |
-| 3 | база / ветка | `main` после PR #430/`74646a1`; ветка `feat/399-pr3-arbiter` (не смержена); head на момент записи `36b88b8ed92d19dd0a69088d2020966300048d7e`; merge SHA нет |
+| 3 | база / ветка | `main` после PR #430/`74646a1`; ветка `feat/399-pr3-arbiter`; head `f6f9022b01e9a8b1ac6cc42c62245631690bc6eb`; merge PR #431 → `fdea9819d9683164a14776011a7517a8f37313fe` (2026-12-06) |
 | 3 | поведение (наблюдено в diff) | `actions/arbiter.py`: `flag_enabled`/`validate_authority`/`stamp_authority`; `enqueue_task`/`activate` проходят authority-check под флагом, receipt-идемпотентность (`get_receipt`/`put_receipt`), `/build` guard+stamp; `ai/worker.py` под флагом ON fail-closed (legacy STARTED не пишется, OFF сохранён); `npc_trips` пропускает незаштампованную AI-задачу под флагом; флаг `world.presence_authority_enabled` дефолт `False` |
 | 3 | B1 (account-wide rotation) | `POST /auth/logout` под флагом ротирует `user.session_generation` и revoke'ит все lease владельца в одной serialized-транзакции; legacy stateless logout при OFF сохранён |
 | 3 | B2 (ticker-flock durable generation) | `ticker.start_tick_driver`: только владелец flock публикует свежую durable `runtime_generation` и инвалидирует прежние; второй worker ничего не инвалидирует; флаг ON |
 | 3 | B3 (account-delete cleanup) | `_delete_user_cascade` FK-safe: presence/participants/events/task-authority/receipts чистятся до bulk-delete `CharacterTask`; B3 закрыт для PR3 |
 | 3 | тесты (наблюдено) | `uv run pytest -q tests/m399 tests/db/test_bootstrap.py tests/m186/test_partnership.py` → 131 passed (113 в `tests/m399` + 18 schema-пинов) |
-| 3 | гейт / review | полный `bash scripts/check.sh` → 2192 passed, 2 skipped, 13 deselected; независимый peer review → PASS после F1–F5; CI зелёный на head `6c2d39918d7a15065b3438d29b0b6ca1354c0c6b` (run `47214005393`, `conclusion=success`); merge **не выполнен**, merge SHA нет |
+| 3 | гейт / review / CI / merge | полный `bash scripts/check.sh` → 2192 passed, 2 skipped, 13 deselected; независимый peer review → PASS после F1–F5; CI зелёный на head `f6f9022b01e9a8b1ac6cc42c62245631690bc6eb` (run `47618309740`, `conclusion=success`); validator APPROVE; architect APPROVE; merge PR #431, head `f6f9022b01e9a8b1ac6cc42c62245631690bc6eb` → `fdea9819d9683164a14776011a7517a8f37313fe` (2026-12-06) |
 | 3–4 | остаток | B4 `blocked`; legacy `/control` → `LEGACY_CONTROL_REMOVED`, death/admin/disable revoke и нормализация B4 — pending; PR4 `pending`; #399 OPEN; deploy/production-миграция не выполнялись |
 
-## Definition of Done (PR3 — flag-gated арбитр; ветка `feat/399-pr3-arbiter`, не смержен)
+## Definition of Done (PR3 — flag-gated арбитр; merged PR #431)
 
 - [x] Scope = diff ветки `feat/399-pr3-arbiter` поверх `main`: `backend/app/actions/{arbiter,lifecycle}.py`, `backend/app/ai/worker.py`, `backend/app/api/{app,ticker}.py`, `backend/app/config/config.py`, `backend/app/external/npc_trips.py`, `tests/m399/{test_arbiter,test_authority_runtime,test_account_deletion,test_dormant_boundary}.py`, docs `specs/032-presence-authority/{spec,plan,tasks}.md`.
 - [x] Арбитр (`actions/arbiter.py`) и authority-check в `enqueue_task`/`activate`/`/build`; receipt-идемпотентность; всё за флагом `world.presence_authority_enabled` (дефолт `False`).
@@ -146,7 +146,7 @@ git status --short
 - [x] B3 закрыт для PR3: account-delete (`_delete_user_cascade`) FK-safe по presence/task-authority children.
 - [x] Focused evidence: `tests/m399` + 2 schema-пина → 131 passed; полный `bash scripts/check.sh` → 2192 passed / 2 skipped / 13 deselected; peer review PASS после F1–F5.
 - [ ] B4 `blocked` (нормализация legacy STARTED/`queued` не сделана); legacy `/control`, death/admin/disable revoke остаются pending; PR4 `pending`.
-- [ ] Merge не выполнен, merge SHA нет; CI зелёный на head `6c2d39918d7a15065b3438d29b0b6ca1354c0c6b` (run `47214005393`, `conclusion=success`); deploy/production-миграция не выполнялись; #399 OPEN.
+- [x] Merge выполнен: PR #431, head `f6f9022b01e9a8b1ac6cc42c62245631690bc6eb` → `fdea9819d9683164a14776011a7517a8f37313fe` (2026-12-06); CI зелёный на head (run `47618309740`, `conclusion=success`); validator APPROVE; architect APPROVE; deploy/production-миграция не выполнялись; #399 OPEN.
 
 ## Definition of Done (PR3a — bounded subdivision, merged PR #428)
 
