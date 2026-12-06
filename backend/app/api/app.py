@@ -208,8 +208,10 @@ def create_app(
     app.add_exception_handler(RequestValidationError, _masked_validation_handler)
 
     # #399 PR3 step 3 (F3): any route that reaches the presence service under
-    # the authority flag must return a clean 409 JSON error instead of a 500
-    # traceback. The domain error carries its own stable code.
+    # the authority flag must return a clean JSON error instead of a 500
+    # traceback. The domain error carries its own stable code AND its own
+    # HTTP status: #399 PR4 A1 honors ``exc.status`` so clock/unavailable
+    # failures surface as 503 while stale/conflict failures stay 409.
     from fastapi.responses import JSONResponse
 
     from app.presence.lease import PresenceError
@@ -217,7 +219,7 @@ def create_app(
     @app.exception_handler(PresenceError)
     async def _presence_error_handler(_request, exc: PresenceError):
         return JSONResponse(
-            status_code=409,
+            status_code=getattr(exc, "status", 409),
             content={"detail": getattr(exc, "code", "presence_error")},
         )
 
@@ -3214,6 +3216,15 @@ def create_app(
     from app.api.creator_routes import register_creator_routes
 
     register_creator_routes(app, settings, session_factory)
+
+    # #399 PR4 A1: presence actor routes — flag-gated. Registered ONLY when
+    # ``world.presence_authority_enabled`` is on; with the flag off the routes
+    # are absent (404) so the legacy surface stays byte-equivalent. The router
+    # copies current_user/db from app.state (assigned above).
+    if settings.world.presence_authority_enabled:
+        from app.api.presence_routes import register_presence_routes
+
+        register_presence_routes(app, settings, session_factory)
 
     # M9 (§77): static web client — served last so API routes win
     from fastapi.responses import FileResponse

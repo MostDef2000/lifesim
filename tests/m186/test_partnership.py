@@ -187,7 +187,8 @@ def test_schema_version_and_tables(world):
     # 020 P3: visual_references — 45 -> 46, deliberate.
     # #398 character_personality + character_personality_presets: 46 -> 48.
     # #399 adds five presence/authority tables: 48 -> 53.
-    assert len(tables) == 53, f"Expected 53 tables, found {len(tables)}"
+    # #399 PR4 A1: presence_runtime_state (runtime generation singleton): 53 -> 54.
+    assert len(tables) == 54, f"Expected 54 tables, found {len(tables)}"
     assert "partnerships" in tables
 
 

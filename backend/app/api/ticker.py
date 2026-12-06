@@ -128,16 +128,22 @@ def _publish_runtime_generation(settings, session_factory) -> str:
     """Publish one fresh durable runtime generation (ticker owner only).
 
     #399 PR3 step 2: the process that owns the ticker flock is the sole
-    runtime authority. In one serialized write transaction it invalidates
-    every row still carrying any prior distinct ``runtime_generation``
-    (never a hardcoded value), committing exactly once. ``serialized()``
-    rolls the whole transaction back on any error, so a failed invalidation
-    leaves no partial rows.
+    runtime authority. In one serialized write transaction it (a) replaces
+    the ``presence_runtime_state`` singleton with the new generation and
+    (b) invalidates every row still carrying any prior distinct
+    ``runtime_generation`` (never a hardcoded value), committing exactly
+    once. ``serialized()`` rolls the whole transaction back on any error, so
+    a failed publish leaves no partial rows. No presence row is required —
+    an empty DB publishes the singleton alone. Idempotent per tick start:
+    the singleton is a single row (id=1), so a repeat publish replaces rather
+    than duplicates.
     """
+    import time
     import uuid
 
     from app.db.models import (
         CharacterPresence,
+        PresenceRuntimeState,
     )
     from app.db.models import (
         WorldClock as WorldClockModel,
@@ -145,6 +151,7 @@ def _publish_runtime_generation(settings, session_factory) -> str:
     from app.presence import lease as presence_lease
 
     new_generation = f"runtime-{uuid.uuid4().hex}"
+    published_at = time.time()
     with session_factory() as session:
         with presence_lease.serialized(session):
             clock_row = (
@@ -155,6 +162,18 @@ def _publish_runtime_generation(settings, session_factory) -> str:
             game_timestamp = (
                 int(clock_row.game_timestamp) if clock_row is not None else 0
             )
+            # (a) Replace the singleton generation (insert on first publish).
+            state_row = session.get(PresenceRuntimeState, 1)
+            if state_row is None:
+                session.add(PresenceRuntimeState(
+                    id=1,
+                    generation=new_generation,
+                    published_at=published_at,
+                ))
+            else:
+                state_row.generation = new_generation
+                state_row.published_at = published_at
+            # (b) Invalidate every prior distinct generation.
             prior_generations = [
                 generation
                 for (generation,) in (
