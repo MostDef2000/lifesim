@@ -4559,6 +4559,10 @@ function refreshTaskPresentationHosts() {
   }
   const placeResult = document.querySelector(".place-scene-act-result");
   if (placeResult) placeResult.replaceChildren(...(rn ? [rn] : []));
+  // #432: the mounted purchase panel derives its state from the adapter.
+  if (purchaseRuntime.host && purchaseRuntime.host.isConnected) {
+    updatePurchasePanel(purchaseRuntime.host);
+  }
 }
 
 /* #304: session teardown — the registry, the pointer, the snapshot, the
@@ -5176,6 +5180,206 @@ function renderHome(homeId, fresh, home) {
         el("a", { href: "#/desire" }, "Цель →"))));
 }
 
+/* ---------- #432: the Place purchase panel (shop, current place) ----------
+   Bounded slice over the REAL task lifecycle: the read-only preview
+   (GET /places/{id}/purchase-preview) supplies price/total/stock and the
+   mount balance fallback; the state machine before -> accepted -> active ->
+   completed|refused is DERIVED from the #304 task-presentation adapter on
+   every patch, never stored as progress and never advanced between polls.
+   No optimistic numbers: the balance is the authoritative character read and
+   the journal only records CONFIRMED terminal transitions. One purchase per
+   press: the shared submission latch plus a nonterminal-task gate. No mode
+   selector and no presence traffic (the PR4 client stays flag-gated; this
+   panel never calls it). */
+const purchaseRuntime = {
+  locId: null,
+  host: null,          // the mounted section (patched in place)
+  taskId: null,        // the accepted BUY_ITEM task tracked by this panel
+  submitting: false,   // the in-flight POST latch
+  refusal: "",         // the POST-level refusal reason (task-level: entry)
+  price: null,
+  total: null,
+  stock: null,
+  previewBalance: null,
+  previewFailed: false,
+  journalKeys: new Set(),  // confirmed lines, appended once
+};
+
+function purchaseTrackedEntry() {
+  if (purchaseRuntime.taskId == null) return null;
+  return taskPresentation.get(String(purchaseRuntime.taskId)) || null;
+}
+
+/* The panel state is a READ of the lifecycle: no acceptance makes it
+   accepted, no detail GET makes it active before the server says active. */
+function purchaseStateOf(entry) {
+  if (purchaseRuntime.refusal) return "refused";
+  if (!entry) return "before";
+  const st = entry.serverStatus;
+  if (st === "completed") return "completed";
+  if (st === "failed" || st === "cancelled") return "refused";
+  if (isActiveTaskStatus(st)) return "active";
+  return "accepted";
+}
+
+function purchaseBalance() {
+  if (S.character && typeof S.character.balance === "number") {
+    return S.character.balance;
+  }
+  return purchaseRuntime.previewBalance;
+}
+
+function purchaseStatusText(state, entry) {
+  if (state === "accepted") return "Запрос принят. Ожидает начала";
+  if (state === "active") return "Покупка выполняется…";
+  if (state === "completed") return "Покупка завершена";
+  if (state === "refused") {
+    const reason = (entry && entry.failureReason) || purchaseRuntime.refusal
+      || "причина не указана";
+    return `Покупка не удалась: ${reason}`;
+  }
+  if (purchaseRuntime.previewFailed) return "Витрина недоступна";
+  if (purchaseRuntime.price == null) return "Витрина загружается…";
+  return "Готово к покупке";
+}
+
+function purchaseJournalKey(state, entry) {
+  if (state === "completed") return `completed:${purchaseRuntime.taskId}`;
+  if (state === "refused") {
+    const reason = (entry && entry.failureReason) || purchaseRuntime.refusal || "";
+    return `refused:${purchaseRuntime.taskId}:${reason}`;
+  }
+  return null;
+}
+
+function purchaseJournalLine(state, entry) {
+  if (state === "completed") {
+    const paid = purchaseRuntime.total == null ? "" : ` · ${purchaseRuntime.total} ₽`;
+    return `Покупка завершена${paid}`;
+  }
+  const reason = (entry && entry.failureReason) || purchaseRuntime.refusal
+    || "причина не указана";
+  return `Покупка не удалась · ${reason}`;
+}
+
+function updatePurchasePanel(host) {
+  const ui = host && host._purchase;
+  if (!ui) return;
+  const entry = purchaseTrackedEntry();
+  const state = purchaseStateOf(entry);
+  host.setAttribute("data-state", state);
+  ui.status.setAttribute("data-state", state);
+  ui.status.textContent = purchaseStatusText(state, entry);
+  ui.price.textContent = purchaseRuntime.price == null
+    ? "—" : `${purchaseRuntime.price} ₽`;
+  ui.total.textContent = purchaseRuntime.total == null
+    ? "—" : `${purchaseRuntime.total} ₽`;
+  const balance = purchaseBalance();
+  ui.balance.textContent = balance == null ? "—" : `${balance} ₽`;
+  const pending = !!entry && !isTerminalTaskStatus(entry.serverStatus);
+  ui.buy.disabled = purchaseRuntime.submitting || pending;
+  const key = purchaseJournalKey(state, entry);
+  if (key && !purchaseRuntime.journalKeys.has(key)) {
+    purchaseRuntime.journalKeys.add(key);
+    ui.journal.append(el("div", { class: "purchase-journal-row" },
+      purchaseJournalLine(state, entry)));
+  }
+}
+
+async function loadPurchasePreview(locId, host) {
+  try {
+    const data = await api(`/places/${locId}/purchase-preview`);
+    if (purchaseRuntime.host !== host || !host.isConnected) return;
+    purchaseRuntime.price = typeof data.price === "number" ? data.price : null;
+    purchaseRuntime.total = typeof data.total === "number" ? data.total : null;
+    purchaseRuntime.stock = typeof data.stock === "number" ? data.stock : null;
+    purchaseRuntime.previewBalance = typeof data.balance === "number"
+      ? data.balance : null;
+    purchaseRuntime.previewFailed = false;
+    updatePurchasePanel(host);
+  } catch (e) {
+    if (purchaseRuntime.host !== host || !host.isConnected) return;
+    purchaseRuntime.previewFailed = true;
+    updatePurchasePanel(host);
+  }
+}
+
+/* The newest BUY_ITEM entry the adapter tracks (the one this panel just
+   accepted): acceptedSequence is monotonic per acceptance. */
+function latestPurchaseEntry() {
+  let best = null;
+  for (const entry of taskPresentation.values()) {
+    if (entry.taskType !== "BUY_ITEM") continue;
+    if (!best || entry.acceptedSequence >= best.acceptedSequence) best = entry;
+  }
+  return best;
+}
+
+function purchasePress(locId) {
+  if (purchaseRuntime.submitting || actionSubmission) return;
+  const entry = purchaseTrackedEntry();
+  if (entry && !isTerminalTaskStatus(entry.serverStatus)) return;  // one per task
+  const ui = purchaseRuntime.host && purchaseRuntime.host._purchase;
+  if (!ui || ui.locId !== locId) return;
+  purchaseRuntime.submitting = true;
+  purchaseRuntime.refusal = "";
+  // The shared action path owns the POST and the session latch (a second
+  // press is a no-op); the panel only ADOPTS the accepted task afterwards.
+  doAction("BUY_ITEM", {}, () => {
+    const accepted = latestPurchaseEntry();
+    if (accepted) purchaseRuntime.taskId = accepted.taskId;
+  }).finally(() => {
+    if (!purchaseTrackedEntry() && taskSubmitFeedback) {
+      purchaseRuntime.refusal = taskSubmitFeedback;
+    }
+    purchaseRuntime.submitting = false;
+    refreshTaskPresentationHosts();
+  });
+}
+
+/* A running BUY_ITEM task (a re-render or a deep link) is adopted instead of
+   offering a doomed second POST: the panel tracks the real task. */
+function purchaseAdoptRunningTask() {
+  if (!latestTaskSnapshot) return;
+  const rows = [...(latestTaskSnapshot.active || []),
+    ...(latestTaskSnapshot.planned || [])];
+  const row = rows.find((t) => t && t.task_type === "BUY_ITEM");
+  const id = row ? taskRowId(row) : null;
+  if (id != null) purchaseRuntime.taskId = id;
+}
+
+function purchasePanelNode(locId) {
+  if (purchaseRuntime.locId !== locId) {
+    purchaseRuntime.taskId = null;
+    purchaseRuntime.refusal = "";
+    purchaseRuntime.journalKeys = new Set();
+  }
+  purchaseRuntime.locId = locId;
+  purchaseAdoptRunningTask();
+  const price = el("span", { id: "purchase-price" }, "—");
+  const total = el("span", { id: "purchase-total" }, "—");
+  const balance = el("span", { id: "purchase-balance" }, "—");
+  const status = el("p", { id: "purchase-status", class: "purchase-status",
+    role: "status", "aria-live": "polite" }, "");
+  const journal = el("div", { id: "purchase-journal", class: "purchase-journal" });
+  const buy = el("button", { type: "button", class: "place-cta purchase-buy",
+    onclick: () => purchasePress(locId) }, "Купить");
+  const host = el("section", { class: "purchase-panel" },
+    el("h3", {}, "Покупка"),
+    el("div", { class: "purchase-row" },
+      el("span", { class: "muted" }, "Цена"), price),
+    el("div", { class: "purchase-row" },
+      el("span", { class: "muted" }, "Итого"), total),
+    el("div", { class: "purchase-row" },
+      el("span", { class: "muted" }, "Баланс"), balance),
+    status, buy, journal);
+  host._purchase = { locId, price, total, balance, status, journal, buy };
+  purchaseRuntime.host = host;
+  updatePurchasePanel(host);
+  loadPurchasePreview(locId, host);
+  return host;
+}
+
 async function viewLocation(locId) {
   navEpoch++;  // #302: every load start is a new navigation generation
   // #312: the scene flight does not survive a place load; mounted URLs
@@ -5430,6 +5634,10 @@ function renderPlace(locId, place, locs, tasksData) {
             el("button", { type: "button", onclick: () => doAction(a) }, label))),
         el("p", { class: "muted place-act-hint" },
           "Кнопка только отправляет запрос — сервер решает, возможно ли это сейчас.")));
+
+    // #432: the shop purchase panel — read-only preview + the lifecycle
+    // panel. Only where a purchase is physically possible: the CURRENT shop.
+    if (place.type === "shop") contextKids.push(purchasePanelNode(locId));
 
     // Free-text action — CURRENT place only. The bar reuses sceneActBar with
     // the SAME submission path (submitSceneAct — the single /scene/act call

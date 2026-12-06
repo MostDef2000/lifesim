@@ -2699,6 +2699,72 @@ def create_app(
             "characters_here": [c.id for c in here],
         }
 
+    @app.get("/places/{loc_id}/purchase-preview")
+    def place_purchase_preview(
+        loc_id: int,
+        user: User = Depends(current_user),
+        session: Session = Depends(db),
+    ):
+        """#432 C1: read-only BUY_ITEM preview for the shop at ``loc_id``.
+
+        Same numbers as the BUY_ITEM validator (app/actions/validators.py)
+        computed WITHOUT any mutation: the validator opens the character
+        account via ``open_account()`` (a write + flush on first use), so
+        this route reads the Account row directly instead. Nothing is
+        written on the happy path or on any error path (no balance, object,
+        task or event change). The panel slice is flag-OFF by contract, so
+        no presence/authority gate is involved.
+        """
+        from app.db.models import Account, Location, Organization, WorldObject
+
+        settings_ = state["settings"]
+        wid = settings_.world.world_id
+        loc = session.get(Location, loc_id)
+        if loc is None or loc.world_id != wid:
+            raise HTTPException(status_code=404, detail="location not found")
+        if loc.type != "shop":
+            raise HTTPException(status_code=422, detail="location is not a shop")
+
+        character = _owned_character_by_user(session, user)
+
+        shop_org = (
+            session.query(Organization)
+            .filter_by(world_id=wid, type="business")
+            .first()
+        )
+        if shop_org is None:
+            raise HTTPException(
+                status_code=422, detail="No business organization for shop"
+            )
+
+        stock_item = (
+            session.query(WorldObject)
+            .filter(
+                WorldObject.world_id == wid,
+                WorldObject.location_id == loc.id,
+                WorldObject.owner_organization_id == shop_org.id,
+                WorldObject.object_type.like("food%"),
+            )
+            .order_by(WorldObject.id)
+            .first()
+        )
+        if stock_item is None:
+            raise HTTPException(status_code=422, detail="Shop has no food stock")
+
+        price = settings_.economy.prices.get(stock_item.object_type, 0)
+        account = (
+            session.query(Account)
+            .filter_by(owner_type="character", owner_id=character.id)
+            .first()
+        )
+        balance = account.balance if account is not None else 0
+        return {
+            "price": price,
+            "total": price,  # quantity 1
+            "balance": balance,
+            "stock": stock_item.quantity,
+        }
+
     @app.get("/characters/{cid}")
     def get_character(cid: str, user: User = Depends(current_user), session: Session = Depends(db)):
         from app.db.models import (
