@@ -3157,6 +3157,11 @@ def create_app(
 
     class DialogueMessageIn(BaseModel):
         content: str
+        # #399 PR4 A2b-2c (C11): flag-ON command-adapter fields. Optional so
+        # flag OFF keeps working byte-for-byte; under the flag ON both are
+        # required (409 authority_required when absent).
+        expected_epoch: int | None = None
+        idempotency_key: str | None = None
 
     def _dialogue_session_owned(session: Session, user: User, session_id: str):
         from app.db.models import DialogueSession
@@ -3220,11 +3225,264 @@ def create_app(
             raise HTTPException(status_code=422, detail="you do not own a living character")
         return character
 
+    def _dialogue_message_fenced(
+        session: Session, user: User, session_id: str, body: DialogueMessageIn,
+    ):
+        """#399 PR4 A2b-2c (C11): flag-ON dialogue external-call fence.
+
+        The LLM transport call is the long external step, so it runs BETWEEN
+        two short ``serialized`` transactions and never inside the SQLite
+        writer transaction:
+
+        * transaction 1 authenticates from the live User, derives the
+          session generation, fences the caller's epoch against the live
+          CharacterPresence and replays a recorded receipt immediately (no
+          provider call). It commits NO player-visible effect.
+        * the reply is prepared (context, history, ``llm_reply``/fallback)
+          with no writer transaction held.
+        * the final transaction rechecks authority (fence + generation), the
+          receipt and the dialogue state, then commits the message exchange,
+          the encounter effect and the success receipt together. A lease
+          revoked while the provider was pending therefore commits NOTHING
+          (no message, no relationship effect, no success receipt) and the
+          request returns 409.
+        """
+        from app.actions import arbiter
+        from app.api.dialogue import (
+            apply_dialogue_encounter,
+            build_context,
+            fallback_reply,
+            llm_reply,
+            safety_check,
+            suggested_responses,
+        )
+        from app.db.models import Character as _C
+        from app.db.models import CharacterPresence, DialogueMessage, DialogueSession
+        from app.presence import lease as _lease
+
+        expected_epoch = body.expected_epoch
+        idempotency_key = body.idempotency_key
+        if expected_epoch is None or idempotency_key is None:
+            raise HTTPException(status_code=409, detail="authority_required")
+        try:
+            expected_epoch = int(expected_epoch)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="bad_expected_epoch")
+        content = body.content or ""
+        error = safety_check(content)
+        if error:
+            raise HTTPException(status_code=422, detail=error)
+        # Capture the scalars the locked work needs while the read
+        # transaction is still live; the request session must be fresh (no
+        # active transaction) to take the write lock, so it is rolled back
+        # and reused for the serialized transactions.
+        user_id = user.id
+        session.rollback()
+        receipt_payload = {
+            "route": "dialogue_message",
+            "session_id": session_id,
+            "content": content,
+        }
+        # ---- short transaction 1: authority + receipt replay ----
+        replayed = None
+        with _lease.serialized(session):
+            live_user = session.get(User, user_id, populate_existing=True)
+            if live_user is None:
+                raise HTTPException(status_code=401, detail="user not found")
+            if live_user.disabled:
+                raise HTTPException(status_code=403, detail="account disabled")
+            session_generation = live_user.session_generation
+            row = (
+                session.query(DialogueSession)
+                .filter_by(id=session_id, user_id=user_id)
+                .first()
+            )
+            if row is None:
+                raise HTTPException(
+                    status_code=404, detail="dialogue session not found")
+            char_id = row.character_id
+            # Fence: the caller's epoch must match the LIVE lease epoch.
+            presence_row = session.get(
+                CharacterPresence, char_id, populate_existing=True)
+            if presence_row is None or \
+                    int(presence_row.epoch) != expected_epoch:
+                raise _lease.PresenceError(
+                    _lease.PRESENCE_STALE, 409, "authority epoch mismatch")
+            authority_now = arbiter.utc_now(None)
+            try:
+                receipt = _lease.get_receipt(
+                    session,
+                    character_id=char_id,
+                    owner_id=user_id,
+                    session_generation=session_generation,
+                    authority_epoch=expected_epoch,
+                    idempotency_key=idempotency_key,
+                    now_utc=authority_now,
+                )
+            except _lease.PresenceError as exc:
+                raise HTTPException(status_code=exc.status, detail=exc.code)
+            if receipt is not None:
+                if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
+                    raise HTTPException(
+                        status_code=409, detail=_lease.COMMAND_CONFLICT)
+                outcome = receipt.get("outcome", {})
+                if "npc_reply" not in outcome:
+                    # A recorded rejection has no reply exchange to replay.
+                    raise HTTPException(
+                        status_code=409, detail="command_rejected")
+                replayed = outcome
+        session.rollback()
+        if replayed is not None:
+            return replayed
+
+        # ---- long external step: prepare the reply WITHOUT the writer lock ----
+        # Nothing is flushed before this point, so the session holds no write
+        # lock (only a WAL read snapshot) while the provider is pending.
+        row = session.get(DialogueSession, session_id)
+        if row is None:
+            raise HTTPException(
+                status_code=404, detail="dialogue session not found")
+        user_char = session.get(_C, row.character_id)
+        npc = session.get(_C, row.npc_id)
+        if npc is None or not npc.alive or user_char is None or not user_char.alive:
+            raise HTTPException(
+                status_code=422, detail="dialogue participants must be alive")
+        context = build_context(session, row.world_id, user_char, npc)
+        # The request's own user message is not flushed yet: history is the
+        # stored exchange plus the message being answered (same order the
+        # legacy path gets after its flush).
+        history = [
+            {"sender": m.sender, "content": m.content}
+            for m in session.query(DialogueMessage)
+            .filter_by(session_id=row.id)
+            .order_by(DialogueMessage.id)
+            .all()
+        ]
+        history.append({"sender": "user", "content": content})
+        reply = llm_reply(
+            session, state["settings"], row.world_id, row, history, context,
+            content,
+        )
+        if reply is None:
+            source = "fallback"
+            reply = fallback_reply(context, user_char.first_name)
+        else:
+            source = "llm"
+        suggestions = suggested_responses(context)
+        session.rollback()
+
+        # ---- short transaction 2: recheck authority, commit atomically ----
+        result = None
+        with _lease.serialized(session):
+            live_user = session.get(User, user_id, populate_existing=True)
+            if live_user is None:
+                raise HTTPException(status_code=401, detail="user not found")
+            if live_user.disabled:
+                raise HTTPException(status_code=403, detail="account disabled")
+            session_generation = live_user.session_generation
+            locked_row = session.get(
+                DialogueSession, session_id, populate_existing=True)
+            if locked_row is None or locked_row.user_id != user_id:
+                raise HTTPException(
+                    status_code=404, detail="dialogue session not found")
+            locked_char = session.get(
+                _C, locked_row.character_id, populate_existing=True)
+            locked_npc = session.get(
+                _C, locked_row.npc_id, populate_existing=True)
+            if locked_npc is None or not locked_npc.alive or \
+                    locked_char is None or not locked_char.alive:
+                raise HTTPException(
+                    status_code=422,
+                    detail="dialogue participants must be alive")
+            # Re-fence against LIVE presence: a revocation that committed
+            # while the provider was pending must fail here, before any
+            # message/effect/receipt write.
+            presence_row = session.get(
+                CharacterPresence, locked_row.character_id,
+                populate_existing=True,
+            )
+            if presence_row is None or \
+                    int(presence_row.epoch) != expected_epoch:
+                raise _lease.PresenceError(
+                    _lease.PRESENCE_STALE, 409, "authority epoch mismatch")
+            authority_now = arbiter.utc_now(None)
+            try:
+                receipt = _lease.get_receipt(
+                    session,
+                    character_id=locked_row.character_id,
+                    owner_id=user_id,
+                    session_generation=session_generation,
+                    authority_epoch=expected_epoch,
+                    idempotency_key=idempotency_key,
+                    now_utc=authority_now,
+                )
+            except _lease.PresenceError as exc:
+                raise HTTPException(status_code=exc.status, detail=exc.code)
+            if receipt is not None:
+                # A concurrent duplicate committed while this provider call
+                # was pending: replay it and commit NO second exchange.
+                if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
+                    raise HTTPException(
+                        status_code=409, detail=_lease.COMMAND_CONFLICT)
+                outcome = receipt.get("outcome", {})
+                if "npc_reply" not in outcome:
+                    raise HTTPException(
+                        status_code=409, detail="command_rejected")
+                result = outcome
+            else:
+                now_ts = _world_now(session)
+                session.add(DialogueMessage(
+                    session_id=locked_row.id, sender="user", content=content,
+                    source="user", game_timestamp=now_ts,
+                ))
+                session.flush()
+                # Encounter affection runs on the flushed user message (the
+                # hook excludes this session's latest row), exactly like the
+                # legacy single-transaction path.
+                relationship_effect, relationship_formed, relationship_band_changed = (
+                    apply_dialogue_encounter(
+                        session, locked_row.world_id, locked_row, now_ts,
+                        state["settings"],
+                    )
+                )
+                session.add(DialogueMessage(
+                    session_id=locked_row.id, sender="npc", content=reply,
+                    suggested_responses=suggestions, source=source,
+                    game_timestamp=now_ts,
+                ))
+                result = {
+                    "npc_reply": reply,
+                    "suggested_responses": suggestions,
+                    "session_id": locked_row.id,
+                    "source": source,
+                    "relationship_effect": relationship_effect,
+                    "relationship_formed": relationship_formed,
+                    "relationship_band_changed": relationship_band_changed,
+                }
+                try:
+                    _lease.put_receipt(
+                        session,
+                        character_id=locked_row.character_id,
+                        owner_id=user_id,
+                        session_generation=session_generation,
+                        authority_epoch=expected_epoch,
+                        idempotency_key=idempotency_key,
+                        payload=receipt_payload,
+                        outcome=result,
+                        now_utc=authority_now,
+                    )
+                except _lease.PresenceError as exc:
+                    raise HTTPException(status_code=exc.status, detail=exc.code)
+        session.commit()
+        return result
+
     @app.post("/dialogue/{session_id}/message")
     def dialogue_message(
         session_id: str, body: DialogueMessageIn,
         user: User = Depends(current_user), session: Session = Depends(db),
     ):
+        if state["settings"].world.presence_authority_enabled:
+            return _dialogue_message_fenced(session, user, session_id, body)
         from app.api.dialogue import (
             build_context,
             fallback_reply,
@@ -3897,18 +4155,148 @@ def create_app(
 
     @app.post("/market/offers/{offer_id}/buy")
     def market_buy(
-        offer_id: int, session: Session = Depends(db),
+        offer_id: int, payload: dict = None, session: Session = Depends(db),
         user: User = Depends(current_user),
     ):
-        """012 (§74, R2-R3): buy — ledger + ownership, atomic."""
+        """012 (§74, R2-R3): buy — ledger + ownership, atomic.
+
+        #399 PR4 A2b-2b: under ``world.presence_authority_enabled`` this is an
+        authoritative direct-write adapter on the same fence+receipt contract
+        as POST /actions (A2a), the A2b-1 command routes and POST /wear
+        (A2b-2a). The body carries the caller's live fencing epoch
+        (``expected_epoch``) and a stable ``idempotency_key``; without them the
+        route rejects instead of buying without a lease. A same-key retry
+        replays the recorded outcome instead of buying again. Flag OFF keeps
+        the legacy path byte-for-byte (the extra body fields are ignored).
+        """
         from app.market.marketplace import MarketError, buy_offer
 
+        data = payload or {}
         char = session.query(Character).filter_by(
             user_id=user.id,
             world_id=state["settings"].world.world_id,
         ).first()
         if char is None:
             raise HTTPException(status_code=409, detail="no character")
+
+        if state["settings"].world.presence_authority_enabled:
+            from app.actions import arbiter
+            from app.db.models import CharacterPresence, MarketOffer
+            from app.presence import lease as _lease
+
+            expected_epoch = data.get("expected_epoch")
+            idempotency_key = data.get("idempotency_key")
+            if expected_epoch is None or idempotency_key is None:
+                raise HTTPException(status_code=409, detail="authority_required")
+            try:
+                expected_epoch = int(expected_epoch)
+            except (TypeError, ValueError):
+                raise HTTPException(
+                    status_code=422, detail="bad_expected_epoch")
+            # Capture the scalars the locked work needs while the read
+            # transaction is still live; the request session must be fresh
+            # (no active transaction) to take the write lock, so it is rolled
+            # back and reused for the serialized transaction.
+            user_id = user.id
+            char_id = char.id
+            world_id = state["settings"].world.world_id
+            session.rollback()
+            # Fence check, receipt read, buy mutation and receipt write share
+            # ONE ``serialized`` transaction on the request session; exactly
+            # one commit follows the block. The write lock held for the whole
+            # block is the concurrency guarantee: no other writer can record a
+            # receipt between our read and write.
+            result = None
+            with _lease.serialized(session):
+                live_user = session.get(User, user_id)
+                if live_user is None:
+                    raise HTTPException(status_code=401, detail="user not found")
+                if live_user.disabled:
+                    raise HTTPException(status_code=403, detail="account disabled")
+                session_generation = live_user.session_generation
+                locked_char = session.get(Character, char_id)
+                if locked_char is None:
+                    raise HTTPException(status_code=409, detail="no character")
+                # Fence: the caller's epoch must match the LIVE lease epoch.
+                presence_row = session.get(CharacterPresence, char_id)
+                if presence_row is None or \
+                        int(presence_row.epoch) != expected_epoch:
+                    raise _lease.PresenceError(
+                        _lease.PRESENCE_STALE, 409, "authority epoch mismatch"
+                    )
+                authority_now = arbiter.utc_now(None)
+                # The receipt is keyed on the STABLE command intent (route,
+                # character, offer), never on the purchased state: a retry
+                # with the same key replays the recorded outcome instead of
+                # buying a second time.
+                receipt_payload = {
+                    "route": "market_buy",
+                    "character_id": locked_char.id,
+                    "offer_id": offer_id,
+                }
+                try:
+                    receipt = _lease.get_receipt(
+                        session,
+                        character_id=locked_char.id,
+                        owner_id=user_id,
+                        session_generation=session_generation,
+                        authority_epoch=expected_epoch,
+                        idempotency_key=idempotency_key,
+                        now_utc=authority_now,
+                    )
+                except _lease.PresenceError as exc:
+                    raise HTTPException(status_code=exc.status, detail=exc.code)
+                if receipt is not None:
+                    if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
+                        raise HTTPException(
+                            status_code=409, detail=_lease.COMMAND_CONFLICT
+                        )
+                    outcome = receipt.get("outcome", {})
+                    replayed_id = outcome.get("offer_id")
+                    replayed = (
+                        session.get(MarketOffer, replayed_id)
+                        if replayed_id is not None else None
+                    )
+                    if replayed is None:
+                        raise HTTPException(
+                            status_code=409, detail="command_rejected"
+                        )
+                    result = {
+                        "offer_id": replayed.id,
+                        "status": replayed.status,
+                    }
+                else:
+                    try:
+                        offer = buy_offer(
+                            session, world_id, _world_now(session),
+                            locked_char, offer_id,
+                        )
+                    except MarketError as exc:
+                        raise HTTPException(
+                            status_code=exc.status, detail=exc.code)
+                    try:
+                        _lease.put_receipt(
+                            session,
+                            character_id=locked_char.id,
+                            owner_id=user_id,
+                            session_generation=session_generation,
+                            authority_epoch=expected_epoch,
+                            idempotency_key=idempotency_key,
+                            payload=receipt_payload,
+                            outcome={
+                                "offer_id": offer.id,
+                                "object_id": offer.object_id,
+                                "balance_delta": -offer.price,
+                            },
+                            now_utc=authority_now,
+                        )
+                    except _lease.PresenceError as exc:
+                        raise HTTPException(status_code=exc.status, detail=exc.code)
+                    result = {"offer_id": offer.id, "status": offer.status}
+            session.commit()
+            return result
+
+        # Flag OFF: the legacy path, byte-for-byte unchanged.
         try:
             offer = buy_offer(
                 session, state["settings"].world.world_id,
@@ -4182,8 +4570,18 @@ def create_app(
         payload: dict = None, session: Session = Depends(db),
         user: User = Depends(current_user),
     ):
-        """018 (§28): toggle worn on own wearable item."""
-        from app.social.clothing import WearError, toggle_wear
+        """018 (§28): toggle worn on own wearable item.
+
+        #399 PR4 A2b-2a: under ``world.presence_authority_enabled`` this is an
+        authoritative direct-write adapter on the same fence+receipt contract
+        as POST /actions (A2a) and the A2b-1 command routes. The body carries
+        the caller's live fencing epoch (``expected_epoch``) and a stable
+        ``idempotency_key``; without them the route rejects instead of
+        toggling without a lease. A same-key retry replays the recorded
+        outcome instead of toggling the item back. Flag OFF keeps the legacy
+        path byte-for-byte (the extra body fields are ignored).
+        """
+        from app.social.clothing import SLOT_MAP, WearError, toggle_wear
 
         data = payload or {}
         char = session.query(Character).filter_by(
@@ -4196,6 +4594,123 @@ def create_app(
             object_id = int(data.get("object_id", 0))
         except (TypeError, ValueError):
             raise HTTPException(status_code=422, detail="bad_object_id")
+
+        if state["settings"].world.presence_authority_enabled:
+            from app.actions import arbiter
+            from app.db.models import CharacterPresence, WorldObject
+            from app.presence import lease as _lease
+
+            expected_epoch = data.get("expected_epoch")
+            idempotency_key = data.get("idempotency_key")
+            if expected_epoch is None or idempotency_key is None:
+                raise HTTPException(status_code=409, detail="authority_required")
+            try:
+                expected_epoch = int(expected_epoch)
+            except (TypeError, ValueError):
+                raise HTTPException(
+                    status_code=422, detail="bad_expected_epoch")
+            # Capture the scalars the locked work needs while the read
+            # transaction is still live; the request session must be fresh
+            # (no active transaction) to take the write lock, so it is rolled
+            # back and reused for the serialized transaction.
+            user_id = user.id
+            char_id = char.id
+            world_id = state["settings"].world.world_id
+            session.rollback()
+            # Fence check, receipt read, wear mutation and receipt write share
+            # ONE ``serialized`` transaction on the request session; exactly
+            # one commit follows the block. The write lock held for the whole
+            # block is the concurrency guarantee: no other writer can record a
+            # receipt between our read and write.
+            result = None
+            with _lease.serialized(session):
+                live_user = session.get(User, user_id)
+                if live_user is None:
+                    raise HTTPException(status_code=401, detail="user not found")
+                if live_user.disabled:
+                    raise HTTPException(status_code=403, detail="account disabled")
+                session_generation = live_user.session_generation
+                locked_char = session.get(Character, char_id)
+                if locked_char is None:
+                    raise HTTPException(status_code=409, detail="no character")
+                # Fence: the caller's epoch must match the LIVE lease epoch.
+                presence_row = session.get(CharacterPresence, char_id)
+                if presence_row is None or \
+                        int(presence_row.epoch) != expected_epoch:
+                    raise _lease.PresenceError(
+                        _lease.PRESENCE_STALE, 409, "authority epoch mismatch"
+                    )
+                authority_now = arbiter.utc_now(None)
+                # The receipt is keyed on the STABLE command intent (route,
+                # character, item), never on the toggled state: a retry with
+                # the same key replays the recorded outcome instead of
+                # toggling the item back.
+                receipt_payload = {
+                    "route": "wear",
+                    "character_id": locked_char.id,
+                    "object_id": object_id,
+                }
+                try:
+                    receipt = _lease.get_receipt(
+                        session,
+                        character_id=locked_char.id,
+                        owner_id=user_id,
+                        session_generation=session_generation,
+                        authority_epoch=expected_epoch,
+                        idempotency_key=idempotency_key,
+                        now_utc=authority_now,
+                    )
+                except _lease.PresenceError as exc:
+                    raise HTTPException(status_code=exc.status, detail=exc.code)
+                if receipt is not None:
+                    if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
+                        raise HTTPException(
+                            status_code=409, detail=_lease.COMMAND_CONFLICT
+                        )
+                    outcome = receipt.get("outcome", {})
+                    if "wear" not in outcome:
+                        # A recorded rejection (e.g. the item was not
+                        # wearable) has no toggled state to replay.
+                        raise HTTPException(
+                            status_code=409, detail="command_rejected"
+                        )
+                    replayed_obj = session.get(WorldObject, outcome["wear"])
+                    result = {
+                        "object_id": outcome["wear"],
+                        "slot": (
+                            SLOT_MAP.get(replayed_obj.object_type)
+                            if replayed_obj is not None else None
+                        ),
+                        "worn": bool(outcome.get("worn")),
+                    }
+                else:
+                    try:
+                        result = toggle_wear(
+                            session, world_id, locked_char.id, object_id)
+                    except WearError as exc:
+                        raise HTTPException(
+                            status_code=exc.status, detail=exc.code)
+                    try:
+                        _lease.put_receipt(
+                            session,
+                            character_id=locked_char.id,
+                            owner_id=user_id,
+                            session_generation=session_generation,
+                            authority_epoch=expected_epoch,
+                            idempotency_key=idempotency_key,
+                            payload=receipt_payload,
+                            outcome={
+                                "wear": object_id,
+                                "worn": bool(result["worn"]),
+                            },
+                            now_utc=authority_now,
+                        )
+                    except _lease.PresenceError as exc:
+                        raise HTTPException(status_code=exc.status, detail=exc.code)
+            session.commit()
+            return result
+
+        # Flag OFF: the legacy path, byte-for-byte unchanged.
         try:
             result = toggle_wear(
                 session, state["settings"].world.world_id, char.id,
