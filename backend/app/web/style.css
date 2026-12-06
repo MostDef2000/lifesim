@@ -3992,6 +3992,91 @@ button.danger:hover { background: #93301f; }
   .appearance-game-shell .world-pill a { min-width: 0; }
 }
 
+/* #399 PR4 A4: presence connection status. One small fixed chip, exactly one
+   state class at a time (connected / disconnected / reconnecting). Hidden
+   with the flag OFF because the client never renders the node then. */
+.presence-status {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  z-index: 10;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.4;
+  background: var(--panel);
+  color: var(--dim);
+  border: 1px solid var(--line);
+  pointer-events: none;
+}
+.presence-status.presence-connected {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+.presence-status.presence-disconnected {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+.presence-status.presence-reconnecting {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+/* #432: the Place purchase panel (shop, current place). Inserted BEFORE the
+   #175 conn-banner tail block — the append-only tail convention keeps
+   .conn-banner.hidden as the file's last rule. No new token mirrors. */
+.purchase-panel {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.purchase-panel h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+.purchase-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 0;
+  font-size: 14px;
+}
+.purchase-status {
+  margin: 8px 0;
+  font-size: 13px;
+  color: var(--dim);
+}
+.purchase-panel[data-state="accepted"] .purchase-status,
+.purchase-panel[data-state="active"] .purchase-status {
+  color: var(--accent);
+}
+.purchase-panel[data-state="completed"] .purchase-status {
+  color: var(--ok);
+}
+.purchase-panel[data-state="refused"] .purchase-status {
+  color: var(--warn);
+}
+.purchase-buy {
+  margin-top: 4px;
+}
+.purchase-buy[disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+.purchase-journal {
+  margin-top: 8px;
+  display: grid;
+  gap: 4px;
+}
+.purchase-journal-row {
+  padding-top: 4px;
+  border-top: 1px dashed var(--line);
+  font-size: 13px;
+  color: var(--dim);
+}
+
 /* #175: connection banner — persistent offline signal driven by consecutive
    pollEvents failures (WS close is routine on navigation, never drives it).
    Warm-warn family on the dark panel bg; fixed top-center, below nothing —

@@ -862,6 +862,17 @@ class CharacterCommandReceipt(Base):
     )
 
 
+# #399 PR4 A1: durable runtime-generation singleton. ONE row (id=1) holds the
+# currently published runtime generation; the ticker flock owner is the only
+# writer (ticker._publish_runtime_generation). Additive only: create_all
+# creates it; no alembic, no ALTER of existing tables, no data backfill.
+class PresenceRuntimeState(Base):
+    __tablename__ = "presence_runtime_state"
+    id = Column(Integer, primary_key=True)  # singleton: always 1
+    generation = Column(String, nullable=False)  # published runtime generation
+    published_at = Column(Float, nullable=False)  # UTC seconds
+
+
 def create_engine_factory(settings: Settings):
     engine = create_engine(
         f"sqlite:///{settings.persistence.db_path}",

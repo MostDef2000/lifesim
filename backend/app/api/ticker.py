@@ -42,6 +42,31 @@ _TICK_LOCK_FD = None
 _STEPPED_INFO = "ticker.step_world_live_in_session.stepped"
 
 
+def _live_presence_holds(session) -> bool:
+    """#399 PR4 A3b (C3): any live PRESENT lease in this world?
+
+    Live means PRESENT with a real-time TTL in the future of the presence
+    clock (the same clock the lease service uses). Read-only; the caller
+    owns the transaction.
+    """
+    from app.actions import arbiter
+    from app.db.models import CharacterPresence
+    from app.presence import lease as presence_lease
+
+    now = arbiter.utc_now(None)
+    return (
+        session.query(CharacterPresence)
+        .filter(
+            CharacterPresence.state == presence_lease.STATE_PRESENT,
+            CharacterPresence.expires_at.isnot(None),
+            CharacterPresence.expires_at > now,
+        )
+        .first()
+        is not None
+    )
+
+
+
 def step_world_live_in_session(session, settings, carry: float) -> float:
     """Run one live tick body on a caller-owned session; return the carry.
 
@@ -61,8 +86,18 @@ def step_world_live_in_session(session, settings, carry: float) -> float:
         .filter_by(world_id=world_id)
         .first()
     )
-    if row is None or bool(row.is_paused):
-        return carry  # paused: skip ticking, keep the task alive
+    if row is None:
+        return carry
+    if bool(row.is_paused):
+        # #399 PR4 A3b (C3/A02/A09): under presence authority the pause only
+        # holds while a live PRESENT lease exists (real-time TTL). After the
+        # last leave or a real-time expiry the next tick resumes AI even
+        # though WorldClock.is_paused is set. Flag OFF keeps the legacy skip.
+        if (
+            not settings.world.presence_authority_enabled
+            or _live_presence_holds(session)
+        ):
+            return carry  # paused: skip ticking, keep the task alive
     due = carry + float(row.time_scale) * (
         settings.world.live_tick_interval_s / 60.0
     )
@@ -94,9 +129,21 @@ def step_world_live(session_factory, settings, carry: float) -> float:
     Legacy wrapper: opens the session, runs step_world_live_in_session and
     commits exactly once on the successful tick path (pause / sub-minute
     no-ops commit nothing).
+
+    #399 PR4 A3a: with ``presence_authority_enabled`` ON the tick takes
+    SQLite's write lock (``BEGIN IMMEDIATE``) BEFORE its first read, so the
+    live tick and presence writers serialize on one transaction. The tick
+    body runs inside that transaction and never re-enters ``serialized()``.
+    Flag OFF keeps the legacy plain-session path unchanged.
     """
     with session_factory() as session:
-        result = step_world_live_in_session(session, settings, carry)
+        if settings.world.presence_authority_enabled:
+            from app.presence import lease as presence_lease
+
+            with presence_lease.serialized(session):
+                result = step_world_live_in_session(session, settings, carry)
+        else:
+            result = step_world_live_in_session(session, settings, carry)
         if session.info.pop(_STEPPED_INFO, False):
             session.commit()
         return result
@@ -128,16 +175,22 @@ def _publish_runtime_generation(settings, session_factory) -> str:
     """Publish one fresh durable runtime generation (ticker owner only).
 
     #399 PR3 step 2: the process that owns the ticker flock is the sole
-    runtime authority. In one serialized write transaction it invalidates
-    every row still carrying any prior distinct ``runtime_generation``
-    (never a hardcoded value), committing exactly once. ``serialized()``
-    rolls the whole transaction back on any error, so a failed invalidation
-    leaves no partial rows.
+    runtime authority. In one serialized write transaction it (a) replaces
+    the ``presence_runtime_state`` singleton with the new generation and
+    (b) invalidates every row still carrying any prior distinct
+    ``runtime_generation`` (never a hardcoded value), committing exactly
+    once. ``serialized()`` rolls the whole transaction back on any error, so
+    a failed publish leaves no partial rows. No presence row is required —
+    an empty DB publishes the singleton alone. Idempotent per tick start:
+    the singleton is a single row (id=1), so a repeat publish replaces rather
+    than duplicates.
     """
+    import time
     import uuid
 
     from app.db.models import (
         CharacterPresence,
+        PresenceRuntimeState,
     )
     from app.db.models import (
         WorldClock as WorldClockModel,
@@ -145,6 +198,7 @@ def _publish_runtime_generation(settings, session_factory) -> str:
     from app.presence import lease as presence_lease
 
     new_generation = f"runtime-{uuid.uuid4().hex}"
+    published_at = time.time()
     with session_factory() as session:
         with presence_lease.serialized(session):
             clock_row = (
@@ -155,6 +209,18 @@ def _publish_runtime_generation(settings, session_factory) -> str:
             game_timestamp = (
                 int(clock_row.game_timestamp) if clock_row is not None else 0
             )
+            # (a) Replace the singleton generation (insert on first publish).
+            state_row = session.get(PresenceRuntimeState, 1)
+            if state_row is None:
+                session.add(PresenceRuntimeState(
+                    id=1,
+                    generation=new_generation,
+                    published_at=published_at,
+                ))
+            else:
+                state_row.generation = new_generation
+                state_row.published_at = published_at
+            # (b) Invalidate every prior distinct generation.
             prior_generations = [
                 generation
                 for (generation,) in (
