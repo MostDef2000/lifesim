@@ -3992,6 +3992,36 @@ button.danger:hover { background: #93301f; }
   .appearance-game-shell .world-pill a { min-width: 0; }
 }
 
+/* #399 PR4 A4: presence connection status. One small fixed chip, exactly one
+   state class at a time (connected / disconnected / reconnecting). Hidden
+   with the flag OFF because the client never renders the node then. */
+.presence-status {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  z-index: 10;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.4;
+  background: var(--panel);
+  color: var(--dim);
+  border: 1px solid var(--line);
+  pointer-events: none;
+}
+.presence-status.presence-connected {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+.presence-status.presence-disconnected {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+.presence-status.presence-reconnecting {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
 /* #175: connection banner — persistent offline signal driven by consecutive
    pollEvents failures (WS close is routine on navigation, never drives it).
    Warm-warn family on the dark panel bg; fixed top-center, below nothing —

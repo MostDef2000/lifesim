@@ -119,6 +119,9 @@ function resetGameUiContext() {
   // transport dies, the stream state resets, the listeners invalidate
   // (logout / 401 / character switch start a clean feed).
   worldFeedController.teardown();
+  // #399 PR4 A4: the presence client dies with the session (timers, retry,
+  // indicator) — a new session joins fresh.
+  presenceStop();
 }
 
 /* ---------- helpers ---------- */
@@ -2132,6 +2135,7 @@ function hydrateWorldClock() {
     if (!world || S.world || S.user !== user || !S.character
       || S.character.id !== charId) return;
     S.world = world;
+    presenceReconcile();  // #399 PR4 A4: the flag rides the world snapshot
     const clock = document.getElementById("clock");
     if (clock) clock.textContent = dayTime(world.game_timestamp);
   }, () => {
@@ -2344,6 +2348,7 @@ async function viewWorld() {
       S.world = world;
       S.weather = weather;
     }
+    presenceReconcile();  // #399 PR4 A4: ON→OFF cutover stops presence here
     S.character = { ...S.character, ...me };
     // #302: Place → World return — restore the focus the world view had
     // when the place was entered, through the EXISTING manual-focus
@@ -6210,6 +6215,7 @@ async function pollEvents() {
       const clock = document.getElementById("clock");
       if (clock) clock.textContent = dayTime(world.game_timestamp);
     }
+    presenceReconcile();  // #399 PR4 A4: the poll observes flag flips too
     // #312: reconcile the scene cache against the fresh publish (identity +
     // context key), then patch the mounted place stage IN PLACE — a tick
     // never generates (no POST from the poll path).
@@ -6508,6 +6514,184 @@ function connectWs() {
   ws.onopen = () => { S.wsTries = 0; sendWsCursor(); };
   S.ws = ws;
   armHelloDeadline(ws);  // #258: the 5s hello window starts when the connect is initiated
+}
+
+/* ---------- #399 PR4 A4: client presence (heartbeat + reconnect) ----------
+   The client half of the presence authority, gated on the additive /world
+   flag S.world.presence_authority_enabled:
+   - join once with a stable per-tab client instance id and keep the issued
+     authority epoch;
+   - heartbeat every PRESENCE_HEARTBEAT_MS while PRESENT (server lease TTL is
+     45 s);
+   - a failed join/heartbeat marks the link disconnected and retries within
+     one heartbeat interval; recovery resumes ONLY the presence handshake
+     (join/heartbeat) — a mutating /actions or /scene/act request is never
+     replayed;
+   - #presence-status carries exactly one state class at a time.
+   Flag OFF: zero /presence/* traffic and no indicator (legacy surface
+   unchanged). */
+const PRESENCE_HEARTBEAT_MS = 10000;
+
+const presenceClient = {
+  instanceId: null,   // stable per tab
+  generation: 0,      // voids in-flight continuations across stop/start
+  enabled: false,     // the current world snapshot says the flag is ON
+  joined: false,
+  epoch: null,        // authority epoch issued by join
+  characterId: null,
+  interval: null,     // heartbeat cadence
+  retry: null,        // one reconnect retry timer
+  inFlight: false,    // one presence request at a time
+  indicator: null,    // #presence-status node
+};
+
+function presenceInstanceId() {
+  if (!presenceClient.instanceId) {
+    presenceClient.instanceId = "tab-" + Date.now().toString(36) + "-"
+      + Math.random().toString(36).slice(2);
+  }
+  return presenceClient.instanceId;
+}
+
+function presenceFlagOn() {
+  return !!(S.world && S.world.presence_authority_enabled);
+}
+
+function presenceIndicatorState(state) {
+  const node = presenceClient.indicator;
+  if (!node) return;
+  node.className = "presence-status presence-" + state;
+  node.textContent = state === "connected" ? "Присутствие: в мире"
+    : state === "reconnecting" ? "Присутствие: переподключение…"
+      : "Присутствие: нет связи";
+}
+
+function presenceShowIndicator() {
+  if (presenceClient.indicator) return presenceClient.indicator;
+  const node = el("div", { id: "presence-status",
+    class: "presence-status presence-reconnecting", role: "status" },
+    "Присутствие: переподключение…");
+  document.body.append(node);
+  presenceClient.indicator = node;
+  return node;
+}
+
+function presenceHideIndicator() {
+  const node = presenceClient.indicator;
+  presenceClient.indicator = null;
+  if (node) node.remove();
+}
+
+/* Stop every presence timer/request continuation and drop the indicator.
+   Idempotent: a second call is harmless. */
+function presenceStop() {
+  presenceClient.generation += 1;
+  if (presenceClient.interval != null) {
+    clearInterval(presenceClient.interval);
+    presenceClient.interval = null;
+  }
+  if (presenceClient.retry != null) {
+    clearTimeout(presenceClient.retry);
+    presenceClient.retry = null;
+  }
+  presenceClient.enabled = false;
+  presenceClient.joined = false;
+  presenceClient.epoch = null;
+  presenceClient.characterId = null;
+  presenceClient.inFlight = false;
+  presenceHideIndicator();
+}
+
+function presenceArmRetry(gen) {
+  if (presenceClient.retry != null) return;
+  presenceClient.retry = setTimeout(() => {
+    presenceClient.retry = null;
+    if (presenceClient.generation !== gen || !presenceClient.enabled) return;
+    if (presenceClient.joined) presenceHeartbeat(true);
+    else presenceJoin();
+  }, PRESENCE_HEARTBEAT_MS);
+}
+
+async function presenceJoin() {
+  if (!presenceClient.enabled || presenceClient.inFlight) return;
+  const gen = presenceClient.generation;
+  presenceClient.inFlight = true;
+  presenceShowIndicator();
+  presenceIndicatorState("reconnecting");
+  try {
+    const r = await api("/presence/join", { method: "POST", body: {
+      character_id: presenceClient.characterId,
+      client_instance_id: presenceInstanceId(),
+    } });
+    if (presenceClient.generation !== gen || !presenceClient.enabled) return;
+    presenceClient.joined = true;
+    presenceClient.epoch = r && r.authority_epoch;
+    presenceIndicatorState("connected");
+    if (presenceClient.interval == null) {
+      presenceClient.interval = setInterval(presenceHeartbeat, PRESENCE_HEARTBEAT_MS);
+    }
+  } catch (e) {
+    if (presenceClient.generation !== gen || !presenceClient.enabled) return;
+    if (e && e.status === 404) { presenceStop(); return; }
+    presenceClient.joined = false;
+    presenceIndicatorState("disconnected");
+    presenceArmRetry(gen);
+  } finally {
+    if (presenceClient.generation === gen) presenceClient.inFlight = false;
+  }
+}
+
+async function presenceHeartbeat(isRetry) {
+  if (!presenceClient.enabled || !presenceClient.joined) return;
+  if (presenceClient.inFlight) return;
+  const gen = presenceClient.generation;
+  presenceClient.inFlight = true;
+  if (isRetry) presenceIndicatorState("reconnecting");
+  try {
+    await api("/presence/heartbeat", { method: "POST", body: {
+      character_id: presenceClient.characterId,
+      client_instance_id: presenceInstanceId(),
+      authority_epoch: presenceClient.epoch,
+    } });
+    if (presenceClient.generation !== gen || !presenceClient.enabled) return;
+    if (presenceClient.retry != null) {
+      clearTimeout(presenceClient.retry);
+      presenceClient.retry = null;
+    }
+    presenceIndicatorState("connected");
+  } catch (e) {
+    if (presenceClient.generation !== gen || !presenceClient.enabled) return;
+    // 404 = the presence routes are unmounted (the flag is OFF server-side):
+    // that is the cutover signal, not a transport failure — stop until /world
+    // says ON again instead of retrying against a dead route.
+    if (e && e.status === 404) { presenceStop(); return; }
+    // A stale epoch cannot be renewed with the old token: the retry re-joins
+    // (still presence-only traffic, never a mutation replay).
+    if (e && e.status === 409) presenceClient.joined = false;
+    presenceIndicatorState("disconnected");
+    presenceArmRetry(gen);
+  } finally {
+    if (presenceClient.generation === gen) presenceClient.inFlight = false;
+  }
+}
+
+/* Reconcile the presence client against the current world snapshot: start on
+   the first flag-ON world of the session, stop the moment the flag flips OFF. */
+function presenceReconcile() {
+  const on = presenceFlagOn() && !!S.user && !!S.character;
+  if (!on) {
+    if (presenceClient.enabled || presenceClient.indicator
+      || presenceClient.interval != null || presenceClient.retry != null) {
+      presenceStop();
+    }
+    return;
+  }
+  if (presenceClient.enabled && presenceClient.characterId === S.character.id) return;
+  presenceStop();
+  presenceClient.enabled = true;
+  presenceClient.characterId = S.character.id;
+  presenceShowIndicator();
+  presenceJoin();
 }
 
 /* ---------- chat (§77, #88 Dialogue alpha) ---------- */

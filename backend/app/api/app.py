@@ -2515,6 +2515,10 @@ def create_app(
             "population": population,
             "time_scale": clock.time_scale if clock else 1.0,
             "is_paused": bool(clock.is_paused) if clock else False,
+            # #399 PR4 A4: additive flag the web client gates presence on.
+            "presence_authority_enabled": bool(
+                state["settings"].world.presence_authority_enabled
+            ),
         }
 
     @app.get("/world/events")

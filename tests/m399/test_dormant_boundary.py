@@ -26,6 +26,8 @@ _AI_WORKER = _BACKEND / "ai" / "worker.py"
 _NPC_TRIPS = _BACKEND / "external" / "npc_trips.py"
 _PRESENCE_ROUTES = _BACKEND / "api" / "presence_routes.py"
 _HEALTH = _BACKEND / "characters" / "health.py"
+_WEB_APP = _BACKEND / "web" / "app.js"
+_WEB_STYLE = _BACKEND / "web" / "style.css"
 _RUNTIME_WIRING_FILES = {
     _APP,
     _TICKER,
@@ -35,6 +37,8 @@ _RUNTIME_WIRING_FILES = {
     _NPC_TRIPS,
     _PRESENCE_ROUTES,
     _HEALTH,
+    _WEB_APP,
+    _WEB_STYLE,
 }
 _PRESENCE_DIR = _BACKEND / "presence"
 _MODELS = _BACKEND / "db" / "models.py"
@@ -165,6 +169,8 @@ def _scan_outside_dormant(pattern, *, client=False, allow_runtime_wiring=False):
         for path in sorted((_BACKEND / "web").rglob("*")):
             text_suffixes = {".css", ".html", ".js", ".jsx", ".ts", ".tsx"}
             if not path.is_file() or path.suffix not in text_suffixes:
+                continue
+            if allow_runtime_wiring and path in _RUNTIME_WIRING_FILES:
                 continue
             for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 if pattern.search(line):
