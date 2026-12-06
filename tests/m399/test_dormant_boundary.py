@@ -25,6 +25,7 @@ _LIFECYCLE = _BACKEND / "actions" / "lifecycle.py"
 _AI_WORKER = _BACKEND / "ai" / "worker.py"
 _NPC_TRIPS = _BACKEND / "external" / "npc_trips.py"
 _PRESENCE_ROUTES = _BACKEND / "api" / "presence_routes.py"
+_HEALTH = _BACKEND / "characters" / "health.py"
 _RUNTIME_WIRING_FILES = {
     _APP,
     _TICKER,
@@ -33,6 +34,7 @@ _RUNTIME_WIRING_FILES = {
     _AI_WORKER,
     _NPC_TRIPS,
     _PRESENCE_ROUTES,
+    _HEALTH,
 }
 _PRESENCE_DIR = _BACKEND / "presence"
 _MODELS = _BACKEND / "db" / "models.py"

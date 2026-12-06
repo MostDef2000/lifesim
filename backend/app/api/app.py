@@ -3822,17 +3822,68 @@ def create_app(
         session.commit()
         return {"task_id": task.id, "status": task.status}
 
+    def _revoke_disabled_user_leases(session: Session, target: User) -> None:
+        """#399 PR4 A3a: revoke every lease of the account being disabled.
+
+        Runs inside the caller's serialized transaction; nothing here commits.
+        The lazy import keeps presence out of app startup.
+        """
+        from app.db.models import CharacterPresence
+        from app.db.models import WorldClock as WorldClockModel
+        from app.presence import lease as _lease
+
+        clock_row = (
+            session.query(WorldClockModel)
+            .filter_by(world_id=settings.world.world_id)
+            .first()
+        )
+        game_timestamp = int(clock_row.game_timestamp) if clock_row is not None else 0
+        for presence in (
+            session.query(CharacterPresence)
+            .filter(CharacterPresence.owner_id == target.id)
+            .all()
+        ):
+            _lease.revoke(
+                session,
+                character_id=presence.character_id,
+                owner_id=target.id,
+                reason="disable",
+                runtime_generation=presence.runtime_generation,
+                game_timestamp=game_timestamp,
+                event_cursor=None,
+            )
+
     @app.post("/admin/users/{user_id}/disable")
     def admin_disable_user(
         user_id: int,
-        user: User = Depends(require_role("admin")),
+        request: Request,
         session: Session = Depends(db),
     ):
-        target = session.get(User, user_id)
-        if target is None:
-            raise HTTPException(status_code=404, detail="user not found")
-        if target.id == user.id:
-            raise HTTPException(status_code=422, detail="cannot disable yourself")
+        flag_on = settings.world.presence_authority_enabled
+        if flag_on:
+            import uuid as _uuid
+
+            from app.presence import lease as _lease
+
+            lock = _lease.serialized(session)
+        else:
+            lock = contextlib.nullcontext()
+        with lock:
+            # #399 PR4 A3a: under the flag the serialized transaction (write
+            # lock) is taken BEFORE the first DB read, and authentication plus
+            # the admin role check run inside it. A stale admin token therefore
+            # changes nothing: no disable, no generation rotation, no revoke.
+            user = current_user(request, session)
+            if user.role not in ("admin", "developer"):
+                raise HTTPException(status_code=403, detail="insufficient role")
+            target = session.get(User, user_id)
+            if target is None:
+                raise HTTPException(status_code=404, detail="user not found")
+            if target.id == user.id:
+                raise HTTPException(status_code=422, detail="cannot disable yourself")
+            if flag_on:
+                target.session_generation = _uuid.uuid4().hex
+                _revoke_disabled_user_leases(session, target)
         target.disabled = True
         # Kill in-flight work of the banned account (§84: disable account)
         from app.db.models import Character, CharacterTask

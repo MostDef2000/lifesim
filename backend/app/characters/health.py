@@ -14,9 +14,56 @@ from app.events.events import EventType, log_event
 from app.inventory import transfer_object
 
 
+def _committed_event_watermark(session: Session) -> int:
+    """Journal position at the caller's boundary: the last WorldEvent id.
+
+    Queried with autoflush disabled and before this transaction appends its
+    own death events, so the cursor points at the events already in the
+    journal at boundary G instead of the death it is about to record.
+    """
+    from sqlalchemy import func
+
+    from app.db.models import WorldEvent
+
+    with session.no_autoflush:
+        watermark = session.query(func.max(WorldEvent.id)).scalar()
+    return int(watermark) if watermark is not None else 0
+
+
+def _revoke_death_presence(
+    session: Session, character: Character, game_timestamp: int,
+    event_cursor: int | None,
+) -> None:
+    """#399 PR4 A3a: flag-ON death revokes the dead character's lease.
+
+    Runs on the caller's session inside its transaction: no inner commit and
+    no second writer. NPCs are skipped because ``revoke`` would create a
+    presence row for a character that can never hold a lease.
+    """
+    from app.db.models import CharacterPresence
+    from app.presence import lease as _lease
+
+    if character.user_id is None:
+        return
+    presence = session.get(CharacterPresence, character.id)
+    if presence is None:
+        return
+    _lease.revoke(
+        session,
+        character_id=character.id,
+        owner_id=character.user_id,
+        reason="death",
+        runtime_generation=presence.runtime_generation,
+        game_timestamp=game_timestamp,
+        event_cursor=event_cursor,
+    )
+
+
 def handle_death(
     session: Session, world_id: str, game_timestamp: int,
-    character: Character, cause: str
+    character: Character, cause: str,
+    settings: Settings | None = None,
+    event_cursor: int | None = None,
 ):
     """
     Handles character death:
@@ -66,6 +113,11 @@ def handle_death(
     )
     session.flush()
 
+    if settings is not None and settings.world.presence_authority_enabled:
+        _revoke_death_presence(
+            session, character, game_timestamp, event_cursor,
+        )
+
 def apply_health_decay(
     session: Session, world_id: str, game_timestamp: int,
     minutes: int, settings: Settings
@@ -95,18 +147,27 @@ def apply_health_decay(
             health.health = max(0.0, health.health - decay_rate * minutes)
             session.flush()
 
-    process_deaths(session, world_id, game_timestamp)
+    process_deaths(session, world_id, game_timestamp, settings)
 
-def process_deaths(session: Session, world_id: str, game_timestamp: int):
+def process_deaths(
+    session: Session, world_id: str, game_timestamp: int,
+    settings: Settings | None = None,
+):
     """
     Identifies characters with health <= 0 and calls handle_death.
     """
     from app.characters.needs import iter_alive_characters
     from app.db.models import CharacterHealth
 
+    event_cursor = None
+    if settings is not None and settings.world.presence_authority_enabled:
+        event_cursor = _committed_event_watermark(session)
     characters = iter_alive_characters(session, world_id)
     for char in characters:
         health = session.query(CharacterHealth).filter_by(character_id=char.id).one()
         if health.health <= 0:
-            handle_death(session, world_id, game_timestamp, char, "критический отказ нужд")
+            handle_death(
+                session, world_id, game_timestamp, char,
+                "критический отказ нужд", settings, event_cursor,
+            )
             session.flush()

@@ -94,9 +94,21 @@ def step_world_live(session_factory, settings, carry: float) -> float:
     Legacy wrapper: opens the session, runs step_world_live_in_session and
     commits exactly once on the successful tick path (pause / sub-minute
     no-ops commit nothing).
+
+    #399 PR4 A3a: with ``presence_authority_enabled`` ON the tick takes
+    SQLite's write lock (``BEGIN IMMEDIATE``) BEFORE its first read, so the
+    live tick and presence writers serialize on one transaction. The tick
+    body runs inside that transaction and never re-enters ``serialized()``.
+    Flag OFF keeps the legacy plain-session path unchanged.
     """
     with session_factory() as session:
-        result = step_world_live_in_session(session, settings, carry)
+        if settings.world.presence_authority_enabled:
+            from app.presence import lease as presence_lease
+
+            with presence_lease.serialized(session):
+                result = step_world_live_in_session(session, settings, carry)
+        else:
+            result = step_world_live_in_session(session, settings, carry)
         if session.info.pop(_STEPPED_INFO, False):
             session.commit()
         return result
