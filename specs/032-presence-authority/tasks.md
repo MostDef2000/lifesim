@@ -1,6 +1,6 @@
 # 032 — Tasks: presence/authority (#399), PR1–PR4
 
-**Статус:** `PR1 done`; `PR2 done` (merged PR #426: head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`); `PR3a done` (merged PR #428: head `f472afd41a06e00d29c5467eb9f20ed711688126` → merge `74646a1fdcf24b62073130fb9e75f253529d12de`); `PR3 done` (merged PR #431: head `f6f9022b01e9a8b1ac6cc42c62245631690bc6eb` → merge `fdea9819d9683164a14776011a7517a8f37313fe` (2026-12-06)): полный гейт 2192 passed / 2 skipped / 13 deselected; focused `tests/m399` + 2 schema-пина → 131 passed; CI зелёный на head (run `47618309740`); peer review PASS после F1–F5; validator APPROVE; architect APPROVE; B1/B2/B3 закрыты, B4 `blocked`; PR4 `pending`; #399 остаётся открытым. PR3a: база `ad0d506648757c0a746e0c9738329584e9a5f50e`, ветка `feat/399-pr3a-tick-transaction`. PR1: база `b812c2d6ba294121d597096f33561dc11734c28b`, PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d`. PR2: база `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`.
+**Статус:** `PR1 done`; `PR2 done` (merged PR #426: head `4b0c52e3248aa9b426f073f0c2f2250b980f5955` → merge `71f6e49b9d3016d588f913f7f8fd630a58ad9a0a`); `PR3a done` (merged PR #428: head `f472afd41a06e00d29c5467eb9f20ed711688126` → merge `74646a1fdcf24b62073130fb9e75f253529d12de`); `PR3 done` (merged PR #431: head `f6f9022b01e9a8b1ac6cc42c62245631690bc6eb` → merge `fdea9819d9683164a14776011a7517a8f37313fe` (2026-12-06)): полный гейт 2192 passed / 2 skipped / 13 deselected; focused `tests/m399` + 2 schema-пина → 131 passed; CI зелёный на head (run `47618309740`); peer review PASS после F1–F5; validator APPROVE; architect APPROVE; B1/B2/B3 закрыты. PR4 `done` (merged PR #433: head `37ac259877ed40e57dde2dd076ee7da46c62cf30` → merge `ab780256e2fe1804734e26b537c66efa662d1edd` (2026-12-06)): полный гейт 2271 passed / 2 skipped / 13 deselected; focused `tests/m399` 182, `tests/m432` 10, `tests/m370` 13 passed; CI зелёный на head (run `47677856694`); validator APPROVE; architect APPROVE после 5 итераций; peer review PASS после всех фиксов; B4 закрыт аддитивно (без переписывания строк и data migration; нормализация — отдельный гейт); #399 остаётся открытым. PR3a: база `ad0d506648757c0a746e0c9738329584e9a5f50e`, ветка `feat/399-pr3a-tick-transaction`. PR1: база `b812c2d6ba294121d597096f33561dc11734c28b`, PR #424 → `d6871e2ee97b56e93db38a169cfd7c7f0015ea2d`. PR2: база `19d8b20f407ec7001a41dcee354a37c2a0062e7e`, ветка `feat/399-presence-lease`.
 
 Легенда: `pending` — не начато; `in-progress` — выполняется; `done` — подтверждено observed evidence (команда + base/head SHA + вывод); `blocked` — внешний блокер. Задача не становится `done` по памяти. PR1 закрывается только после инвентарного теста, полного гейта, независимого review и CI/merge evidence.
 
@@ -52,16 +52,16 @@ Bounded subdivision PR3. Арбитр, authority-guard'ы, нормализац�
 | P3-06 | Death/admin/disable: revoke lease, UNAVAILABLE, синхронизация цепочек | `pending` — logout-ревокация реализована в B1; death/admin/disable revoke ещё не сделаны | A08 (частично) |
 | P3-07 | Регресс-пины + полный гейт + review/CI/merge | `done` — полный гейт 2192 passed / 2 skipped / 13 deselected; focused 131 passed; peer review PASS после F1–F5; CI зелёный на head `f6f9022b01e9a8b1ac6cc42c62245631690bc6eb` (run `47618309740`, `conclusion=success`); validator APPROVE; architect APPROVE; merge PR #431, head `f6f9022b01e9a8b1ac6cc42c62245631690bc6eb` → `fdea9819d9683164a14776011a7517a8f37313fe` (2026-12-06) | E01 |
 
-## PR4 — actor routes, клиент, cutover-репетиция (pending)
+## PR4 — actor routes, клиент, cutover-репетиция (done; merged PR #433: head `37ac259877ed40e57dde2dd076ee7da46c62cf30` → merge `ab780256e2fe1804734e26b537c66efa662d1edd` (2026-12-06))
 
 | ID | Задача | Статус | Acceptance |
 |---|---|---|---|
-| P4-01 | B1/B2-решение: session-id/реестр или account-wide отзыв; durable runtime generation | `blocked` (B1, B2) | A08, R01 |
-| P4-02 | RED: presence API, старый/новый клиент, cutover on→off | `pending` | A02, E02, R01 |
-| P4-03 | `api/presence_routes.py`: join/heartbeat/leave, authority в read model, error codes | `pending` | A02, A08 |
-| P4-04 | `web/app.js`: heartbeat 10 s, reconnect без replay, статус связи | `pending` | A02, E02 |
-| P4-05 | Cutover-репетиция flag on→off на fixture-БД, dump diff | `pending` | R01 |
-| P4-06 | Полный гейт + review/CI; production cutover — отдельный lane-гейт | `pending` | R01 |
+| P4-01 | B1/B2-решение: session-id/реестр или account-wide отзыв; durable runtime generation | `done` — B1/B2 закрыты в PR3 (account-wide rotation + ticker-flock durable generation) | A08, R01 |
+| P4-02 | RED: presence API, старый/новый клиент, cutover on→off | `done` — `tests/m399/{test_presence_api,test_client_compat,test_cutover_rehearsal,test_command_adapter,test_command_adapter_routes,test_direct_writes,test_revoke_hooks,test_takeover_b4}.py` зелёные | A02, E02, R01 |
+| P4-03 | `api/presence_routes.py`: join/heartbeat/leave, authority в read model, error codes | `done` — `backend/app/api/presence_routes.py` (`POST /presence/join`, `/presence/heartbeat`, `/presence/leave`, `GET /presence/{character_id}`) + runtime generation | A02, A08 |
+| P4-04 | `web/app.js`: heartbeat 10 s, reconnect без replay, статус связи | `done` — клиентский presence-блок за флагом: heartbeat, reconnect без replay mutating-запросов, индикатор связи | A02, E02 |
+| P4-05 | Cutover-репетиция flag on→off на fixture-БД, dump diff | `done` — `tests/m399/test_cutover_rehearsal.py` | R01 |
+| P4-06 | Полный гейт + review/CI; production cutover — отдельный lane-гейт | `done` — полный гейт 2271 passed / 2 skipped / 13 deselected; focused m399 182, m432 10, m370 13; CI зелёный на head (run `47677856694`); validator APPROVE; architect APPROVE после 5 итераций; peer PASS после всех фиксов; merge PR #433, head `37ac259877ed40e57dde2dd076ee7da46c62cf30` → `ab780256e2fe1804734e26b537c66efa662d1edd` (2026-12-06); production cutover/миграция/deploy не выполнялись | R01 |
 
 ## Verification (точные команды)
 
@@ -134,7 +134,7 @@ git status --short
 | 3 | B3 (account-delete cleanup) | `_delete_user_cascade` FK-safe: presence/participants/events/task-authority/receipts чистятся до bulk-delete `CharacterTask`; B3 закрыт для PR3 |
 | 3 | тесты (наблюдено) | `uv run pytest -q tests/m399 tests/db/test_bootstrap.py tests/m186/test_partnership.py` → 131 passed (113 в `tests/m399` + 18 schema-пинов) |
 | 3 | гейт / review / CI / merge | полный `bash scripts/check.sh` → 2192 passed, 2 skipped, 13 deselected; независимый peer review → PASS после F1–F5; CI зелёный на head `f6f9022b01e9a8b1ac6cc42c62245631690bc6eb` (run `47618309740`, `conclusion=success`); validator APPROVE; architect APPROVE; merge PR #431, head `f6f9022b01e9a8b1ac6cc42c62245631690bc6eb` → `fdea9819d9683164a14776011a7517a8f37313fe` (2026-12-06) |
-| 3–4 | остаток | B4 `blocked`; legacy `/control` → `LEGACY_CONTROL_REMOVED`, death/admin/disable revoke и нормализация B4 — pending; PR4 `pending`; #399 OPEN; deploy/production-миграция не выполнялись |
+| 4 | остаток | B4 закрыт аддитивно (без переписывания строк и data migration); нормализация legacy-статусов, production cutover/migration и deploy остаются отдельными гейтами; PR4 merged (PR #433); #399 OPEN до bookkeeping; deploy/production-миграция не выполнялись |
 
 ## Definition of Done (PR3 — flag-gated арбитр; merged PR #431)
 
@@ -145,7 +145,9 @@ git status --short
 - [x] B2 закрыт: только ticker-flock владелец публикует durable runtime generation и инвалидирует прежние.
 - [x] B3 закрыт для PR3: account-delete (`_delete_user_cascade`) FK-safe по presence/task-authority children.
 - [x] Focused evidence: `tests/m399` + 2 schema-пина → 131 passed; полный `bash scripts/check.sh` → 2192 passed / 2 skipped / 13 deselected; peer review PASS после F1–F5.
-- [ ] B4 `blocked` (нормализация legacy STARTED/`queued` не сделана); legacy `/control`, death/admin/disable revoke остаются pending; PR4 `pending`.
+- [ ] На момент PR3: B4 `blocked` (нормализация legacy STARTED/`queued` не сделана); legacy `/control`, death/admin/disable revoke остаются pending; PR4 `pending`.
+
+> Follow-up PR4 (#433, 2026-12-06): B4 закрыт аддитивно (legacy STARTED/`queued` видимы, помечены, non-actionable под флагом; без переписывания строк и data migration); legacy `/control` removal, death/admin/disable revoke и cutover-репетиция выполнены; PR4 merged; нормализация данных остаётся отдельным гейтом.
 - [x] Merge выполнен: PR #431, head `f6f9022b01e9a8b1ac6cc42c62245631690bc6eb` → `fdea9819d9683164a14776011a7517a8f37313fe` (2026-12-06); CI зелёный на head (run `47618309740`, `conclusion=success`); validator APPROVE; architect APPROVE; deploy/production-миграция не выполнялись; #399 OPEN.
 
 ## Definition of Done (PR3a — bounded subdivision, merged PR #428)
