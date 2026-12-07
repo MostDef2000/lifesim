@@ -642,6 +642,39 @@ class CharacterDesire(Base):
     updated_at = Column(Integer, nullable=False)
     replaced_by = Column(Integer, nullable=True)  # CharacterDesire.id
 
+# #400 W2-A (026 §6): short-lived wish/intention layer between motivation and
+# execution. A wish is a PROPOSAL with grounded action/params, a verifiable
+# reason and a semantic dedup key; only an explicit owner command turns it into
+# a CharacterTask (W2-B service). Additive only: create_all creates the table;
+# no ALTER of existing rows. All game boundaries are integer game minutes.
+# status: proposed|accepted|running|completed|failed|cancelled|deferred|expired|
+#         superseded|unavailable (accepted = task exists but has NOT started;
+#         running is set only on activation).
+class CharacterWish(Base):
+    __tablename__ = "character_wishes"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    world_id = Column(String, ForeignKey("worlds.id"), nullable=False)
+    character_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    status = Column(String, nullable=False, default="proposed")
+    source_text = Column(Text, nullable=False)
+    action_type = Column(String, nullable=False)
+    params = Column(JSON, nullable=False, default=dict)
+    reason = Column(Text, nullable=False)
+    dedup_key = Column(String, nullable=False)
+    context_revision = Column(Integer, nullable=False)
+    authority_epoch = Column(Integer, nullable=False)
+    created_game = Column(Integer, nullable=False)
+    valid_until_game = Column(Integer, nullable=True)
+    deferred_until_game = Column(Integer, nullable=True)
+    task_id = Column(Integer, ForeignKey("character_tasks.id"), nullable=True)
+    terminal_reason = Column(Text, nullable=True)
+    created_at = Column(Integer, nullable=False, default=lambda: 0)
+    updated_at = Column(Integer, nullable=False, default=lambda: 0)
+    __table_args__ = (
+        Index("ix_character_wishes_character_dedup", "character_id", "dedup_key"),
+        Index("ix_character_wishes_task", "task_id"),
+    )
+
 
 # 31. dialogue_sessions (M5, SPEC §63)
 class DialogueSession(Base):

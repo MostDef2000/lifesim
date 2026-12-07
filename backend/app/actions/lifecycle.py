@@ -11,6 +11,7 @@ from app.db.models import (
     Account,
     Character,
     CharacterTask,
+    CharacterWish,
     Organization,
 )
 from app.economy import transfer as economy_transfer
@@ -158,6 +159,7 @@ def activate(
     session_generation: Optional[str] = None,
     now_utc: Optional[float] = None,
     sources: Optional[tuple[str, ...]] = None,
+    exclude_task_ids: Optional[tuple[int, ...]] = None,
 ):
     """
     Activates the next planned task for a character.
@@ -169,7 +171,9 @@ def activate(
     #399 PR4 A3b (C3): ``sources`` narrows activation to the given task
     sources. The tick passes the player sources while the owner holds a live
     PRESENT lease so unstarted AI work is fenced; ``None`` keeps the legacy
-    unfiltered query byte-for-byte.
+    unfiltered query byte-for-byte. ``exclude_task_ids`` removes specific
+    planned tasks from consideration (the tick fences player wish work while
+    the owner is ABSENT); ``None`` keeps the query unchanged.
     """
     # #399 PR3 step 3: a caller that supplies authority kwargs is a
     # player-sourced activation and must hold the live PRESENT lease. System
@@ -193,6 +197,10 @@ def activate(
         next_task_query = next_task_query.filter(
             CharacterTask.source.in_(sources)
         )
+    if exclude_task_ids:
+        next_task_query = next_task_query.filter(
+            ~CharacterTask.id.in_(exclude_task_ids)
+        )
     next_task = next_task_query.order_by(CharacterTask.id).first()
 
     if not next_task:
@@ -211,6 +219,10 @@ def activate(
     next_task.status = "active"
     next_task.started_at = timestamp
     next_task.ends_at = timestamp + duration
+    # #400 W2-B: ``running`` is derived ONLY here, at the actual activation.
+    settle_wish_for_task(
+        session, next_task, WISH_STATUS_RUNNING, timestamp
+    )
     session.flush()
     return next_task
 
@@ -674,6 +686,10 @@ def complete_task(
 
     task.completed_at = game_timestamp
     _settle_goal_for_task(session, task, "done", game_timestamp)  # M5 R6
+    # #400 W2-B: the linked wish reaches its terminal outcome with the task.
+    settle_wish_for_task(
+        session, task, WISH_STATUS_COMPLETED, game_timestamp
+    )
     log_event(
         session, world_id, game_timestamp, EventType.TASK_COMPLETED,
         actor_id=character.id,
@@ -687,6 +703,12 @@ def fail_task(
 ):
     task.status = "failed"
     _settle_goal_for_task(session, task, "failed", game_timestamp)  # M5 R6
+    # #400 W2-B: a failed task settles its wish terminally; later writers
+    # (death, admin cancel) must never overwrite that committed outcome.
+    settle_wish_for_task(
+        session, task, WISH_STATUS_FAILED, game_timestamp,
+        terminal_reason=reason,
+    )
     log_event(
         session, world_id, game_timestamp, EventType.TASK_FAILED,
         actor_id=character.id,
@@ -1069,9 +1091,27 @@ def _advance_character(
         # it (#261), so their new tasks start at max(start_at, now).
         if getattr(char, "user_id", None) is not None and char.control_mode == "DIRECT":
             start_at = max(start_at, now)
+        fenced_ids: tuple[int, ...] = ()
+        if arbiter.flag_enabled(settings) and not present:
+            # #400 W2-B (M02-D1): no execution after leave. An accepted
+            # wish's planned player task may only start under the live
+            # PRESENT lease; while the owner is ABSENT it stays planned and
+            # the wish stays accepted. Flag OFF keeps the legacy path.
+            fenced_ids = tuple(
+                row.id
+                for row in session.query(CharacterTask.id)
+                .join(CharacterWish, CharacterWish.task_id == CharacterTask.id)
+                .filter(
+                    CharacterTask.character_id == char.id,
+                    CharacterTask.status == "planned",
+                    CharacterTask.source == "player",
+                    CharacterWish.status == WISH_STATUS_ACCEPTED,
+                )
+            )
         activated = activate(
             session, char, start_at, settings,
             sources=("player",) if present else None,
+            exclude_task_ids=fenced_ids,
         )
         if activated:
             continue
@@ -1128,3 +1168,552 @@ def progress_tick(session: Session, world_id: str, game_timestamp: int, settings
         _advance_character(session, world_id, char, game_timestamp, settings)
 
     session.flush()
+
+
+# ---------- #400 W2-B (026 §6): wish service ----------
+#
+# A wish is a PROPOSAL (grounded action + params + reason + semantic dedup
+# key) owned by the player; only an explicit owner command turns it into a
+# CharacterTask. All game boundaries are integer game minutes. Authority is
+# the #399 command fence: mutations need the live PRESENT lease and are
+# exactly-once per (character, idempotency_key) through the command receipts.
+# Nothing here commits: exactly like app.presence.lease, the caller owns the
+# serialized transaction and the single commit.
+#
+# The implementation lives in this module (not in app/actions/wishes.py)
+# because the #399 dormant-boundary inventory confines presence wiring to its
+# runtime seam files; wishes.py re-exports this contract under its pinned name.
+
+WISH_STATUS_PROPOSED = "proposed"
+WISH_STATUS_ACCEPTED = "accepted"
+WISH_STATUS_RUNNING = "running"
+WISH_STATUS_COMPLETED = "completed"
+WISH_STATUS_FAILED = "failed"
+WISH_STATUS_CANCELLED = "cancelled"
+WISH_STATUS_DEFERRED = "deferred"
+WISH_STATUS_EXPIRED = "expired"
+WISH_STATUS_SUPERSEDED = "superseded"
+WISH_STATUS_UNAVAILABLE = "unavailable"
+
+WISH_TERMINAL_STATUSES = frozenset({
+    WISH_STATUS_COMPLETED,
+    WISH_STATUS_FAILED,
+    WISH_STATUS_CANCELLED,
+    WISH_STATUS_EXPIRED,
+    WISH_STATUS_SUPERSEDED,
+    WISH_STATUS_UNAVAILABLE,
+})
+WISH_LIVE_STATUSES = frozenset({
+    WISH_STATUS_PROPOSED,
+    WISH_STATUS_ACCEPTED,
+    WISH_STATUS_RUNNING,
+})
+
+WISH_TTL_GAME_MINUTES = 60
+WISH_DEFER_COOLDOWN_GAME_MINUTES = 30
+WISH_ALREADY_RESOLVED = "WISH_ALREADY_RESOLVED"
+
+_OPERATION_ACCEPT = "wish_accept"
+_OPERATION_DEFER = "wish_defer"
+
+
+def _wish_outcome(wish: CharacterWish) -> Dict[str, Any]:
+    """Stable command outcome: the three keys pinned by the W2-B contract."""
+    return {"wish_id": wish.id, "status": wish.status, "task_id": wish.task_id}
+
+
+def settle_wish_for_task(
+    session: Session,
+    task: CharacterTask,
+    status: str,
+    game_timestamp: int,
+    *,
+    terminal_reason: Optional[str] = None,
+) -> Optional[CharacterWish]:
+    """Derive the linked wish's state from its task's actual outcome.
+
+    The ONE reconciliation owner used by every terminal task writer:
+    ``activate`` -> running, ``complete_task`` -> completed, ``fail_task`` ->
+    failed, admin cancel -> cancelled, death -> cancelled. A wish that is
+    already terminal keeps its committed outcome (a failed wish stays failed
+    when death later cancels the task); no writer ever resurrects it.
+    """
+    if task.id is None:
+        return None
+    wish = session.query(CharacterWish).filter_by(task_id=task.id).first()
+    if wish is None or wish.status in WISH_TERMINAL_STATUSES:
+        return wish
+    wish.status = status
+    if terminal_reason is not None:
+        wish.terminal_reason = terminal_reason
+    wish.updated_at = int(game_timestamp)
+    return wish
+
+
+def _wish_is_live(wish: CharacterWish, game_timestamp: int) -> bool:
+    """A wish that still blocks a same-dedup-key proposal."""
+    if wish.status in WISH_LIVE_STATUSES:
+        return True
+    return (
+        wish.status == WISH_STATUS_DEFERRED
+        and wish.deferred_until_game is not None
+        and int(wish.deferred_until_game) > int(game_timestamp)
+    )
+
+
+def _wish_expired(wish: CharacterWish, game_timestamp: int) -> bool:
+    """Inclusive TTL boundary: at ``valid_until_game`` the wish is expired."""
+    return (
+        wish.valid_until_game is not None
+        and int(game_timestamp) >= int(wish.valid_until_game)
+    )
+
+
+def _wish_action_available(settings: Settings, action_type: str) -> bool:
+    return getattr(settings.actions, action_type, None) is not None
+
+
+def _require_wish_authority(
+    session: Session,
+    character: Character,
+    settings: Settings,
+    *,
+    authority_epoch: Optional[int],
+    session_generation: Optional[str],
+    now_utc: Optional[float],
+) -> None:
+    """Flag OFF is disabled; flag ON needs the live PRESENT lease."""
+    if not arbiter.flag_enabled(settings):
+        raise lease.PresenceError(
+            lease.PRESENCE_UNAVAILABLE, 409, "wish authority disabled"
+        )
+    arbiter.validate_authority(
+        session,
+        character.id,
+        authority_epoch=authority_epoch,
+        session_generation=session_generation,
+        now_utc=now_utc,
+    )
+
+
+def _wish_command_payload(operation: str, wish_id: int) -> Dict[str, Any]:
+    """Hash-bound payload: one idempotency key cannot serve two commands."""
+    return {"operation": operation, "wish_id": int(wish_id)}
+
+
+def _wish_replay(
+    session: Session,
+    character: Character,
+    *,
+    operation: str,
+    wish_id: int,
+    authority_epoch: Optional[int],
+    session_generation: Optional[str],
+    idempotency_key: Optional[str],
+    now_utc: Optional[float],
+) -> Optional[Dict[str, Any]]:
+    """Return the stored outcome for this key, or None; never writes."""
+    if not idempotency_key:
+        return None
+    receipt = lease.get_receipt(
+        session,
+        character_id=character.id,
+        owner_id=character.user_id,
+        session_generation=session_generation,
+        authority_epoch=authority_epoch,
+        idempotency_key=idempotency_key,
+        now_utc=now_utc,
+    )
+    if receipt is None:
+        return None
+    payload = _wish_command_payload(operation, wish_id)
+    if lease._payload_hash(payload) != receipt["payload_hash"]:
+        raise lease.PresenceError(
+            lease.COMMAND_CONFLICT, 409,
+            "idempotency key reused with different payload",
+        )
+    return receipt["outcome"]
+
+
+def _wish_record_receipt(
+    session: Session,
+    character: Character,
+    *,
+    operation: str,
+    wish_id: int,
+    authority_epoch: Optional[int],
+    session_generation: Optional[str],
+    idempotency_key: Optional[str],
+    outcome: Dict[str, Any],
+    now_utc: Optional[float],
+) -> None:
+    """Record the outcome under the caller's live authority (one row per key)."""
+    if not idempotency_key:
+        return
+    lease.put_receipt(
+        session,
+        character_id=character.id,
+        owner_id=character.user_id,
+        session_generation=session_generation,
+        authority_epoch=authority_epoch,
+        idempotency_key=idempotency_key,
+        payload=_wish_command_payload(operation, wish_id),
+        outcome=outcome,
+        now_utc=now_utc,
+    )
+
+
+def _load_wish(
+    session: Session, world_id: str, character: Character, wish_id: int
+) -> CharacterWish:
+    wish = session.get(CharacterWish, int(wish_id))
+    if wish is None:
+        raise lease.PresenceError(
+            WISH_ALREADY_RESOLVED, 404, "wish not found"
+        )
+    if wish.world_id != world_id or wish.character_id != character.id:
+        raise lease.PresenceError(
+            WISH_ALREADY_RESOLVED, 409, "wish does not belong to caller"
+        )
+    return wish
+
+
+def propose_wish(
+    session: Session,
+    world_id: str,
+    character: Character,
+    *,
+    action_type: str,
+    params: Dict[str, Any],
+    source_text: str,
+    reason: str,
+    dedup_key: str,
+    context_revision: int,
+    authority_epoch: Optional[int],
+    session_generation: Optional[str],
+    game_timestamp: int,
+    settings: Settings,
+    valid_until_game: Optional[int] = None,
+) -> Optional[CharacterWish]:
+    """Flag-gated proposal; never creates a task or an execution event.
+
+    Flag OFF returns None without writing (legacy surface unchanged). Flag ON
+    requires the live PRESENT lease (same rule as ``enqueue_task``). A live
+    wish with the same semantic ``dedup_key`` is not duplicated.
+    """
+    if not arbiter.flag_enabled(settings):
+        return None
+    _require_wish_authority(
+        session,
+        character,
+        settings,
+        authority_epoch=authority_epoch,
+        session_generation=session_generation,
+        now_utc=arbiter.utc_now(None),
+    )
+    if character.world_id != world_id:
+        raise lease.PresenceError(
+            lease.PRESENCE_UNAVAILABLE, 409, "wish world mismatch"
+        )
+    for existing in (
+        session.query(CharacterWish)
+        .filter_by(character_id=character.id, dedup_key=dedup_key)
+        .all()
+    ):
+        if _wish_is_live(existing, game_timestamp):
+            return None
+
+    stamp = int(game_timestamp)
+    wish = CharacterWish(
+        world_id=world_id,
+        character_id=character.id,
+        status=WISH_STATUS_PROPOSED,
+        source_text=source_text,
+        action_type=action_type,
+        params=dict(params or {}),
+        reason=reason,
+        dedup_key=dedup_key,
+        context_revision=int(context_revision),
+        authority_epoch=int(authority_epoch),
+        created_game=stamp,
+        valid_until_game=(
+            int(valid_until_game)
+            if valid_until_game is not None
+            else stamp + WISH_TTL_GAME_MINUTES
+        ),
+        created_at=stamp,
+        updated_at=stamp,
+    )
+    session.add(wish)
+    session.flush()
+    return wish
+
+
+def _accept_wish_effect(
+    session: Session,
+    world_id: str,
+    character: Character,
+    wish: CharacterWish,
+    game_timestamp: int,
+    settings: Settings,
+    *,
+    authority_epoch: Optional[int],
+    session_generation: Optional[str],
+    now_utc: float,
+    context_revision: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Revalidate and apply one acceptance; returns the outcome dict."""
+    if wish.status in WISH_TERMINAL_STATUSES:
+        return _wish_outcome(wish)
+    if wish.status in (WISH_STATUS_ACCEPTED, WISH_STATUS_RUNNING):
+        # Already accepted: idempotent outcome, never a second task.
+        return _wish_outcome(wish)
+    if (
+        context_revision is not None
+        and int(context_revision) != int(wish.context_revision)
+    ):
+        # The caller's live context moved past the proposal: refuse without
+        # touching the wish (no task, no status change).
+        raise lease.PresenceError(
+            lease.PRESENCE_STALE, 409, "wish context revision is stale"
+        )
+    if wish.status == WISH_STATUS_DEFERRED:
+        if (
+            wish.deferred_until_game is not None
+            and int(game_timestamp) < int(wish.deferred_until_game)
+        ):
+            raise lease.PresenceError(
+                WISH_ALREADY_RESOLVED, 409, "wish is deferred"
+            )
+    if _wish_expired(wish, game_timestamp):
+        wish.status = WISH_STATUS_EXPIRED
+        wish.terminal_reason = "ttl"
+        wish.updated_at = int(game_timestamp)
+        return _wish_outcome(wish)
+    if int(wish.authority_epoch) != int(authority_epoch):
+        raise lease.PresenceError(
+            lease.PRESENCE_STALE, 409, "wish authority epoch is stale"
+        )
+    if not character.alive:
+        raise lease.PresenceError(
+            lease.PRESENCE_UNAVAILABLE, 409, "character is not available"
+        )
+    if character.world_id != world_id:
+        raise lease.PresenceError(
+            lease.PRESENCE_UNAVAILABLE, 409, "wish world mismatch"
+        )
+    if not _wish_action_available(settings, wish.action_type):
+        wish.status = WISH_STATUS_UNAVAILABLE
+        wish.terminal_reason = "unknown_action"
+        wish.updated_at = int(game_timestamp)
+        return _wish_outcome(wish)
+
+    task = enqueue_task(
+        session,
+        world_id,
+        character,
+        wish.action_type,
+        "player",
+        dict(wish.params or {}),
+        int(game_timestamp),
+        settings,
+        authority_epoch=authority_epoch,
+        session_generation=session_generation,
+        now_utc=now_utc,
+    )
+    if task is None:
+        wish.status = WISH_STATUS_UNAVAILABLE
+        wish.terminal_reason = "busy"
+        wish.updated_at = int(game_timestamp)
+        return _wish_outcome(wish)
+    wish.task_id = task.id
+    wish.status = WISH_STATUS_ACCEPTED
+    wish.updated_at = int(game_timestamp)
+    return _wish_outcome(wish)
+
+
+def accept_wish(
+    session: Session,
+    world_id: str,
+    character: Character,
+    wish_id: int,
+    game_timestamp: int,
+    settings: Settings,
+    *,
+    authority_epoch: Optional[int] = None,
+    session_generation: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
+    now_utc: Optional[float] = None,
+    context_revision: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Exactly-once owner acceptance inside the caller's serialized transaction.
+
+    The caller takes ``lease.serialized`` before the first read and commits
+    exactly once; this function never commits. Flag OFF raises
+    ``PresenceError(PRESENCE_UNAVAILABLE)`` before any write. When the caller
+    supplies its live ``context_revision`` it must match the one stored on the
+    wish, else the command is refused before any task or wish mutation.
+    """
+    now = arbiter.utc_now(now_utc)
+    _require_wish_authority(
+        session,
+        character,
+        settings,
+        authority_epoch=authority_epoch,
+        session_generation=session_generation,
+        now_utc=now,
+    )
+    replay = _wish_replay(
+        session,
+        character,
+        operation=_OPERATION_ACCEPT,
+        wish_id=wish_id,
+        authority_epoch=authority_epoch,
+        session_generation=session_generation,
+        idempotency_key=idempotency_key,
+        now_utc=now,
+    )
+    if replay is not None:
+        return replay
+    wish = _load_wish(session, world_id, character, wish_id)
+    outcome = _accept_wish_effect(
+        session,
+        world_id,
+        character,
+        wish,
+        game_timestamp,
+        settings,
+        authority_epoch=authority_epoch,
+        session_generation=session_generation,
+        now_utc=now,
+        context_revision=context_revision,
+    )
+    _wish_record_receipt(
+        session,
+        character,
+        operation=_OPERATION_ACCEPT,
+        wish_id=wish_id,
+        authority_epoch=authority_epoch,
+        session_generation=session_generation,
+        idempotency_key=idempotency_key,
+        outcome=outcome,
+        now_utc=now,
+    )
+    return outcome
+
+
+def _defer_wish_effect(
+    wish: CharacterWish,
+    game_timestamp: int,
+    *,
+    authority_epoch: Optional[int],
+) -> Dict[str, Any]:
+    """Revalidate and apply one deferral; returns the outcome dict."""
+    if wish.status in WISH_TERMINAL_STATUSES:
+        return _wish_outcome(wish)
+    if wish.status in (WISH_STATUS_ACCEPTED, WISH_STATUS_RUNNING):
+        raise lease.PresenceError(
+            WISH_ALREADY_RESOLVED, 409, "wish already accepted"
+        )
+    if wish.status == WISH_STATUS_DEFERRED:
+        # Cooldown already armed: a second command never extends it.
+        return _wish_outcome(wish)
+    if _wish_expired(wish, game_timestamp):
+        wish.status = WISH_STATUS_EXPIRED
+        wish.terminal_reason = "ttl"
+        wish.updated_at = int(game_timestamp)
+        return _wish_outcome(wish)
+    if int(wish.authority_epoch) != int(authority_epoch):
+        raise lease.PresenceError(
+            lease.PRESENCE_STALE, 409, "wish authority epoch is stale"
+        )
+    wish.status = WISH_STATUS_DEFERRED
+    wish.deferred_until_game = (
+        int(game_timestamp) + WISH_DEFER_COOLDOWN_GAME_MINUTES
+    )
+    wish.updated_at = int(game_timestamp)
+    return _wish_outcome(wish)
+
+
+def defer_wish(
+    session: Session,
+    world_id: str,
+    character: Character,
+    wish_id: int,
+    game_timestamp: int,
+    settings: Settings,
+    *,
+    authority_epoch: Optional[int] = None,
+    session_generation: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
+    now_utc: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Exactly-once owner deferral; same boundary and receipt rules as accept."""
+    now = arbiter.utc_now(now_utc)
+    _require_wish_authority(
+        session,
+        character,
+        settings,
+        authority_epoch=authority_epoch,
+        session_generation=session_generation,
+        now_utc=now,
+    )
+    replay = _wish_replay(
+        session,
+        character,
+        operation=_OPERATION_DEFER,
+        wish_id=wish_id,
+        authority_epoch=authority_epoch,
+        session_generation=session_generation,
+        idempotency_key=idempotency_key,
+        now_utc=now,
+    )
+    if replay is not None:
+        return replay
+    wish = _load_wish(session, world_id, character, wish_id)
+    outcome = _defer_wish_effect(
+        wish, game_timestamp, authority_epoch=authority_epoch
+    )
+    _wish_record_receipt(
+        session,
+        character,
+        operation=_OPERATION_DEFER,
+        wish_id=wish_id,
+        authority_epoch=authority_epoch,
+        session_generation=session_generation,
+        idempotency_key=idempotency_key,
+        outcome=outcome,
+        now_utc=now,
+    )
+    return outcome
+
+
+def expire_wish(
+    session: Session,
+    world_id: str,
+    character: Character,
+    wish_id: int,
+    game_timestamp: int,
+    settings: Settings,
+) -> Dict[str, Any]:
+    """TTL sweep: at/after ``valid_until_game`` the wish expires exactly once.
+
+    No-op before the boundary (inclusive at it), no task, no penalty. Flag OFF
+    only reads: the legacy surface stays byte-equivalent.
+    """
+    wish = session.get(CharacterWish, int(wish_id))
+    if (
+        wish is None
+        or wish.world_id != world_id
+        or wish.character_id != character.id
+    ):
+        return {"wish_id": int(wish_id), "status": None, "task_id": None}
+    if (
+        arbiter.flag_enabled(settings)
+        and wish.status in (WISH_STATUS_PROPOSED, WISH_STATUS_DEFERRED)
+        and _wish_expired(wish, game_timestamp)
+    ):
+        wish.status = WISH_STATUS_EXPIRED
+        wish.terminal_reason = "ttl"
+        wish.updated_at = int(game_timestamp)
+    return _wish_outcome(wish)

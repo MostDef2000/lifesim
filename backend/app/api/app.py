@@ -536,6 +536,7 @@ def create_app(
             AiRequest,
             CharacterAppearance,
             CharacterCommandReceipt,
+            CharacterDesire,
             CharacterGoal,
             CharacterHealth,
             CharacterJob,
@@ -549,6 +550,7 @@ def create_app(
             CharacterTask,
             CharacterTaskAuthority,
             CharacterTrait,
+            CharacterWish,
             Crime,
             DialogueMessage,
             DialogueSession,
@@ -669,6 +671,19 @@ def create_app(
             ).update({"buyer_character_id": None}, synchronize_session=False)
 
             # 2) NOT NULL FK children, dependency-ordered
+            # #400 W2-A/B: character_wishes reference both characters.id and
+            # character_tasks.id (task_id is nullable) -- remove them before
+            # either parent, scoped by both so a cross-linked row cannot
+            # survive one of its parents.
+            session.query(CharacterWish).filter(or_(
+                CharacterWish.character_id.in_(cids),
+                CharacterWish.task_id.in_(tids),
+            )).delete(synchronize_session=False)
+            # CharacterDesire.character_id is a NOT NULL FK to characters
+            # with no cascade -- remove the desires before their character.
+            session.query(CharacterDesire).filter(
+                CharacterDesire.character_id.in_(cids)
+            ).delete(synchronize_session=False)
             session.query(CharacterGoal).filter(
                 CharacterGoal.character_id.in_(cids)  # FK -> character_tasks
             ).delete(synchronize_session=False)
@@ -1580,6 +1595,175 @@ def create_app(
             "task_id": task.id, "task_type": task.task_type, "status": task.status,
             "source": task.source, "started_at": task.started_at, "ends_at": task.ends_at,
         }
+
+    # ---------- #400 W2-B (026 §6): flag-gated wish commands ----------
+    # Registered ONLY while ``world.presence_authority_enabled`` is on -- the
+    # same pattern as the presence actor routes. Flag OFF keeps the legacy
+    # surface byte-equivalent: no wish route exists (404) and nothing is
+    # written. A wish is a PROPOSAL: proposing never creates a task, and only
+    # an explicit owner accept command turns it into one planned task.
+
+    class WishProposeIn(BaseModel):
+        action_type: str
+        params: dict = {}
+        source_text: str
+        reason: str
+        dedup_key: str
+        context_revision: int
+        authority_epoch: int | None = None
+        valid_until_game: int | None = None
+
+    class WishCommandIn(BaseModel):
+        authority_epoch: int | None = None
+        idempotency_key: str | None = None
+        context_revision: int | None = None
+
+    if settings.world.presence_authority_enabled:
+
+        @app.post("/characters/{cid}/wishes", status_code=201)
+        def propose_wish_route(
+            cid: str, body: WishProposeIn,
+            user: User = Depends(current_user), session: Session = Depends(db),
+        ):
+            """Record one grounded wish proposal (R1: no execution)."""
+            from app.actions.lifecycle import propose_wish
+            from app.presence import lease as _lease
+
+            character = _owned_character(session, user, cid)
+            if body.authority_epoch is None:
+                raise HTTPException(status_code=409, detail="authority_required")
+            # The request session must be fresh (no active transaction) to
+            # take the write lock, so the read above is rolled back and the
+            # session is reused for the serialized transaction.
+            user_id = user.id
+            char_id = character.id
+            session.rollback()
+            # Proposal write and dedup read share ONE serialized transaction;
+            # exactly one commit follows the block.
+            with _lease.serialized(session):
+                live_user = session.get(User, user_id)
+                if live_user is None:
+                    raise HTTPException(status_code=401, detail="user not found")
+                if live_user.disabled:
+                    raise HTTPException(status_code=403, detail="account disabled")
+                live_char = session.get(Character, char_id)
+                if live_char is None:
+                    raise HTTPException(status_code=404, detail="character not found")
+                if live_char.user_id != user_id:
+                    raise HTTPException(status_code=403, detail="not your character")
+                try:
+                    wish = propose_wish(
+                        session,
+                        settings.world.world_id,
+                        live_char,
+                        action_type=body.action_type,
+                        params=body.params,
+                        source_text=body.source_text,
+                        reason=body.reason,
+                        dedup_key=body.dedup_key,
+                        context_revision=body.context_revision,
+                        authority_epoch=body.authority_epoch,
+                        session_generation=live_user.session_generation,
+                        game_timestamp=_world_now(session),
+                        settings=settings,
+                        valid_until_game=body.valid_until_game,
+                    )
+                except _lease.PresenceError as exc:
+                    raise HTTPException(status_code=exc.status, detail=exc.code)
+                result = {
+                    "wish_id": wish.id if wish is not None else None,
+                    "status": wish.status if wish is not None else None,
+                    "task_id": wish.task_id if wish is not None else None,
+                }
+            session.commit()
+            return result
+
+        @app.post("/characters/{cid}/wishes/{wid}/accept")
+        def accept_wish_route(
+            cid: str, wid: int, body: WishCommandIn,
+            user: User = Depends(current_user), session: Session = Depends(db),
+        ):
+            """Exactly-once owner acceptance; outcome keys wish_id/status/task_id."""
+            from app.actions.lifecycle import accept_wish
+            from app.presence import lease as _lease
+
+            character = _owned_character(session, user, cid)
+            if body.authority_epoch is None or body.idempotency_key is None:
+                raise HTTPException(status_code=409, detail="authority_required")
+            user_id = user.id
+            char_id = character.id
+            session.rollback()
+            with _lease.serialized(session):
+                live_user = session.get(User, user_id)
+                if live_user is None:
+                    raise HTTPException(status_code=401, detail="user not found")
+                if live_user.disabled:
+                    raise HTTPException(status_code=403, detail="account disabled")
+                live_char = session.get(Character, char_id)
+                if live_char is None:
+                    raise HTTPException(status_code=404, detail="character not found")
+                if live_char.user_id != user_id:
+                    raise HTTPException(status_code=403, detail="not your character")
+                try:
+                    result = accept_wish(
+                        session,
+                        settings.world.world_id,
+                        live_char,
+                        wid,
+                        _world_now(session),
+                        settings,
+                        authority_epoch=body.authority_epoch,
+                        session_generation=live_user.session_generation,
+                        idempotency_key=body.idempotency_key,
+                        context_revision=body.context_revision,
+                    )
+                except _lease.PresenceError as exc:
+                    raise HTTPException(status_code=exc.status, detail=exc.code)
+            session.commit()
+            return result
+
+        @app.post("/characters/{cid}/wishes/{wid}/defer")
+        def defer_wish_route(
+            cid: str, wid: int, body: WishCommandIn,
+            user: User = Depends(current_user), session: Session = Depends(db),
+        ):
+            """Exactly-once owner deferral; outcome keys wish_id/status/task_id."""
+            from app.actions.lifecycle import defer_wish
+            from app.presence import lease as _lease
+
+            character = _owned_character(session, user, cid)
+            if body.authority_epoch is None or body.idempotency_key is None:
+                raise HTTPException(status_code=409, detail="authority_required")
+            user_id = user.id
+            char_id = character.id
+            session.rollback()
+            with _lease.serialized(session):
+                live_user = session.get(User, user_id)
+                if live_user is None:
+                    raise HTTPException(status_code=401, detail="user not found")
+                if live_user.disabled:
+                    raise HTTPException(status_code=403, detail="account disabled")
+                live_char = session.get(Character, char_id)
+                if live_char is None:
+                    raise HTTPException(status_code=404, detail="character not found")
+                if live_char.user_id != user_id:
+                    raise HTTPException(status_code=403, detail="not your character")
+                try:
+                    result = defer_wish(
+                        session,
+                        settings.world.world_id,
+                        live_char,
+                        wid,
+                        _world_now(session),
+                        settings,
+                        authority_epoch=body.authority_epoch,
+                        session_generation=live_user.session_generation,
+                        idempotency_key=body.idempotency_key,
+                    )
+                except _lease.PresenceError as exc:
+                    raise HTTPException(status_code=exc.status, detail=exc.code)
+            session.commit()
+            return result
 
     # ---------- #82 (A3): free-text destination → authoritative MOVE ----------
 
@@ -3882,6 +4066,7 @@ def create_app(
         user: User = Depends(require_role("admin")),
         session: Session = Depends(db),
     ):
+        from app.actions.lifecycle import WISH_STATUS_CANCELLED, settle_wish_for_task
         from app.db.models import CharacterTask
 
         task = session.get(CharacterTask, int(task_id))
@@ -3893,6 +4078,12 @@ def create_app(
         task.status = "cancelled"
         if task.ends_at is None or task.ends_at > now_ts:
             task.ends_at = now_ts  # stop-the-clock semantics (§61)
+        # #400 W2-B: admin cancellation is a terminal writer for the wish
+        # chain too; an already terminal wish keeps its outcome.
+        settle_wish_for_task(
+            session, task, WISH_STATUS_CANCELLED, now_ts,
+            terminal_reason="admin_cancel",
+        )
         audit(session, user, "cancel_task", "task", task_id,
               {"character_id": task.character_id, "previous_status": task.status})
         session.commit()
