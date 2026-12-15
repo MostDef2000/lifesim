@@ -75,16 +75,16 @@
 
 ## Волна 2 — мотивация + идентичность
 
-**Статус волны:** track A `done` (2026-12-15): #400/#401 merged в PR #435 → `e01fd89df1123b2d801aa628a8f06e9808d1d41b`; evidence: focused `tests/m400` 17 passed + `tests/m401` 22 passed, полный гейт `bash scripts/check.sh` 2310 passed / 2 skipped / 13 deselected, CI gate pass (run 49474769613), validator APPROVE, peer PASS; #400/#401 закрыты 2026-12-15 с evidence-комментариями. Track B (#378/#384/#385 — дизайны) остаётся `pending`; отдельный scope admission не нужен: rolling admission волн 2–6 уже записан в #396 (comment 7468051203).
+**Статус волны:** track A `done` (2026-12-15): #400/#401 merged в PR #435 → `e01fd89df1123b2d801aa628a8f06e9808d1d41b`; evidence: focused `tests/m400` 17 passed + `tests/m401` 22 passed, полный гейт `bash scripts/check.sh` 2310 passed / 2 skipped / 13 deselected, CI gate pass (run 49474769613), validator APPROVE, peer PASS; #400/#401 закрыты 2026-12-15 с evidence-комментариями. Track B `done`: design handoffs `docs/design/concepts/unified-ui/378-profile.html`, `384-login.html`, `385-create.html` (+ v1 SVG остаются concept boards) в PR #437; после merge волна 2 закрыта, production implementation — отдельная bounded работа. Rolling admission волн 2–6 записан в #396 (comment 7468051203).
 
 | Order | Issue | Зависимость | Done condition |
 |---|---|---|---|
 | 1 | #400 — желания персонажа и независимые цели игрока | после #398; интеграция с #399 | `done` (PR #435 → `e01fd89`): M02/M03 evidence; goals и wishes разделены |
 | 2 | #401 — мотивационный планировщик и локальный ИИ | после #398–#400 | `done` (PR #435 → `e01fd89`): M01/M04 evidence; deterministic fallback; rate cap |
-| 1 | #378 — Профиль (дизайн) | параллельно | принятый профиль по семантике #397 |
-| 2 | #384 → #385 — Вход → Создание персонажа (дизайн) | #385 после #384 | принятая доигровая ветка без игрового HUD |
+| 1 | #378 — Профиль (дизайн) | параллельно | `done` — design handoff `docs/design/concepts/unified-ui/378-profile.html` (v1 `378-profile.svg` остаётся concept board); PR #437 |
+| 2 | #384 → #385 — Вход → Создание персонажа (дизайн) | #385 после #384 | `done` — design handoffs `docs/design/concepts/unified-ui/384-login.html`, `385-create.html` (v1 `384-login.svg`/`385-create.svg` остаются concept boards); доигровая ветка без игрового HUD; Playwright: 0 console errors, состояния, desktop/mobile, overflow; PR #437 |
 
-**Done condition волны:** #400/#401 закрыты с evidence; #378/#384/#385 приняты и закрыты; будущая реализация — отдельные bounded issues.
+**Done condition волны:** #400/#401 закрыты с evidence; #378/#384/#385 закрыты с evidence после merge PR трека B (design handoffs: `docs/design/concepts/unified-ui/378-profile.html`, `384-login.html`, `385-create.html`); будущая реализация — отдельные bounded issues.
 
 ## Волна 3 — initiative UX + реализация
 

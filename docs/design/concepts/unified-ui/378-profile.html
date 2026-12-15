@@ -1,0 +1,1251 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#378 · Профиль — идентичность и состояние героя — интерактивный handoff</title>
+<style>
+  :root {
+    --bg: #F3ECDF;
+    --panel: #FFF9EF;
+    --ink: #30271F;
+    --dim: #69594C;
+    --accent: #86551E;
+    --accent-hover: #6E4519;
+    --success: #42613E;
+    --warning: #805316;
+    --critical: #A13D32;
+    --border: rgba(48, 39, 31, 0.14);
+    --line: rgba(48, 39, 31, 0.12);
+    --focus: rgba(134, 85, 30, 0.45);
+    --warm: rgba(134, 85, 30, 0.12);
+    --shadow-panel: 0 12px 32px rgba(48, 39, 31, 0.16), 0 2px 8px rgba(48, 39, 31, 0.10);
+    --shadow-soft: 0 2px 8px rgba(48, 39, 31, 0.14);
+    --r-panel: 12px;
+    --r-control: 8px;
+    --s1: 4px;
+    --s2: 8px;
+    --s3: 12px;
+    --s4: 20px;
+    --s5: 28px;
+    --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: Georgia, "Times New Roman", serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font-body); }
+  h1, h2, h3, h4 { margin: 0; font-family: var(--font-head); font-weight: 400; line-height: 1.18; }
+  h1 { font-size: clamp(30px, 4vw, 44px); }
+  h2 { font-size: 30px; }
+  h3 { font-size: 22px; }
+  h4 { font-size: 17px; font-family: var(--font-body); font-weight: 700; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--warm); font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button, select {
+    min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: inherit; cursor: pointer;
+  }
+  select { padding: 8px 12px; font-size: 14px; }
+  button:hover { border-color: var(--accent); background: var(--warm); }
+  button:focus-visible, select:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--focus); outline-offset: 2px;
+  }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button[aria-pressed="true"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .concept-flag {
+    position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; gap: 8px 12px;
+    align-items: center; justify-content: center; padding: 8px 16px;
+    border-bottom: 1px solid rgba(161, 61, 50, 0.32); background: #F8E8DC; color: #6B2A22;
+    font-size: 13px; line-height: 1.35; text-align: center;
+  }
+  .concept-flag strong { letter-spacing: 0.02em; }
+
+  .sheet { width: min(1320px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+  .sheet-header { display: grid; gap: 20px; padding: 28px 0 24px; border-bottom: 1px solid var(--line); }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+  .lede { max-width: 84ch; color: var(--dim); font-size: 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 13px; }
+  .pill strong { color: var(--ink); font-weight: 600; }
+  .note { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 14px; }
+  .note strong { color: var(--ink); }
+  .note-critical { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .note-success { border-left-color: var(--success); background: rgba(66, 97, 62, 0.08); }
+  .note-warning { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+  .note a { color: var(--accent); }
+
+  .toolbar {
+    position: sticky; top: 44px; z-index: 40; display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; justify-content: space-between; margin: 20px 0; padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .toolbar-label { color: var(--dim); font-size: 13px; }
+  .toolbar button { padding: 8px 14px; font-size: 14px; }
+
+  .section { display: grid; gap: 12px; margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .section-head { display: grid; gap: 8px; max-width: 88ch; }
+  .section-head p { color: var(--dim); }
+  .section h3 { margin-top: 8px; }
+
+  .viewport-stage { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; width: 100%; overflow: auto; padding: 4px 0 8px; --scale: 1; }
+  .viewport-stage[data-view="desktop"] .frame-mobile,
+  .viewport-stage[data-view="mobile"] .frame-desktop { display: none; }
+  .viewport-stage[data-view="mobile"] { justify-content: center; }
+  .frame-wrap {
+    position: relative; flex: 0 0 auto; width: calc(var(--fw) * var(--scale)); height: calc(var(--fh) * var(--scale) + 22px);
+    overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--bg); box-shadow: var(--shadow-panel);
+  }
+  .frame-wrap.frame-desktop { --fw: 1440px; --fh: 900px; }
+  .frame-wrap.frame-mobile { --fw: 390px; --fh: 844px; }
+  .frame { width: var(--fw); height: var(--fh); overflow: hidden; transform: scale(var(--scale)); transform-origin: top left; background: var(--bg); }
+  .frame-slot { width: 100%; height: 100%; }
+  .frame-label { position: static; display: block; height: 22px; line-height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; pointer-events: none; }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .rule-card { display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .rule-card h3 { font-size: 20px; }
+  .rule-card ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; }
+  .rule-card .mini { color: var(--dim); font-size: 13px; }
+  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border); color: var(--dim); background: var(--bg); }
+  .tag-ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.1); }
+  .tag-bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .tag-warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14px; background: var(--panel); border-radius: var(--r-panel); overflow: hidden; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+  td code { white-space: nowrap; }
+
+  .flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .flow-step { display: grid; grid-template-columns: 32px 1fr; gap: 10px; align-content: start; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .flow-step[aria-current="step"] { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(134, 85, 30, 0.18); }
+  .flow-num { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--warm); color: var(--accent); font-weight: 700; }
+  .flow-body { display: grid; gap: 4px; }
+  .flow-body b { font-size: 15px; }
+  .flow-body > span { color: var(--dim); font-size: 13px; }
+  .flow-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .flow-actions button { min-height: 44px; padding: 6px 12px; font-size: 13px; }
+
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .footer { display: grid; gap: 6px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+  .footer strong { color: var(--ink); }
+
+  /* =====================================================================
+     Simulated game shell inside the fixed frames (#364 semantics).
+     Desktop: brand + 9-item rail; mobile: context header + 9-item dock.
+     ===================================================================== */
+  .app { width: 100%; height: 100%; display: grid; grid-template-columns: 270px minmax(0, 1fr); grid-template-rows: 88px minmax(0, 1fr); background: var(--bg); color: var(--ink); overflow: hidden; }
+  .app a { color: var(--accent); }
+  .app .brand { grid-column: 1; grid-row: 1; display: grid; align-content: center; gap: 2px; padding: 0 20px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .brand b { font-family: var(--font-head); font-size: 24px; font-weight: 400; }
+  .app .brand span { color: var(--dim); font-size: 11px; }
+  .app .top { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .ctx { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .app .avatar { display: grid; place-items: center; flex: 0 0 auto; width: 44px; height: 44px; border-radius: 50%; background: var(--warm); color: var(--accent); font-size: 13px; font-weight: 700; }
+  .app .who { display: grid; line-height: 1.25; min-width: 0; }
+  .app .who b { font-size: 15px; }
+  .app .who span { color: var(--dim); font-size: 12px; }
+  .app .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; justify-content: flex-end; }
+  .app .meta span { padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; color: var(--dim); background: var(--bg); }
+  .app .meta .hud { color: var(--accent); border-color: rgba(134, 85, 30, 0.35); background: var(--warm); }
+  .app .rail { grid-column: 1; grid-row: 2; display: grid; align-content: start; gap: 2px; padding: 10px; border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
+  .app .rail button { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--dim); font: inherit; font-size: 14px; text-align: left; }
+  .app .rail button:hover { background: var(--warm); }
+  .app .rail button[aria-current="page"] { background: var(--warm); color: var(--accent); font-weight: 700; box-shadow: inset 3px 0 0 var(--accent); }
+  .app .rail .ico { width: 22px; text-align: center; font-size: 16px; }
+  .app .main { grid-column: 2; grid-row: 2; overflow: auto; display: grid; gap: 12px; align-content: start; padding: 16px 24px 24px; scrollbar-width: thin; scrollbar-color: rgba(48, 39, 31, 0.28) transparent; }
+  .app .main::-webkit-scrollbar { width: 8px; }
+  .app .main::-webkit-scrollbar-thumb { background: rgba(48, 39, 31, 0.24); border-radius: 999px; }
+  .app .dock { display: none; }
+
+  .app.m { grid-template-columns: 1fr; grid-template-rows: 84px minmax(0, 1fr) 96px; }
+  .app.m .brand, .app.m .rail { display: none; }
+  .app.m .top { grid-column: 1; grid-row: 1; padding: 8px 14px; border-right: 0; }
+  .app.m .avatar { width: 38px; height: 38px; font-size: 12px; }
+  .app.m .who b { font-size: 14px; }
+  .app.m .who span { font-size: 11px; }
+  .app.m .meta { display: none; }
+  .app.m .main { grid-column: 1; grid-row: 2; padding: 12px 14px 16px; gap: 10px; }
+  .app.m .dock { grid-column: 1; grid-row: 3; display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); align-items: center; padding: 4px 6px; border-top: 1px solid var(--line); background: var(--panel); }
+  .app.m .dock button { grid-column: span 2; display: grid; justify-items: center; gap: 2px; min-height: 44px; padding: 2px; border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 11px; line-height: 1.05; text-align: center; white-space: nowrap; hyphens: none; }
+  .app.m .dock button:nth-child(6) { grid-column: 2 / span 2; }
+  .app.m .dock button span:last-child { white-space: nowrap; hyphens: none; }
+  .app.m .dock button:hover { background: var(--warm); }
+  .app.m .dock button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+  .app.m .dock .ico { font-size: 15px; }
+
+  /* Narrow-frame containment: grid children shrink, long labels wrap, and the
+     two-column profile collapses to one column on mobile. */
+  .app .cols > *, .app .hero > *, .app .identity, .app .select-row > * { min-width: 0; }
+  .app .chip, .app .badge, .app .kv .v, .app .role b, .app .role span,
+  .app .empty-line, .app .panel-head h4 { overflow-wrap: anywhere; }
+  .app.m .cols { grid-template-columns: 1fr; }
+  .app.m .hero { grid-template-columns: 112px minmax(0, 1fr); gap: 12px; padding: 12px; }
+  .app.m .panel-head { align-items: flex-start; }
+  .app.m .select-row > * { flex: 1 1 100%; }
+  .app.m .scale { grid-template-columns: minmax(0, 1fr) 28px; grid-template-rows: auto auto; gap: 2px 8px; }
+  .app.m .scale > span:first-child { grid-column: 1 / -1; }
+  .app.m .dyn .design-tag { display: block; width: max-content; max-width: 100%; margin: 4px 0 0; white-space: normal; }
+
+  /* ---------- profile content ---------- */
+  .app .profile-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 6px 12px; }
+  .app .profile-head h2 { font-size: 30px; }
+  .app .profile-head p { color: var(--dim); font-size: 12px; }
+  .app .badge { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 11px; white-space: nowrap; }
+  .app .badge.design { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); font-weight: 700; }
+  .app .badge.retired { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.07); }
+
+  .app .panel { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); box-shadow: var(--shadow-soft); }
+  .app .panel > h4 { margin: 0 0 8px; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+  .app .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+  .app .panel-head h4 { margin: 0; }
+
+  .app .hero { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 18px; padding: 14px 16px; }
+  .app .portrait-col { display: grid; gap: 6px; align-content: start; min-width: 0; }
+  .app .portrait { position: relative; width: 100%; aspect-ratio: 4 / 5; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: linear-gradient(160deg, #E9DFCC, #D9D0BE); }
+  .app .portrait svg { display: block; width: 100%; height: 100%; }
+  .app .portrait-note { position: absolute; right: 6px; bottom: 6px; max-width: calc(100% - 12px); padding: 2px 6px; border: 1px solid var(--border); border-radius: 5px; background: rgba(255, 249, 239, 0.92); color: var(--dim); font-size: 10px; line-height: 1.3; }
+  .app .portrait.empty { display: grid; place-items: center; align-content: center; gap: 8px; padding: 14px; border-style: dashed; background: var(--bg); color: var(--dim); font-size: 11px; line-height: 1.45; text-align: center; }
+  .app .portrait.empty .btn { width: 100%; }
+  .app .identity { display: grid; gap: 8px; align-content: start; min-width: 0; }
+  .app .name-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+  .app .name-row h3 { font-size: 28px; }
+  .app .sub { color: var(--dim); font-size: 12px; }
+  .app .dyn { font-size: 14px; }
+  .app .dyn .design-tag { margin-left: 6px; padding: 1px 6px; border: 1px solid rgba(128, 83, 22, 0.35); border-radius: 999px; background: rgba(128, 83, 22, 0.08); color: var(--warning); font-size: 10px; font-weight: 700; letter-spacing: 0.04em; white-space: nowrap; }
+  .app .bio { display: -webkit-box; overflow: hidden; color: var(--dim); font-size: 12px; line-height: 1.45; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .app .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .app .chip { padding: 3px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--dim); font-size: 11px; }
+  .app .chip b { color: var(--ink); font-weight: 600; }
+  .app .chip.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); }
+  .app .chip.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); }
+
+  .app .cols { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 12px; align-items: start; }
+  .app .col { display: grid; gap: 12px; align-content: start; min-width: 0; }
+
+  .app .kv { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .app .kv:last-child { border-bottom: 0; }
+  .app .kv .k { flex: 0 0 88px; color: var(--dim); font-size: 11px; letter-spacing: 0.03em; text-transform: uppercase; }
+  .app .kv .v { min-width: 0; }
+  .app .kv .v.muted { color: var(--dim); }
+  .app .kv .v.bad { color: var(--critical); }
+  .app .kv a { margin-left: auto; font-size: 12px; }
+
+  .app .rolelist { display: grid; gap: 6px; }
+  .app .role { display: grid; gap: 1px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+  .app .role b { font-size: 12px; }
+  .app .role span { color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .empty-line { padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+
+  .app .need { display: grid; gap: 3px; }
+  .app .need .row { display: flex; justify-content: space-between; gap: 6px; color: var(--dim); font-size: 11px; }
+  .app .need .row b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .app .need .bar { height: 6px; overflow: hidden; border-radius: 999px; background: rgba(48, 39, 31, 0.1); }
+  .app .need .bar > i { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+  .app .need .bar > i.ok { background: var(--success); }
+  .app .need .bar > i.warn { background: var(--warning); }
+  .app .needs { display: grid; gap: 8px; }
+
+  .app .scales { display: grid; gap: 6px; }
+  .app .scale { display: grid; grid-template-columns: 104px minmax(0, 1fr) 28px; gap: 8px; align-items: center; color: var(--dim); font-size: 11px; }
+  .app .scale .bar { height: 6px; overflow: hidden; border-radius: 999px; background: rgba(48, 39, 31, 0.1); }
+  .app .scale .bar > i { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+  .app .scale b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+  .app .vector { font-size: 12px; line-height: 1.45; }
+  .app .vector b { color: var(--ink); }
+  .app .interests { display: flex; flex-wrap: wrap; gap: 4px; }
+  .app .interest { padding: 2px 7px; border: 1px solid rgba(134, 85, 30, 0.35); border-radius: 999px; background: var(--warm); color: var(--accent); font-size: 11px; }
+  .app .fine { color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .micro { color: var(--dim); font-size: 10px; line-height: 1.4; }
+  .app .fine strong, .app .micro strong { color: var(--ink); }
+
+  .app details.more { border-top: 1px solid var(--line); padding-top: 4px; }
+  .app details.more summary { display: flex; align-items: center; gap: 6px; min-height: 44px; color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; cursor: pointer; }
+  .app details.more .more-body { display: grid; gap: 8px; padding-bottom: 4px; }
+
+  .app .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; text-align: center; }
+  .app .btn:hover { border-color: var(--accent); background: var(--warm); }
+  .app .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
+  .app .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .app .btn.danger { background: var(--critical); border-color: var(--critical); color: var(--panel); font-weight: 600; }
+  .app .btn:disabled { opacity: 0.55; cursor: default; }
+  .app .select-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .app .select-row select { flex: 1 1 132px; min-height: 44px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: 12px; }
+  .app .select-row input[type="text"] { flex: 1 1 150px; min-height: 44px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: 12px; }
+  .app .select-row input::placeholder { color: var(--dim); opacity: 0.8; }
+
+  .app .status { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 12px; line-height: 1.4; }
+  .app .status.pending { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); }
+  .app .status.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); }
+  .app .status.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+  .app .spinner { flex: 0 0 auto; width: 16px; height: 16px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 900ms linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .app .account { display: grid; gap: 8px; }
+  .app .account-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+  .app .account-row .who2 { display: grid; line-height: 1.3; min-width: 0; }
+  .app .account-row .who2 b { font-size: 14px; }
+  .app .account-row .who2 span { color: var(--dim); font-size: 11px; overflow-wrap: anywhere; }
+  .app .account-row .btn { margin-left: auto; }
+  .app details.danger { padding: 0 12px; border: 1px solid rgba(161, 61, 50, 0.4); border-radius: 8px; background: rgba(161, 61, 50, 0.05); }
+  .app details.danger summary { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--critical); font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; cursor: pointer; }
+  .app details.danger .danger-body { display: grid; gap: 8px; padding-bottom: 10px; }
+  .app details.danger p { color: var(--dim); font-size: 11px; line-height: 1.5; }
+  .app details.danger .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .app details.danger input[type="text"] { flex: 1 1 150px; min-height: 44px; padding: 8px 10px; border: 1px solid rgba(161, 61, 50, 0.4); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; }
+
+  .app .skel { display: block; height: 12px; border-radius: 999px; background: linear-gradient(90deg, rgba(48,39,31,0.08), rgba(48,39,31,0.16), rgba(48,39,31,0.08)); }
+  .app .skel-card { display: grid; gap: 8px; }
+  .app .skel-portrait { width: 100%; aspect-ratio: 4 / 5; border-radius: 10px; background: linear-gradient(160deg, #EFE6D6, #F7F0E4, #EFE6D6); border: 1px solid var(--line); }
+
+  .app .stub { display: grid; gap: 12px; align-content: start; width: min(640px, 100%); padding: 22px; }
+  .app .stub h2 { font-size: 28px; }
+  .app .stub p { color: var(--dim); font-size: 13px; }
+  .app .stub .links { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 12px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+  @media (max-width: 720px) {
+    table, thead, tbody, tr, th, td { display: block; width: 100%; }
+    thead { display: none; }
+    tr { margin-bottom: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
+    td { border-bottom: 0; padding: 4px 6px; overflow-wrap: anywhere; }
+    td::before { content: attr(data-label) ": "; color: var(--dim); font-weight: 700; }
+    td code { white-space: normal; }
+  }
+</style>
+</head>
+<body>
+<div class="concept-flag" role="note">
+  <strong>ДИЗАЙН-МАКЕТ · #378 · НЕ PRODUCTION-КОД И НЕ ИГРОВОЙ ФАКТ</strong>
+  <span>ПРЕДВАРИТЕЛЬНЫЙ КОНЦЕПТ, НЕ УТВЕРЖДЁННЫЙ PRODUCTION-АССЕТ · §18/§27/§27.1 · приёмка владельцем отдельно</span>
+</div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div class="eyebrow">#378 · Профиль · волна 5 · внутри игровой оболочки</div>
+    <h1>Профиль: герой, состояние и аккаунт в одной оболочке</h1>
+    <p class="lede">
+      Экран <code>#/profile</code> в языке «Тёплый вечер» и оболочке #364: портрет с рамкой #357,
+      личность героя, потребности и баланс, подтверждённые роли, вторичные экраны Дом / Карьера /
+      Настройки и отдельная опасная зона аккаунта. Состояния загрузки, отсутствия портрета и роли,
+      недоступности данных — честные. Утверждённое изменение #396 убирает блок выбора/смены режима:
+      прежние pending / успех / ошибка не проектируются и отмечены в матрице как снятые.
+    </p>
+    <div class="meta-row">
+      <span class="pill"><strong>Канон:</strong> §18, §27, §27.1</span>
+      <span class="pill"><strong>Компоненты:</strong> #363</span>
+      <span class="pill"><strong>Навигация:</strong> #364</span>
+      <span class="pill"><strong>Портрет:</strong> #357</span>
+      <span class="pill"><strong>Атлас:</strong> #390</span>
+      <span class="pill"><strong>Борд v1:</strong> 378-profile.svg (не изменяется)</span>
+    </div>
+    <div class="note">
+      <strong>Граница артефакта.</strong> Это design handoff, не production-код и не игровой факт.
+      Макет не меняет симуляцию, API, БД, экономику, роли, auth или текущие разрешения и не закрывает #378.
+      Имена, значения, роли и сценарии условны. Блок «Режим управления» и его состояния сняты решением
+      #396/#397; старый <code>378-profile.svg</code> историчен в части режима. Личность помечена
+      <code>design</code>: контракт #397, калибровка #398, UI после приёмки.
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Управление просмотром макета">
+    <div class="toolbar-group">
+      <span class="toolbar-label">Композиция:</span>
+      <button type="button" data-view="desktop" aria-pressed="false">Desktop 1440×900</button>
+      <button type="button" data-view="mobile" aria-pressed="false">Mobile 390×844</button>
+      <button type="button" data-view="both" aria-pressed="true">Оба рядом</button>
+    </div>
+    <div class="toolbar-group">
+      <span class="toolbar-label">Состояние:</span>
+      <button type="button" data-state="normal" aria-pressed="true">Обычный</button>
+      <button type="button" data-state="loading" aria-pressed="false">Загрузка</button>
+      <button type="button" data-state="noPortrait" aria-pressed="false">Нет портрета</button>
+      <button type="button" data-state="noRole" aria-pressed="false">Нет роли</button>
+      <button type="button" data-state="unavailable" aria-pressed="false">Недоступно</button>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" id="profile-reset">Сбросить демо</button>
+    </div>
+  </div>
+
+  <p class="sr-only" aria-live="polite" data-announcer></p>
+
+  <section class="section" id="screen">
+    <div class="section-head">
+      <h2>Экран</h2>
+      <p>
+        Desktop 1440×900 и mobile 390×844 в одном листе, внутри игровой оболочки: девять пунктов
+        навигации, контекст героя в шапке, «Профиль» активен. Внутри макета работают переключатели
+        состояний, раскрытие шкал, опасной зоны и переходы-заглушки. Сеть, Flux и LLM не вызываются.
+      </p>
+    </div>
+    <div class="viewport-stage" data-view="both" id="viewport-stage">
+      <div class="frame-wrap frame-desktop">
+        <span class="frame-label">DESKTOP · 1440×900 · логический размер</span>
+        <div class="frame"><div class="frame-slot" data-frame="desktop"></div></div>
+      </div>
+      <div class="frame-wrap frame-mobile">
+        <span class="frame-label">MOBILE · 390×844</span>
+        <div class="frame"><div class="frame-slot" data-frame="mobile"></div></div>
+      </div>
+    </div>
+    <div class="note note-critical">
+      <strong>Главное правило.</strong> Профиль только показывает подтверждённый контекст героя:
+      то же имя, место и время, что и в HUD, из того же снимка состояния. Смена режима управления
+      не проектируется (#396/#397) — в макете нет переключателя. Опасные операции аккаунта
+      отделены от обычных и требуют явного подтверждения именем. Неизвестное значение честно
+      подписано «недоступно», а не нулём и не выдуманным фактом.
+    </div>
+  </section>
+
+  <section class="section" id="atlas">
+    <div class="section-head">
+      <h2>Кликабельный фрагмент для атласа #390</h2>
+      <p>
+        Профиль → действие → результат или отказ → возврат; отдельная ветка вторичных экранов.
+        Клик по шагу меняет состояние макета выше: это узлы фрагмента для общего атласа, а не настоящий сервер.
+      </p>
+    </div>
+    <ol class="flow" aria-label="Сценарий профиля">
+      <li class="flow-step" data-step="entry">
+        <span class="flow-num" aria-hidden="true">1</span>
+        <div class="flow-body">
+          <b>Вход в профиль</b>
+          <span>#/profile в оболочке: портрет, личность, потребности, роли, вторичные экраны, аккаунт.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="normal">Показать обычный профиль</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="action">
+        <span class="flow-num" aria-hidden="true">2</span>
+        <div class="flow-body">
+          <b>Действие</b>
+          <span>Портрет генерируется (pending), желание сохраняется. Смена режима снята (#396) и не является шагом.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="noPortrait">Нет портрета</button>
+            <button type="button" data-flow="loading">Загрузка</button>
+            <button type="button" data-flow="desireOk">Сохранить желание</button>
+            <button type="button" data-flow="desireErr">Отказ желания</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="result">
+        <span class="flow-num" aria-hidden="true">3</span>
+        <div class="flow-body">
+          <b>Результат или отказ</b>
+          <span>Успех обновляет строку; отказ не стирает введённое; недоступный сервис не изображает готовое.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="portraitReady">Портрет готов</button>
+            <button type="button" data-flow="noRole">Нет роли</button>
+            <button type="button" data-flow="unavailable">Недоступно</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="return">
+        <span class="flow-num" aria-hidden="true">4</span>
+        <div class="flow-body">
+          <b>Возврат и вторичные экраны</b>
+          <span>Дом, Карьера и Настройки открываются из профиля и возвращают в него; контекст героя сохраняется.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="toHome">Дом</button>
+            <button type="button" data-flow="toCareer">Карьера</button>
+            <button type="button" data-flow="toSettings">Настройки</button>
+            <button type="button" data-flow="backProfile">В профиль</button>
+          </div>
+        </div>
+      </li>
+    </ol>
+    <div class="note note-warning">
+      <strong>Граница фрагмента.</strong> Фрагмент не меняет мир, не выполняет действий и не вызывает Flux.
+      Вторичные экраны показаны заглушками: <a href="379-home.svg">379-home.svg</a> ·
+      <a href="380-career.svg">380-career.svg</a> · <a href="383-settings.html">383-settings.html</a> ·
+      <a href="364-navigation.html">364-navigation.html</a>. Полный профиль v1: <a href="378-profile.svg">378-profile.svg</a>.
+    </div>
+  </section>
+
+  <section class="section" id="matrix">
+    <div class="section-head">
+      <h2>Матрица состояний</h2>
+      <p>Состояния #378 (§7 issue) и честные ответы макета. Решения #396/#397 имеют приоритет.</p>
+    </div>
+    <table>
+      <thead><tr><th>Состояние</th><th>Что видит игрок</th><th>Что интерактивно</th><th>Выход</th></tr></thead>
+      <tbody>
+        <tr>
+          <td data-label="Состояние">Загрузка (loading)</td>
+          <td data-label="Что видит игрок">скелетоны карточек и портрета, статус «Загрузка…»; шапка и навигация реальны, значения не подменяются нулями</td>
+          <td data-label="Что интерактивно">навигация; прокрутка</td>
+          <td data-label="Выход">→ обычный профиль или повтор при ошибке</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Нет портрета (noPortrait)</td>
+          <td data-label="Что видит игрок">пунктирная рамка #357, «Портрет ещё не готов», кнопка «Сгенерировать портрет», референс/стиль владельца</td>
+          <td data-label="Что интерактивно">генерация (в макете — имитация), раскрытие референсов</td>
+          <td data-label="Выход">→ готовый портрет или «Портрет-сервис недоступен»</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Обычный (normal)</td>
+          <td data-label="Что видит игрок">портрет, имя, возраст/пол, биография, личность, потребности/баланс, роли, вторичные экраны, аккаунт</td>
+          <td data-label="Что интерактивно">ссылки, желание, одежда, раскрытия, опасная зона</td>
+          <td data-label="Выход">→ вторичный экран · действие · недоступность</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Нет роли (noRole)</td>
+          <td data-label="Что видит игрок">«Роли: нет» и «Ролей нет», партнёр «Нет»; остальное нормально</td>
+          <td data-label="Что интерактивно">«Развитие →» ведёт в Карьеру</td>
+          <td data-label="Выход">→ Карьера или обычный профиль</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Недоступно (unavailable)</td>
+          <td data-label="Что видит игрок">портрет-сервис, локация, роли и желание честно «недоступно»; имя и баланс остаются</td>
+          <td data-label="Что интерактивно">повтор, ссылки на вторичные экраны</td>
+          <td data-label="Выход">→ повтор или обычный профиль</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Нет героя (<code>S.character</code> null)</td>
+          <td data-label="Что видит игрок">не профиль: маршрут передаёт в создание персонажа</td>
+          <td data-label="Что интерактивно">создание #385</td>
+          <td data-label="Выход">→ #/create</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Выход из аккаунта</td>
+          <td data-label="Что видит игрок">тост и переход на #/login; черновики очищаются</td>
+          <td data-label="Что интерактивно">«Выйти» (в макете не выполняется)</td>
+          <td data-label="Выход">→ #384 / #385</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Удаление аккаунта</td>
+          <td data-label="Что видит игрок">отдельная опасная зона: необратимость, поле подтверждения именем, danger-кнопка</td>
+          <td data-label="Что интерактивно">ввод подтверждения; удаление (в макете не выполняется)</td>
+          <td data-label="Выход">→ #/login после удаления</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Вторичный экран (Дом / Карьера / Настройки)</td>
+          <td data-label="Что видит игрок">заглушка отдельного экрана, контекст героя сохранён</td>
+          <td data-label="Что интерактивно">«← Вернуться в Профиль», ссылка на полный борд</td>
+          <td data-label="Выход">→ Профиль</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Снятые состояния режима (#396/#397)</h3>
+    <p class="note note-critical">
+      Блок «Режим управления» (AUTONOMOUS / GUIDED / DIRECT) удаляется из интерфейса. Pending, успех и
+      ошибка смены режима не являются новым UX и не проектируются. Старый <code>378-profile.svg</code>
+      историчен в части режима; HUD-подсказки о режиме тоже подлежат удалению в реализации.
+    </p>
+    <table>
+      <thead><tr><th>Состояние §7</th><th>Разрешение</th><th>Почему</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Состояние">Смена режима: pending</td><td data-label="Разрешение"><span class="tag tag-bad">снято</span></td><td data-label="Почему">блок выбора/смены режима удаляется (#396); прежние режимы не показываются игроку (#397)</td></tr>
+        <tr><td data-label="Состояние">Смена режима: успех</td><td data-label="Разрешение"><span class="tag tag-bad">снято</span></td><td data-label="Почему">нет действия смены режима в новом профиле</td></tr>
+        <tr><td data-label="Состояние">Смена режима: ошибка</td><td data-label="Разрешение"><span class="tag tag-bad">снято</span></td><td data-label="Почему">нет действия смены режима в новом профиле</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Подтверждённые сообщения профиля</h3>
+    <p class="note">
+      Тексты взяты из существующего клиента (<code>backend/app/web/app.js</code>); значения данных условны.
+    </p>
+    <table>
+      <thead><tr><th>Где</th><th>Текст</th><th>Смысл</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Где">загрузка</td><td data-label="Текст"><code>Загрузка…</code></td><td data-label="Смысл">данные профиля ещё не пришли</td></tr>
+        <tr><td data-label="Где">портрет</td><td data-label="Текст"><code>Портрет ещё не готов</code> · <code>Портрет-сервис недоступен</code></td><td data-label="Смысл">честное отсутствие вместо пустого изображения</td></tr>
+        <tr><td data-label="Где">роли</td><td data-label="Текст"><code>Роли: нет</code> · <code>Ролей нет</code> · <code>Роли: недоступны</code></td><td data-label="Смысл">пусто ≠ ошибка чтения</td></tr>
+        <tr><td data-label="Где">ситуация</td><td data-label="Текст"><code>недоступно</code></td><td data-label="Смысл">неизвестное значение не подменяется</td></tr>
+        <tr><td data-label="Где">желание</td><td data-label="Текст"><code>Желание: не задано</code> · <code>Желание: недоступно</code> · <code>Желание обновлено</code></td><td data-label="Смысл">состояние подтверждения</td></tr>
+        <tr><td data-label="Где">ошибка желания</td><td data-label="Текст"><code>Не удалось сохранить желание. Проверьте связь и повторите</code></td><td data-label="Смысл">введённый текст сохраняется</td></tr>
+        <tr><td data-label="Где">одежда</td><td data-label="Текст"><code>Одежда обновлена</code></td><td data-label="Смысл">ответ мира после PATCH</td></tr>
+        <tr><td data-label="Где">опасная зона</td><td data-label="Текст"><code>Удаление необратимо: персонаж, диалоги и все связанные данные будут стёрты.</code></td><td data-label="Смысл">предупреждение до подтверждения</td></tr>
+        <tr><td data-label="Где">после удаления</td><td data-label="Текст"><code>Аккаунт удалён</code></td><td data-label="Смысл">подтверждённый результат</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="components">
+    <div class="section-head">
+      <h2>Использование компонентов #363</h2>
+      <p>Каждый элемент макета опирается на токены и правила из <code>363-design-tokens.md</code>, без новой палитры.</p>
+    </div>
+    <table>
+      <thead><tr><th>Компонент</th><th>Где в макете</th><th>Токены и правила #363</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Компонент">Оболочка игры</td><td data-label="Где">рейл из девяти пунктов (desktop), dock (mobile), шапка контекста</td><td data-label="Токены"><code>--game-bg</code>, <code>--game-panel</code>, <code>--game-border</code>; активный пункт <code>--game-warm</code> + <code>--game-accent</code>; цель ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Панель / карточка секции</td><td data-label="Где">герой, «Сейчас», «Роли», «Желание», «Основное», «Личность», «Одежда», «Аккаунт»</td><td data-label="Токены"><code>--game-panel</code>, <code>--game-border</code>, радиус 12, <code>--w-shadow-soft</code></td></tr>
+        <tr><td data-label="Компонент">Заголовок экрана</td><td data-label="Где">«Профиль»</td><td data-label="Токены">Georgia 400, <code>--game-ink</code>; serif только для крупного</td></tr>
+        <tr><td data-label="Компонент">Рамка портрета #357</td><td data-label="Где">герой и состояние «нет портрета»</td><td data-label="Токены">панель + <code>--game-border</code>, радиус 10; подпись 10px; placeholder пунктиром</td></tr>
+        <tr><td data-label="Компонент">Need-бар</td><td data-label="Где">здоровье, энергия, деньги</td><td data-label="Токены"><code>--game-accent</code> заливка, трек 6px, число табличными цифрами; деньги без шкалы</td></tr>
+        <tr><td data-label="Компонент">Шкалы личности</td><td data-label="Где">«Личность · 4 шкалы» (раскрытие)</td><td data-label="Токены"><code>--game-accent</code>, подпись + число; не только цвет; design #397</td></tr>
+        <tr><td data-label="Компонент">Чип / бейдж</td><td data-label="Где">локация, работа, партнёр, интересы, design-метки</td><td data-label="Токены">радиус 999; контрол <code>--game-border</code>; выбранное/дизайн — <code>--game-warm</code> + <code>--game-accent</code></td></tr>
+        <tr><td data-label="Компонент">Primary-кнопка</td><td data-label="Где">«Сгенерировать портрет», «Применить», «Выйти»</td><td data-label="Токены"><code>--game-accent</code>, <code>--game-panel</code> (текст), <code>--game-accent-hover</code>; радиус 8; ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Вторичные кнопки и ссылки</td><td data-label="Где">«Задать желание», «Отказаться», «Развитие →», «Настройки →», «Моё жильё →»</td><td data-label="Токены"><code>--game-panel</code> / <code>--game-border</code>; текстовая ссылка <code>--game-accent</code>; минимум 44px для контролов</td></tr>
+        <tr><td data-label="Компонент">Статус «ожидание»</td><td data-label="Где">генерация портрета, сохранение желания</td><td data-label="Токены"><code>--game-warning</code> + заливка 7%; спиннер <code>--game-accent</code>; <code>role="status"</code></td></tr>
+        <tr><td data-label="Компонент">Статус «ошибка / отказ»</td><td data-label="Где">отказ желания, недоступность данных</td><td data-label="Токены"><code>--game-critical</code>, заливка 7%; <code>role="alert"</code></td></tr>
+        <tr><td data-label="Компонент">Опасная зона</td><td data-label="Где">удаление аккаунта</td><td data-label="Токены"><code>--game-critical</code> рамка/текст, заливка 5%; отдельная группа, подтверждение именем</td></tr>
+        <tr><td data-label="Компонент">Focus ring</td><td data-label="Где">все кнопки, ссылки, select, поля, summary</td><td data-label="Токены"><code>:focus-visible</code>, 2px <code>--game-focus</code>, offset 2</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      <strong>Профиль уже в кремовой оболочке, но это provisional-семейство.</strong> По #363 §4
+      <code>.profile-shell</code> использует близкие, но не канонические литералы
+      (<code>#c98a2e</code>, <code>rgba(255, 253, 248, 0.92)</code> и др.), закреплённые тестами
+      m173. Макет показывает целевой §27-набор; миграция литералов — отдельная implementation-задача.
+    </div>
+  </section>
+
+  <section class="section" id="capabilities">
+    <div class="section-head">
+      <h2>Существующие возможности и границы</h2>
+      <p>Только то, что уже есть в профиле, и то, что макет намеренно не делает.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Существует <span class="tag tag-ok">real</span></h3>
+        <ul>
+          <li>маршрут <code>#/profile</code> внутри игровой оболочки; без персонажа — переход в создание;</li>
+          <li>герой: портрет, имя, возраст, пол, чипы локации/работы/партнёра, биография в read-model;</li>
+          <li>портрет: канонический кадр, генерация, стиль масло/акварель, загрузка своих референсов;</li>
+          <li>«Основное»: здоровье, энергия, баланс; «Черты характера» из traits;</li>
+          <li>«Текущая ситуация»: локация, работа, партнёр, желание; ссылки на жильё, карьеру и настройки;</li>
+          <li>желание: задать и отказаться; одежда: auto / casual / formal / nude (18+);</li>
+          <li>аккаунт: имя, email, роль, выход и удаление с подтверждением именем;</li>
+          <li>загрузка, повтор при ошибке, честные «нет» и «недоступно».</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Предлагает макет <span class="tag tag-warn">design</span></h3>
+        <ul>
+          <li>единая иерархия «герой → личность → состояние → роли → аккаунт» в одной оболочке;</li>
+          <li>карточка личности: динамическое описание, жизненный вектор, 4 шкалы в компактном раскрытии, до 3 интересов (#396/#397);</li>
+          <li>портрет и HUD читают один и тот же снимок контекста;</li>
+          <li>опасная зона аккаунта отделена и требует явного подтверждения;</li>
+          <li>честные состояния «нет портрета», «нет роли», «недоступно»;</li>
+          <li>матрица состояний и фрагмент атласа как проверяемая форма.</li>
+          <li class="mini">Ничего из этого не заявлено как существующая функция.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не добавляется <span class="tag tag-bad">boundary</span></h3>
+        <ul>
+          <li>никакого выбора/смены режима управления (#396/#397);</li>
+          <li>никакого редактирования личности после создания: свободный сброс не обещан (#396);</li>
+          <li>никаких новых механик, экономики, ролей, прав, auth или API;</li>
+          <li>никакой подмены «недоступно» нулём или выдуманным значением;</li>
+          <li>никакого раскрытия чужих референсов портрета;</li>
+          <li>никакого выполнения реальных действий в макете.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Личность #396/#397 <span class="tag">design input</span></h3>
+        <ul>
+          <li>4 шкалы 0–100: общительность, открытость новому, организованность, амбициозность;</li>
+          <li>0–3 интереса; детерминированное описание из подтверждённых значений;</li>
+          <li>жизненный вектор = интересы + характер + устойчивые стремления;</li>
+          <li>шкалы — в раскрываемой настройке; внутренние параметры не показываются;</li>
+          <li>сегодня этого блока в UI нет: контракт #397, значения #398, реализация отдельно.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Вторичные экраны <span class="tag">#364</span></h3>
+        <ul>
+          <li>Дом, Карьера и Настройки открываются из профиля и возвращают в него;</li>
+          <li>в оболочке они подсвечивают пункт «Профиль», а не создают новый;</li>
+          <li>Внешние сервисы по #364 тоже подчинены профилю, но отдельной ссылки в текущем профиле нет — макет её не обещает;</li>
+          <li>позиция прокрутки профиля сохраняется при возврате (#364).</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-success">
+      <strong>Пример приёмки (Gherkin).</strong> Дано: игрок с персонажем открыл <code>#/profile</code>.
+      Когда профиль загружен, тогда имя, место, день и время совпадают с HUD, а потребности и баланс
+      показывают подтверждённые значения. Когда портрет недоступен, тогда рамка честно говорит
+      «Портрет ещё не готов» или «Портрет-сервис недоступен», а остальной профиль остаётся рабочим.
+      Когда игрок сохраняет желание, тогда строка обновляется только после ответа мира, а при отказе
+      введённый текст не стирается. Когда игрок открывает Дом, Карьеру или Настройки, тогда
+      открывается отдельный экран, а возврат сохраняет контекст профиля. Когда игрок раскрывает
+      опасную зону и вводит имя аккаунта, тогда удаление остаётся явным необратимым действием;
+      без подтверждения оно не выполняется. Режим управления не выбирается и не меняется.
+    </div>
+  </section>
+
+  <section class="section" id="handoff">
+    <div class="section-head">
+      <h2>Design handoff: что фиксирует макет и что реализует production</h2>
+      <p>Утверждение дизайна не равно приёмке реализации и не закрывает issue.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Этот handoff фиксирует <span class="tag tag-ok">design</span></h3>
+        <ul>
+          <li>выбранную композицию desktop 1440×900 и mobile 390×844 в оболочке #364;</li>
+          <li>иерархию личности героя и единый контекст с HUD;</li>
+          <li>состояния: загрузка, нет портрета, обычный, нет роли, недоступно;</li>
+          <li>снятие блока режима (#396/#397) и судьбу его состояний;</li>
+          <li>карту переходов: профиль ↔ Дом / Карьера / Настройки; опасная зона аккаунта;</li>
+          <li>семантику, цели 44×44, видимый focus и 11px-пол типа.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Production реализует отдельно <span class="tag tag-warn">impl</span></h3>
+        <ul>
+          <li>удаление блока режима и HUD-подсказок о нём (<code>AUTONOMOUS_HINT</code>, <code>world-now-mode</code>) по #396;</li>
+          <li>карточку личности по контракту #397 и калибровке #398;</li>
+          <li>миграцию provisional-литералов <code>.profile-shell</code> на §27-канон (тесты m173);</li>
+          <li>поведение портрета и owner-only референсов, ошибочные состояния;</li>
+          <li>опасную зону и серверные отказы удаления/выхода;</li>
+          <li>тесты, keyboard/focus и a11y-проверку в браузере;</li>
+          <li>полные вторичные экраны, не заглушки.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не в этом артефакте <span class="tag tag-bad">scope</span></h3>
+        <ul>
+          <li>production-код, тесты, specs и другие борды;</li>
+          <li>изменение 378-profile.svg (v1 остаётся историческим);</li>
+          <li>игровые механики, экономика, доступы и авторизация;</li>
+          <li>переключатель режимов и любые его состояния (#396/#397);</li>
+          <li>визуальная приёмка владельцем и закрытие #378.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Доступность <span class="tag">a11y</span></h3>
+        <ul>
+          <li>кнопки, ссылки и поля семантические; nav с <code>aria-current="page"</code>; у полей есть подписи;</li>
+          <li>видимый <code>:focus-visible</code> на всех действиях, включая summary;</li>
+          <li>44×44 — для кнопок и контролов; inline-ссылки в тексте — исключение WCAG 2.5.8, они остаются читаемыми и фокусируемыми;</li>
+          <li>статусы через <code>role="status"</code> / <code>role="alert"</code>; ошибки не только цветом;</li>
+          <li>не меньше 11px для подписей и 10px для примечаний; dock не опускается до 9px;</li>
+          <li>портрет с осмысленным alt; шкалы и бары дублируют значение текстом;</li>
+          <li><code>prefers-reduced-motion</code> отключает спиннер и переходы.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span><strong>#378 · Профиль.</strong> Интерактивный design handoff, не production-ассет и не игровой факт. Приёмка владельцем и реализация — отдельные шаги.</span>
+    <span>Источники: docs/VISUAL-BIBLE.md §18, §27, §27.1; #363 токены и компоненты; #364 навигация; #357 портрет; issue #378 (включая утверждённое изменение #396); #397 контракт личности; #398 калибровка; 378-profile.svg (v1, не изменён); backend/app/web/app.js (viewProfile, renderProfile, portraitBlock, profileDesireBlock); backend/app/social/roles.py; README каталога.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var stage = document.getElementById("viewport-stage");
+  var viewButtons = Array.prototype.slice.call(document.querySelectorAll("button[data-view]"));
+  var stateButtons = Array.prototype.slice.call(document.querySelectorAll("button[data-state]"));
+  var announcer = document.querySelector("[data-announcer]");
+
+  var NAV = [
+    ["Мир", "◎"], ["Чат", "✉"], ["Люди", "☺"], ["Инвентарь", "▣"], ["Рынок", "◇"],
+    ["Дела", "✎"], ["Цель", "⚑"], ["Профиль", "☰"], ["Образ", "◧"]
+  ];
+  var SECONDARY = {
+    "Дом": { board: "379-home.svg", label: "379-home.svg" },
+    "Карьера": { board: "380-career.svg", label: "380-career.svg" },
+    "Настройки": { board: "383-settings.html", label: "383-settings.html" }
+  };
+  var STATE_LABEL = {
+    normal: "обычный профиль",
+    loading: "загрузка профиля",
+    noPortrait: "портрет ещё не готов",
+    noRole: "ролей нет",
+    unavailable: "данные недоступны",
+    subscreen: "вторичный экран"
+  };
+
+  var S = {
+    state: "normal",
+    sub: "",
+    flash: "",
+    flashKind: "status",
+    portrait: "base"
+  };
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function fitFrames() {
+    var view = stage.getAttribute("data-view") || "both";
+    var available = Math.max(240, stage.clientWidth - 4) - (view === "both" ? 20 : 0);
+    var total = view === "desktop" ? 1440 : view === "mobile" ? 390 : 1440 + 390;
+    stage.style.setProperty("--scale", String(Math.max(0.2, Math.min(1, available / total))));
+  }
+
+  function setView(view) {
+    stage.setAttribute("data-view", view);
+    viewButtons.forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-view") === view ? "true" : "false");
+    });
+    fitFrames();
+  }
+
+  viewButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+  });
+
+  /* ---------- simulated surfaces ---------- */
+
+  function portraitSvg(uid) {
+    return '<svg viewBox="0 0 240 300" role="img" aria-label="Условный портрет героини, не Flux-кадр" focusable="false">' +
+      '<defs><linearGradient id="pt-' + uid + '" x1="0" y1="0" x2="0" y2="1">' +
+        '<stop offset="0" stop-color="#E7DCC6"/><stop offset="1" stop-color="#CFC3AC"/>' +
+      '</linearGradient></defs>' +
+      '<rect width="240" height="300" fill="url(#pt-' + uid + ')"/>' +
+      '<circle cx="120" cy="104" r="44" fill="#D3AA90"/>' +
+      '<path d="M40 300 Q48 208 120 204 Q192 208 200 300 Z" fill="#8B7861"/>' +
+      '<path d="M78 92 Q80 46 120 46 Q160 46 162 92 Q150 70 120 68 Q90 70 78 92 Z" fill="#5D4B40"/>' +
+      '<circle cx="104" cy="106" r="3.6" fill="#3A2E24"/><circle cx="136" cy="106" r="3.6" fill="#3A2E24"/>' +
+      '<path d="M110 126 Q120 134 130 126" fill="none" stroke="#8B5347" stroke-width="2.4" stroke-linecap="round"/>' +
+      '<path d="M92 218 L120 240 L148 218" fill="none" stroke="#EFE1C9" stroke-width="4" stroke-linejoin="round"/>' +
+    '</svg>';
+  }
+
+  function navHtml(mobile) {
+    return NAV.map(function (item) {
+      var name = item[0];
+      var ico = item[1];
+      var current = name === "Профиль";
+      var label = esc(name);
+      return '<button type="button" data-nav="' + esc(name) + '"' +
+        (current ? ' aria-current="page"' : "") + '>' +
+        '<span class="ico" aria-hidden="true">' + ico + "</span><span>" + label + "</span></button>";
+    }).join("");
+  }
+
+  function ctxHtml() {
+    return '<div class="ctx">' +
+        '<span class="avatar" aria-hidden="true">АМ</span>' +
+        '<span class="who"><b>Алиса Морозова</b><span>Фермер · Дом · День 17 · 08:03</span></span>' +
+      "</div>" +
+      '<div class="meta">' +
+        '<span class="hud">HUD: ясно, +18°C</span>' +
+        '<span>Профиль · #/profile</span>' +
+        '<span>Рейнеке</span>' +
+      "</div>";
+  }
+
+  function headHtml() {
+    return '<header class="profile-head"><div>' +
+      '<h2>Профиль</h2>' +
+      '<p>Кто вы в этом мире · герой, состояние, роли и аккаунт</p>' +
+      '</div><span class="badge">#/profile · оболочка игры</span></header>';
+  }
+
+  function flashHtml() {
+    if (!S.flash) return "";
+    var cls = S.flashKind === "alert" ? "bad" : S.flashKind === "ok" ? "ok" : "";
+    return '<p class="status ' + cls + '" role="' + (S.flashKind === "alert" ? "alert" : "status") + '">' +
+      esc(S.flash) + "</p>";
+  }
+
+  function portraitHtml() {
+    if (S.state === "loading") {
+      return '<div class="portrait-col"><div class="skel-portrait" aria-hidden="true"></div>' +
+        '<span class="skel" style="width:70%"></span></div>';
+    }
+    if (S.state === "unavailable") {
+      return '<div class="portrait-col"><div class="portrait empty">' +
+        "<span>Портрет-сервис недоступен</span>" +
+        '<button type="button" class="btn" data-act="portrait-retry">Повторить</button>' +
+        "</div>" +
+        '<p class="micro">Flux выключен или недоступен; профиль работает без кадра.</p></div>';
+    }
+    if (S.state === "noPortrait") {
+      if (S.portrait === "pending") {
+        return '<div class="portrait-col"><div class="portrait empty">' +
+          '<span class="spinner" aria-hidden="true"></span>' +
+          "<span>Генерируем портрет…</span>" +
+          '<p class="micro">Имитация: Flux не вызывается.</p>' +
+          "</div></div>";
+      }
+      if (S.portrait === "ready") {
+        return '<div class="portrait-col"><div class="portrait">' + portraitSvg("ready") +
+          '<span class="portrait-note">Готово · имитация</span></div>' +
+          '<p class="micro">Портрет получен (в макете — без сети).</p></div>';
+      }
+      return '<div class="portrait-col"><div class="portrait empty">' +
+        "<span>Портрет ещё не готов</span>" +
+        '<button type="button" class="btn primary" data-act="gen-portrait">Сгенерировать портрет</button>' +
+        "</div>" +
+        '<details class="more"><summary>Референс и стиль</summary><div class="more-body">' +
+          '<div class="select-row"><select aria-label="Референс"><option>—</option><option>мой референс 1</option></select>' +
+          '<select aria-label="Стиль"><option>—</option><option>Масло</option><option>Акварель</option></select></div>' +
+          '<button type="button" class="btn" data-act="ref-upload">Загрузить референс</button>' +
+          '<p class="micro">Показываются только ваши референсы; чужие не раскрываются.</p>' +
+        "</div></details></div>";
+    }
+    return '<div class="portrait-col"><div class="portrait">' + portraitSvg("base") +
+      '<span class="portrait-note">Flux · условный кадр</span></div>' +
+      '<p class="micro">Портрет из канонического кадра; чужие референсы не раскрываются.</p></div>';
+  }
+
+  function needHtml(label, pct, display, tone) {
+    var w = pct == null ? 0 : Math.max(0, Math.min(100, pct));
+    return '<div class="need"><div class="row"><span>' + esc(label) + '</span><b>' + esc(display) + '</b></div>' +
+      '<div class="bar"><i class="' + (tone || "") + '" style="width:' + w + '%"></i></div></div>';
+  }
+
+  function identityHtml() {
+    if (S.state === "loading") {
+      return '<div class="identity" aria-hidden="true">' +
+        '<span class="skel" style="width:46%;height:26px"></span>' +
+        '<span class="skel" style="width:32%"></span>' +
+        '<span class="skel" style="width:88%"></span>' +
+        '<span class="skel" style="width:76%"></span>' +
+        '<span class="skel" style="width:60%"></span></div>';
+    }
+    var unavailable = S.state === "unavailable";
+    var loc = unavailable ? "недоступно" : "Дом";
+    var partner = S.state === "noRole" ? "Нет" : "Нет";
+    return '<div class="identity">' +
+      '<div class="name-row"><h3>Алиса Морозова</h3><span class="sub">23 года · жен · День 17</span></div>' +
+      '<p class="dyn">Тёплая и любопытная; держит слово, но не любит спешки.<span class="design-tag">design · #397</span></p>' +
+      '<p class="bio">Родилась на материке, переехала на Рейнеке ради тихой фермы. Держит небольшое хозяйство и верит, что остров сам подскажет, куда идти.</p>' +
+      '<div class="chips">' +
+        '<span class="chip">Локация: <b class="' + (unavailable ? "bad" : "") + '">' + esc(loc) + "</b></span>" +
+        '<span class="chip">Работа: <b>Фермер</b></span>' +
+        '<span class="chip">Партнёр: <b>' + esc(partner) + "</b></span>" +
+      "</div>" +
+      '<p class="micro">Значения условные; имя, место и время совпадают с шапкой HUD.</p>' +
+    "</div>";
+  }
+
+  function heroHtml() {
+    return '<section class="panel hero" aria-label="Герой">' + portraitHtml() + identityHtml() + "</section>";
+  }
+
+  function situationHtml() {
+    if (S.state === "loading") {
+      return '<section class="panel skel-card" aria-hidden="true"><span class="skel" style="width:34%"></span>' +
+        '<span class="skel" style="width:80%"></span><span class="skel" style="width:66%"></span>' +
+        '<span class="skel" style="width:72%"></span></section>';
+    }
+    var unavailable = S.state === "unavailable";
+    function val(text, cls) { return '<span class="v ' + (cls || "") + '">' + esc(text) + "</span>"; }
+    return '<section class="panel" aria-label="Текущая ситуация"><h4>Сейчас</h4>' +
+      '<div class="kv"><span class="k">Локация</span>' +
+        (unavailable ? val("недоступно", "bad") : val("Дом")) +
+        '<a href="#home" data-nav="Дом">Моё жильё →</a></div>' +
+      '<div class="kv"><span class="k">Работа</span>' + val("Фермер") + "</div>" +
+      '<div class="kv"><span class="k">Партнёр</span>' + val("Нет") + "</div>" +
+      '<div class="kv"><span class="k">Желание</span>' +
+        (unavailable ? val("недоступно", "bad") : val("Найти друзей")) +
+        '<a href="#desire" data-nav="Цель">Экран «Цель» →</a></div>' +
+      "</section>";
+  }
+
+  function rolesHtml() {
+    if (S.state === "loading") {
+      return '<section class="panel skel-card" aria-hidden="true"><span class="skel" style="width:26%"></span>' +
+        '<span class="skel" style="width:74%"></span><span class="skel" style="width:58%"></span></section>';
+    }
+    var unavailable = S.state === "unavailable";
+    var empty = S.state === "noRole";
+    var line = unavailable ? "Роли: недоступны" : empty ? "Роли: нет" : "Роли: Фермер";
+    var body;
+    if (unavailable) {
+      body = '<div class="empty-line">недоступно</div>';
+    } else if (empty) {
+      body = '<div class="empty-line">Ролей нет. Роль появляется из подтверждённых фактов мира, не из выбора.</div>';
+    } else {
+      body = '<div class="rolelist"><div class="role"><b>Фермер</b>' +
+        '<span>работа: Farmer</span><span>работа подтверждена записью о найме с дня 12</span></div></div>';
+    }
+    return '<section class="panel" aria-label="Роли"><h4>Роли</h4>' +
+      '<p class="fine" style="margin-bottom:6px">' + esc(line) + "</p>" + body +
+      '<div class="select-row" style="margin-top:8px">' +
+        '<a href="#career" data-nav="Карьера" class="fine">Развитие →</a>' +
+        '<a href="#settings" data-nav="Настройки" class="fine">Настройки →</a>' +
+      "</div></section>";
+  }
+
+  function desireHtml() {
+    if (S.state === "loading") {
+      return '<section class="panel skel-card" aria-hidden="true"><span class="skel" style="width:30%"></span>' +
+        '<span class="skel" style="width:86%"></span><span class="skel" style="width:52%"></span></section>';
+    }
+    var unavailable = S.state === "unavailable";
+    return '<section class="panel" aria-label="Желание"><h4>Желание</h4>' +
+      '<p class="fine" style="margin-bottom:6px">' +
+        (unavailable ? "Желание: недоступно" : "Найти друзей / каталог: Отношения") + "</p>" +
+      '<div class="select-row"><input type="text" aria-label="Новое желание" placeholder="Новое желание — например: найти друзей">' +
+        '<button type="button" class="btn" data-act="desire-save">Задать желание</button></div>' +
+      '<div class="select-row" style="margin-top:6px"><button type="button" class="btn" data-act="desire-drop">Отказаться от желания</button></div>' +
+      '<p class="micro" style="margin-top:6px">Развёрнутый вид: экран «Цель». Введённый текст сохраняется при отказе.</p>' +
+      "</section>";
+  }
+
+  function mainStatsHtml() {
+    if (S.state === "loading") {
+      return '<section class="panel skel-card" aria-hidden="true"><span class="skel" style="width:30%"></span>' +
+        '<span class="skel" style="width:88%"></span><span class="skel" style="width:72%"></span>' +
+        '<span class="skel" style="width:62%"></span></section>';
+    }
+    return '<section class="panel" aria-label="Основное"><h4>Основное</h4><div class="needs">' +
+      needHtml("Здоровье", 86, "86", "ok") +
+      needHtml("Энергия", 64, "64", "warn") +
+      needHtml("Деньги", 100, "1 240 ₽", "") +
+      "</div>" +
+      '<p class="micro" style="margin-top:6px">Деньги без шкалы: показано фактическое значение баланса. Значения условные.</p>' +
+      "</section>";
+  }
+
+  function scaleHtml(label, value) {
+    return '<div class="scale"><span>' + esc(label) + '</span><span class="bar"><i style="width:' + value + '%"></i></span><b>' + value + "</b></div>";
+  }
+
+  function personalityHtml() {
+    if (S.state === "loading") {
+      return '<section class="panel skel-card" aria-hidden="true"><span class="skel" style="width:34%"></span>' +
+        '<span class="skel" style="width:84%"></span><span class="skel" style="width:70%"></span></section>';
+    }
+    return '<section class="panel" aria-label="Личность">' +
+      '<div class="panel-head"><h4>Личность</h4><span class="badge design">design · #396/#397/#398</span></div>' +
+      '<p class="vector"><b>Жизненный вектор:</b> тянется к людям и природе; ценит порядок в деле, а не в доме.</p>' +
+      '<div class="interests" style="margin-top:6px"><span class="interest">Общение</span><span class="interest">Творчество</span><span class="interest">Природа</span></div>' +
+      '<details class="more"><summary>Шкалы личности · 4</summary><div class="more-body">' +
+        '<div class="scales">' +
+          scaleHtml("Общительность", 72) +
+          scaleHtml("Открытость новому", 64) +
+          scaleHtml("Организованность", 48) +
+          scaleHtml("Амбициозность", 55) +
+        "</div>" +
+        '<p class="micro">Шкалы видны только в раскрываемой настройке. Редактирование после создания не обещано (#396).</p>' +
+      "</div></details>" +
+      '<p class="micro" style="margin-top:6px">Описание детерминировано из подтверждённых значений; внутренние параметры не показываются. Биография и история сохраняются.</p>' +
+      "</section>";
+  }
+
+  function outfitHtml() {
+    if (S.state === "loading") {
+      return '<section class="panel skel-card" aria-hidden="true"><span class="skel" style="width:28%"></span>' +
+        '<span class="skel" style="width:80%"></span></section>';
+    }
+    return '<section class="panel" aria-label="Одежда"><h4>Одежда</h4>' +
+      '<div class="select-row"><select aria-label="Режим одежды">' +
+        '<option>auto — как сейчас</option><option>casual — повседневная</option>' +
+        '<option>formal — строгая</option><option>nude — без одежды (18+)</option>' +
+      "</select><button type=\"button\" class=\"btn\" data-act=\"outfit\">Применить</button></div>" +
+      '<p class="micro" style="margin-top:6px">Существующая настройка; меняется только ответом мира.</p>' +
+      "</section>";
+  }
+
+  function accountHtml(mobile) {
+    if (S.state === "loading") {
+      return '<section class="panel skel-card" aria-hidden="true"><span class="skel" style="width:22%"></span>' +
+        '<span class="skel" style="width:64%"></span></section>';
+    }
+    return '<section class="panel account" aria-label="Аккаунт"><h4>Аккаунт</h4>' +
+      '<div class="account-row"><span class="who2"><b>alice_m</b><span>alice@example.com · роль: player</span></span>' +
+        '<button type="button" class="btn" data-act="logout">Выйти</button></div>' +
+      '<details class="danger"><summary>Опасная зона: удаление аккаунта</summary><div class="danger-body">' +
+        '<p>Удаление необратимо: персонаж, диалоги и все связанные данные будут стёрты.</p>' +
+        '<div class="row"><input type="text" aria-label="Подтверждение: имя аккаунта" placeholder="alice_m">' +
+          '<button type="button" class="btn danger" data-act="delete">Удалить аккаунт</button></div>' +
+      "</div></details></section>";
+  }
+
+  function skeletonHtml() {
+    return '<p class="status pending" role="status"><span class="spinner" aria-hidden="true"></span>Загрузка…</p>' +
+      '<p class="fine">Данные героя ещё не пришли; значения не подменяются нулями.</p>' +
+      '<div class="cols"><div class="col">' +
+        '<section class="panel skel-card" aria-hidden="true"><span class="skel" style="width:30%"></span><span class="skel"></span><span class="skel" style="width:70%"></span></section>' +
+        '<section class="panel skel-card" aria-hidden="true"><span class="skel" style="width:24%"></span><span class="skel" style="width:82%"></span><span class="skel" style="width:54%"></span></section>' +
+      "</div><div class=\"col\">" +
+        '<section class="panel skel-card" aria-hidden="true"><span class="skel" style="width:26%"></span><span class="skel" style="width:74%"></span></section>' +
+      "</div></div>";
+  }
+
+  function stubHtml() {
+    var info = SECONDARY[S.sub];
+    return '<header class="profile-head"><div><h2>' + esc(S.sub) + "</h2>" +
+      "<p>Вторичный экран · открыт из профиля · контекст героя сохранён</p></div>" +
+      '<span class="badge">#/profile → ' + esc(S.sub) + "</span></header>" +
+      '<section class="panel stub" aria-label="Заглушка вторичного экрана">' +
+        "<h2 style=\"font-size:24px\">Экран «" + esc(S.sub) + "»</h2>" +
+        "<p>В этом макете полный экран не нарисован: показана только точка входа и возврата. Оболочка, пункт «Профиль» и контекст героя сохраняются.</p>" +
+        '<div class="links">' + (info ? '<a href="' + info.board + '">Полный борд: ' + info.label + "</a>" : "") +
+          '<a href="364-navigation.html">#364 навигация</a></div>' +
+        '<div><button type="button" class="btn primary" data-act="back-profile">← Вернуться в Профиль</button></div>' +
+      "</section>";
+  }
+
+  function profileHtml(mobile) {
+    if (S.state === "subscreen") return stubHtml();
+    if (S.state === "loading") return headHtml() + skeletonHtml();
+    return headHtml() + flashHtml() + heroHtml() +
+      '<div class="cols"><div class="col">' + situationHtml() + rolesHtml() + desireHtml() + "</div>" +
+      '<div class="col">' + mainStatsHtml() + personalityHtml() + outfitHtml() + "</div></div>" +
+      accountHtml(mobile);
+  }
+
+  function shellHtml(mobile) {
+    var label = mobile ? "Макет экрана профиля, mobile 390×844" : "Макет экрана профиля, desktop 1440×900";
+    return '<div class="app ' + (mobile ? "m" : "d") + '" role="group" aria-label="' + label + '">' +
+      '<div class="brand"><b>ВЛ1: Рейнеке</b><span>Северный остров · Тёплый вечер</span></div>' +
+      '<header class="top">' + ctxHtml() + "</header>" +
+      '<nav class="rail" aria-label="Разделы">' + navHtml(false) + "</nav>" +
+      '<main class="main">' + profileHtml(mobile) + "</main>" +
+      '<nav class="dock" aria-label="Разделы">' + navHtml(true) + "</nav>" +
+    "</div>";
+  }
+
+  function render() {
+    var d = document.querySelector('[data-frame="desktop"]');
+    var m = document.querySelector('[data-frame="mobile"]');
+    if (d) d.innerHTML = shellHtml(false);
+    if (m) m.innerHTML = shellHtml(true);
+    if (announcer) announcer.textContent = "Состояние макета: " + (STATE_LABEL[S.state] || S.state) +
+      (S.state === "subscreen" && S.sub ? " «" + S.sub + "»" : "") + ".";
+  }
+
+  function syncToolbar() {
+    stateButtons.forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-state") === S.state ? "true" : "false");
+    });
+    var currentStep = S.state === "subscreen" ? "return"
+      : S.state === "normal" ? "entry"
+      : S.state === "loading" || S.state === "noPortrait" ? "action"
+      : "result";
+    document.querySelectorAll(".flow-step").forEach(function (li) {
+      if (li.getAttribute("data-step") === currentStep) li.setAttribute("aria-current", "step");
+      else li.removeAttribute("aria-current");
+    });
+  }
+
+  function setState(state) {
+    S.state = state;
+    S.sub = "";
+    S.flash = "";
+    S.flashKind = "status";
+    S.portrait = "base";
+    syncToolbar();
+    render();
+  }
+
+  function openSub(name) {
+    S.state = "subscreen";
+    S.sub = name;
+    S.flash = "";
+    syncToolbar();
+    render();
+  }
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-nav]") : null;
+    if (!el) return;
+    if (el.tagName === "A") ev.preventDefault();
+    var name = el.getAttribute("data-nav");
+    if (name === "Профиль") setState("normal");
+    else openSub(name);
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-act]") : null;
+    if (!el) return;
+    var act = el.getAttribute("data-act");
+    if (act === "gen-portrait") {
+      if (S.portrait === "pending") return;
+      S.portrait = "pending";
+      render();
+      window.setTimeout(function () {
+        if (S.state !== "noPortrait" || S.portrait !== "pending") return;
+        S.portrait = "ready";
+        render();
+      }, 900);
+    } else if (act === "portrait-retry") {
+      setState("noPortrait");
+    } else if (act === "ref-upload") {
+      S.flash = "Загрузка референса в макете не выполняется: файл не отправляется.";
+      S.flashKind = "status";
+      render();
+    } else if (act === "desire-save") {
+      S.flash = "Желание обновлено (имитация ответа мира).";
+      S.flashKind = "ok";
+      render();
+    } else if (act === "desire-drop") {
+      S.flash = "Желание оставлено (имитация ответа мира).";
+      S.flashKind = "ok";
+      render();
+    } else if (act === "outfit") {
+      S.flash = "Одежда обновлена (имитация ответа мира).";
+      S.flashKind = "ok";
+      render();
+    } else if (act === "logout") {
+      S.flash = "Выход уводит на #/login и очищает черновики; в макете не выполняется.";
+      S.flashKind = "status";
+      render();
+    } else if (act === "delete") {
+      S.flash = "Удаление аккаунта необратимо и требует подтверждения именем; в макете не выполняется.";
+      S.flashKind = "alert";
+      render();
+    } else if (act === "back-profile") {
+      setState("normal");
+    }
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-flow]") : null;
+    if (!el) return;
+    var f = el.getAttribute("data-flow");
+    if (f === "normal" || f === "loading" || f === "noPortrait" || f === "noRole" || f === "unavailable") {
+      setState(f);
+    } else if (f === "portraitReady") {
+      setState("noPortrait");
+      S.portrait = "ready";
+      render();
+    } else if (f === "desireOk") {
+      setState("normal");
+      S.flash = "Желание обновлено (имитация ответа мира).";
+      S.flashKind = "ok";
+      render();
+    } else if (f === "desireErr") {
+      setState("normal");
+      S.flash = "Не удалось сохранить желание. Проверьте связь и повторите";
+      S.flashKind = "alert";
+      render();
+    } else if (f === "toHome") {
+      openSub("Дом");
+    } else if (f === "toCareer") {
+      openSub("Карьера");
+    } else if (f === "toSettings") {
+      openSub("Настройки");
+    } else if (f === "backProfile") {
+      setState("normal");
+    }
+  });
+
+  stateButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setState(b.getAttribute("data-state")); });
+  });
+
+  document.getElementById("profile-reset").addEventListener("click", function () {
+    setView("both");
+    setState("normal");
+  });
+
+  fitFrames();
+  window.addEventListener("resize", fitFrames);
+  syncToolbar();
+  render();
+})();
+</script>
+</body>
+</html>
