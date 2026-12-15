@@ -1,0 +1,961 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#384 · Вход — первый контакт с Рейнеке — интерактивный handoff</title>
+<style>
+  :root {
+    --bg: #F3ECDF;
+    --panel: #FFF9EF;
+    --ink: #30271F;
+    --dim: #69594C;
+    --accent: #86551E;
+    --accent-hover: #6E4519;
+    --success: #42613E;
+    --warning: #805316;
+    --critical: #A13D32;
+    --border: rgba(48, 39, 31, 0.14);
+    --line: rgba(48, 39, 31, 0.12);
+    --focus: rgba(134, 85, 30, 0.45);
+    --warm: rgba(134, 85, 30, 0.12);
+    --shadow-panel: 0 12px 32px rgba(48, 39, 31, 0.16), 0 2px 8px rgba(48, 39, 31, 0.10);
+    --shadow-soft: 0 2px 8px rgba(48, 39, 31, 0.14);
+    --r-panel: 12px;
+    --r-control: 8px;
+    --s1: 4px;
+    --s2: 8px;
+    --s3: 12px;
+    --s4: 20px;
+    --s5: 28px;
+    --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: Georgia, "Times New Roman", serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font-body); }
+  h1, h2, h3, h4 { margin: 0; font-family: var(--font-head); font-weight: 400; line-height: 1.18; }
+  h1 { font-size: clamp(30px, 4vw, 44px); }
+  h2 { font-size: 30px; }
+  h3 { font-size: 22px; }
+  h4 { font-size: 17px; font-family: var(--font-body); font-weight: 700; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--warm); font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button, select {
+    min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: inherit; cursor: pointer;
+  }
+  select { padding: 8px 12px; font-size: 14px; }
+  button:hover { border-color: var(--accent); background: var(--warm); }
+  button:focus-visible, select:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--focus); outline-offset: 2px;
+  }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button[aria-pressed="true"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .concept-flag {
+    position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; gap: 8px 12px;
+    align-items: center; justify-content: center; padding: 8px 16px;
+    border-bottom: 1px solid rgba(161, 61, 50, 0.32); background: #F8E8DC; color: #6B2A22;
+    font-size: 13px; line-height: 1.35; text-align: center;
+  }
+  .concept-flag strong { letter-spacing: 0.02em; }
+
+  .sheet { width: min(1320px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+  .sheet-header { display: grid; gap: 20px; padding: 28px 0 24px; border-bottom: 1px solid var(--line); }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+  .lede { max-width: 84ch; color: var(--dim); font-size: 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 13px; }
+  .pill strong { color: var(--ink); font-weight: 600; }
+  .note { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 14px; }
+  .note strong { color: var(--ink); }
+  .note-critical { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .note-success { border-left-color: var(--success); background: rgba(66, 97, 62, 0.08); }
+  .note-warning { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+  .note a { color: var(--accent); }
+
+  .toolbar {
+    position: sticky; top: 44px; z-index: 40; display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; justify-content: space-between; margin: 20px 0; padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .toolbar-label { color: var(--dim); font-size: 13px; }
+  .toolbar button { padding: 8px 14px; font-size: 14px; }
+
+  .section { display: grid; gap: 12px; margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .section-head { display: grid; gap: 8px; max-width: 88ch; }
+  .section-head p { color: var(--dim); }
+  .section h3 { margin-top: 8px; }
+
+  .viewport-stage { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; width: 100%; overflow: auto; padding: 4px 0 8px; --scale: 1; }
+  .viewport-stage[data-view="desktop"] .frame-mobile,
+  .viewport-stage[data-view="mobile"] .frame-desktop { display: none; }
+  .viewport-stage[data-view="mobile"] { justify-content: center; }
+  .frame-wrap {
+    position: relative; flex: 0 0 auto; width: calc(var(--fw) * var(--scale)); height: calc(var(--fh) * var(--scale) + 22px);
+    overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--bg); box-shadow: var(--shadow-panel);
+  }
+  .frame-wrap.frame-desktop { --fw: 1440px; --fh: 900px; }
+  .frame-wrap.frame-mobile { --fw: 390px; --fh: 844px; }
+  .frame { width: var(--fw); height: var(--fh); overflow: hidden; transform: scale(var(--scale)); transform-origin: top left; background: var(--bg); }
+  .frame-slot { width: 100%; height: 100%; }
+  .frame-label { position: static; display: block; height: 22px; line-height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; pointer-events: none; }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .rule-card { display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .rule-card h3 { font-size: 20px; }
+  .rule-card ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; }
+  .rule-card .mini { color: var(--dim); font-size: 13px; }
+  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border); color: var(--dim); background: var(--bg); }
+  .tag-ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.1); }
+  .tag-bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .tag-warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14px; background: var(--panel); border-radius: var(--r-panel); overflow: hidden; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+  td code { white-space: nowrap; }
+
+  .flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .flow-step { display: grid; grid-template-columns: 32px 1fr; gap: 10px; align-content: start; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .flow-step[aria-current="step"] { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(134, 85, 30, 0.18); }
+  .flow-num { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--warm); color: var(--accent); font-weight: 700; }
+  .flow-body { display: grid; gap: 4px; }
+  .flow-body b { font-size: 15px; }
+  .flow-body > span { color: var(--dim); font-size: 13px; }
+  .flow-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .flow-actions button { min-height: 44px; padding: 6px 12px; font-size: 13px; }
+
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .footer { display: grid; gap: 6px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+  .footer strong { color: var(--ink); }
+
+  /* ---------- simulated pre-game login surface inside the fixed frames ---------- */
+  .login {
+    width: 100%; height: 100%; overflow: hidden; display: grid; grid-template-rows: 80px 1fr 112px 52px;
+    background: var(--bg); color: var(--ink);
+  }
+  .login .nav {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 56px;
+    border-bottom: 1px solid var(--line); background: rgba(255, 249, 239, 0.82);
+  }
+  .login .brand { display: inline-flex; align-items: center; gap: 12px; font-family: var(--font-head); font-size: 18px; letter-spacing: 0.04em; }
+  .login .brand .mark {
+    display: grid; place-items: center; width: 38px; height: 38px; border: 1px solid var(--accent);
+    border-radius: 50%; color: var(--accent); font-size: 18px;
+  }
+  .login .nav-meta { display: inline-flex; align-items: center; gap: 10px; color: var(--dim); font-size: 12px; }
+  .login .nav-meta .age { padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--warm); color: var(--accent); font-weight: 700; }
+
+  .login .hero { position: relative; display: grid; align-items: center; overflow: hidden; }
+  .login .scene-wrap { position: absolute; inset: 0; }
+  .login .scene { display: block; width: 100%; height: 100%; }
+  .login.d .scrim {
+    position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(100deg, rgba(243, 236, 223, 0.95) 0%, rgba(243, 236, 223, 0.88) 34%, rgba(243, 236, 223, 0.42) 58%, rgba(243, 236, 223, 0) 78%);
+  }
+  .login .scene-note {
+    position: absolute; right: 20px; bottom: 16px; padding: 3px 8px; border: 1px solid var(--border);
+    border-radius: 6px; background: rgba(255, 249, 239, 0.88); color: var(--dim); font-size: 11px;
+  }
+  .login .copy {
+    position: relative; z-index: 2; display: grid; gap: 16px; align-content: center;
+    width: min(600px, 58%); margin-left: 72px; padding: 20px 0;
+  }
+  .login .eyebrow { color: var(--accent); }
+  .login .title {
+    margin: 0; font-family: var(--font-head); font-weight: 400; font-size: 52px; line-height: 1.04;
+    letter-spacing: -0.02em; color: var(--ink);
+  }
+  .login .intro { max-width: 46ch; color: var(--dim); font-size: 17px; }
+  .login .bubble {
+    position: relative; justify-self: start; max-width: 380px; padding: 11px 16px;
+    border: 1px solid var(--border); border-radius: var(--r-panel); background: rgba(255, 249, 239, 0.94);
+    box-shadow: var(--shadow-soft); color: var(--dim); font-size: 15px; line-height: 1.5;
+  }
+  .login .bubble::after {
+    content: ""; position: absolute; top: 18px; right: -7px; width: 13px; height: 13px;
+    background: rgba(255, 249, 239, 0.94); border-top: 1px solid var(--border); border-right: 1px solid var(--border);
+    transform: rotate(45deg);
+  }
+  .login .bubble b { color: var(--ink); font-weight: 600; }
+  .login .sub { color: var(--dim); font-size: 14px; }
+  .login .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .login .cta {
+    min-height: 52px; padding: 0 30px; border: 0; border-radius: var(--r-control);
+    background: var(--accent); color: var(--panel); font-family: var(--font-body); font-size: 17px; font-weight: 600;
+    transition: background-color 160ms ease;
+  }
+  .login .cta:hover { background: var(--accent-hover); border: 0; }
+  .login .cta:disabled { opacity: 0.55; cursor: default; }
+  .login .auth-error { min-height: 0; color: var(--critical); font-size: 14px; line-height: 1.45; }
+  .login .auth-error.warn { color: var(--warning); }
+  .login .notice { color: var(--dim); font-size: 13px; line-height: 1.45; }
+  .login .notice a { color: var(--accent); }
+  .login .auth-status {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; max-width: 470px;
+    padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+    background: var(--panel); color: var(--dim); font-size: 13px;
+  }
+  .login .auth-status.pending { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); }
+  .login .auth-status b { color: var(--ink); font-size: 13px; }
+  .login .status-text { display: grid; gap: 2px; min-width: 0; }
+  .login .status-text span { line-height: 1.4; }
+  .login .auth-status button { min-height: 44px; padding: 8px 16px; font-size: 14px; }
+  .login .spinner {
+    flex: 0 0 auto; width: 18px; height: 18px; border: 2px solid var(--border); border-top-color: var(--accent);
+    border-radius: 50%; animation: spin 900ms linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .login .skeleton {
+    display: block; height: 10px; border-radius: 999px;
+    background: linear-gradient(90deg, rgba(48,39,31,0.08), rgba(48,39,31,0.16), rgba(48,39,31,0.08));
+  }
+  .login .features {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; align-content: center;
+    padding: 18px 56px; border-top: 1px solid var(--line); background: rgba(255, 249, 239, 0.7);
+  }
+  .login .feature b { display: block; margin-bottom: 3px; font-family: var(--font-head); font-size: 17px; font-weight: 400; }
+  .login .feature p { color: var(--dim); font-size: 13px; }
+  .login .foot {
+    display: grid; place-items: center; padding: 0 20px; border-top: 1px solid var(--line);
+    color: var(--dim); font-size: 12px; text-align: center;
+  }
+  .login .create {
+    position: relative; z-index: 2; display: grid; gap: 14px; width: min(560px, 58%); margin-left: 72px;
+    padding: 22px; border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-panel);
+  }
+  .login .create h2 { margin: 0; font-family: var(--font-head); font-weight: 400; font-size: 34px; }
+  .login .create .intro { color: var(--dim); font-size: 14px; max-width: 60ch; }
+  .login .stub-field {
+    display: flex; justify-content: space-between; gap: 12px; padding: 9px 11px;
+    border: 1px dashed var(--border); border-radius: var(--r-control); color: var(--dim); font-size: 13px;
+  }
+  .login .stub-field span:last-child { color: var(--accent); }
+
+  .login.m { grid-template-rows: 60px 1fr auto 40px; }
+  .login.m .nav { padding: 0 16px; }
+  .login.m .brand { gap: 8px; font-size: 15px; }
+  .login.m .brand .mark { width: 32px; height: 32px; font-size: 15px; }
+  .login.m .nav-meta .meta-text { display: none; }
+  .login.m .hero { grid-template-rows: 170px auto; align-items: start; }
+  .login.m .scene-wrap { position: relative; inset: auto; height: 170px; }
+  .login.m .scrim {
+    position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(180deg, rgba(243, 236, 223, 0) 62%, rgba(243, 236, 223, 0.92) 100%);
+  }
+  .login.m .scene-note { display: none; }
+  .login.m .copy { width: auto; margin: 0; padding: 18px 20px 20px; gap: 12px; }
+  .login.m .title { font-size: 29px; line-height: 1.06; }
+  .login.m .intro { font-size: 14px; }
+  .login.m .bubble { max-width: 100%; font-size: 13px; padding: 9px 12px; }
+  .login.m .bubble::after { top: 14px; }
+  .login.m .sub { font-size: 13px; }
+  .login.m .cta { width: 100%; min-height: 52px; font-size: 16px; }
+  .login.m .auth-status { max-width: 100%; }
+  .login.m .auth-status button { width: 100%; }
+  .login.m .features { grid-template-columns: 1fr; gap: 8px; padding: 12px 20px; }
+  .login.m .feature b { font-size: 14px; margin-bottom: 1px; }
+  .login.m .feature p { font-size: 11px; }
+  .login.m .foot { font-size: 11px; }
+  .login.m .create { width: auto; margin: 0 20px; padding: 16px; gap: 10px; }
+  .login.m .create h2 { font-size: 24px; }
+  .login.m .create .cta { width: 100%; }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+  @media (max-width: 720px) {
+    table, thead, tbody, tr, th, td { display: block; width: 100%; }
+    thead { display: none; }
+    tr { margin-bottom: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
+    td { border-bottom: 0; padding: 4px 6px; overflow-wrap: anywhere; }
+    td::before { content: attr(data-label) ": "; color: var(--dim); font-weight: 700; }
+    td code { white-space: normal; }
+  }
+</style>
+</head>
+<body>
+<div class="concept-flag" role="note">
+  <strong>ДИЗАЙН-МАКЕТ · #384 · НЕ PRODUCTION-КОД И НЕ ИГРОВОЙ ФАКТ</strong>
+  <span>ПРЕДВАРИТЕЛЬНЫЙ КОНЦЕПТ, НЕ УТВЕРЖДЁННЫЙ PRODUCTION-АССЕТ · §27/§27.1 · приёмка владельцем отдельно</span>
+</div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div class="eyebrow">#384 · Вход · волна 5 · доигровая ветка</div>
+    <h1>Первый контакт: остров, кошка-консьержка и один вход</h1>
+    <p class="lede">
+      Доигровое <code>#/login</code> в языке «Тёплый вечер»: атмосфера landing, утверждённый hero,
+      кошка-консьержка, условие 18+ и единственная существующая точка входа. Без внутриигрового HUD:
+      ни девяти пунктов навигации, ни панелей мира до подтверждённого входа. Состояния, отмена,
+      отказ и переход к #385 проверяются в макете; авторизация не меняется.
+    </p>
+    <div class="meta-row">
+      <span class="pill"><strong>Канон:</strong> §18, §27, §27.1</span>
+      <span class="pill"><strong>Компоненты:</strong> #363</span>
+      <span class="pill"><strong>Навигация:</strong> #364</span>
+      <span class="pill"><strong>Следующий экран:</strong> #385</span>
+      <span class="pill"><strong>Борд v1:</strong> 384-login.svg (не изменяется)</span>
+    </div>
+    <div class="note">
+      <strong>Граница артефакта.</strong> Это design handoff, не production-код и не игровой факт.
+      Макет не добавляет способов входа, не меняет авторизацию, API, БД или права и не закрывает #384.
+      Подтверждённые тексты ошибок взяты из существующего кода; иллюстрация условная, утверждённый
+      hero-ассет сохраняется.
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Управление просмотром макета">
+    <div class="toolbar-group">
+      <span class="toolbar-label">Композиция:</span>
+      <button type="button" data-view="desktop" aria-pressed="false">Desktop 1440×900</button>
+      <button type="button" data-view="mobile" aria-pressed="false">Mobile 390×844</button>
+      <button type="button" data-view="both" aria-pressed="true">Оба рядом</button>
+    </div>
+    <div class="toolbar-group">
+      <span class="toolbar-label">Состояние:</span>
+      <button type="button" data-state="normal" aria-pressed="true">Гость</button>
+      <button type="button" data-state="loading" aria-pressed="false">Загрузка</button>
+      <button type="button" data-state="pending" aria-pressed="false">Вход / ожидание</button>
+      <button type="button" data-state="cancel">Отмена</button>
+      <button type="button" data-state="denied" aria-pressed="false">Отказ доступа</button>
+      <button type="button" data-state="error" aria-pressed="false">Ошибка</button>
+      <button type="button" data-state="unavailable" aria-pressed="false">Недоступно</button>
+      <button type="button" data-state="create" aria-pressed="false">#385 после входа</button>
+    </div>
+    <div class="toolbar-group">
+      <label class="toolbar-label" for="error-code">Сообщение (для «Ошибка»):</label>
+      <select id="error-code">
+        <option value="auth_failed">auth_failed — Ошибка входа</option>
+        <option value="state_mismatch">state_mismatch — Сессия устарела</option>
+        <option value="provider_error">provider_error — Провайдер недоступен</option>
+        <option value="group_denied">group_denied — Вход по приглашениям</option>
+        <option value="registration_closed">registration_closed — Регистрация закрыта</option>
+        <option value="username_taken">username_taken — Имя занято</option>
+      </select>
+      <button type="button" id="login-reset">Сбросить демо</button>
+    </div>
+  </div>
+
+  <p class="sr-only" aria-live="polite" data-announcer></p>
+
+  <section class="section" id="screen">
+    <div class="section-head">
+      <h2>Экран</h2>
+      <p>
+        Desktop 1440×900 и mobile 390×844 в одном листе. Кнопки внутри макета работают:
+        «Войти» переводит в ожидание, «Отменить» возвращает гостя. Это имитация в браузере,
+        сеть и провайдер не вызываются.
+      </p>
+    </div>
+    <div class="viewport-stage" data-view="both" id="viewport-stage">
+      <div class="frame-wrap frame-desktop">
+        <span class="frame-label">DESKTOP · 1440×900 · логический размер</span>
+        <div class="frame"><div class="frame-slot" data-frame="desktop"></div></div>
+      </div>
+      <div class="frame-wrap frame-mobile">
+        <span class="frame-label">MOBILE · 390×844</span>
+        <div class="frame"><div class="frame-slot" data-frame="mobile"></div></div>
+      </div>
+    </div>
+    <div class="note note-critical">
+      <strong>Главное правило.</strong> До подтверждённого входа — никакого HUD. Только бренд, hero
+      кошки-консьержки, условие 18+ и одна кнопка «Войти». Ожидание, отмена, отказ и ошибка
+      показываются честно и не изображают успех; после входа без персонажа открывается #385.
+    </div>
+  </section>
+
+  <section class="section" id="atlas">
+    <div class="section-head">
+      <h2>Кликабельный фрагмент для атласа #390</h2>
+      <p>
+        Вход → действие → результат/отказ → возврат или следующий экран. Клик по шагу меняет
+        состояние макета выше: это узлы фрагмента для общего атласа, а не настоящий сервер.
+      </p>
+    </div>
+    <ol class="flow" aria-label="Сценарий входа">
+      <li class="flow-step" data-step="entry">
+        <span class="flow-num" aria-hidden="true">1</span>
+        <div class="flow-body">
+          <b>Вход</b>
+          <span>#/login · гость: hero, 18+, одна кнопка «Войти».</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="normal">Показать гостя</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="action">
+        <span class="flow-num" aria-hidden="true">2</span>
+        <div class="flow-body">
+          <b>Действие</b>
+          <span>Нажатие «Войти»: окно входа открыто, экран ждёт ответа.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="pending">Нажать «Войти»</button>
+            <button type="button" data-flow="cancel">Отменить</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="result">
+        <span class="flow-num" aria-hidden="true">3</span>
+        <div class="flow-body">
+          <b>Результат или отказ</b>
+          <span>Успех ведёт к #385; отказ, ошибка и недоступность остаются на входе.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="success">Успех → #385</button>
+            <button type="button" data-flow="denied">Отказ</button>
+            <button type="button" data-flow="error">Ошибка</button>
+            <button type="button" data-flow="unavailable">Недоступно</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="return">
+        <span class="flow-num" aria-hidden="true">4</span>
+        <div class="flow-body">
+          <b>Возврат или дальше</b>
+          <span>Отмена и отказ возвращают на вход; успех продолжается в #385.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="back">Вернуться к входу</button>
+            <button type="button" data-flow="create">Открыть #385</button>
+          </div>
+        </div>
+      </li>
+    </ol>
+    <div class="note note-warning">
+      <strong>Граница фрагмента.</strong> Реальный вход выполняет OIDC SSO через провайдера;
+      фрагмент не логинится, не создаёт сессию и не создаёт персонажа. Следующий экран #385
+      показан заглушкой: полный макет — <a href="385-create.svg">385-create.svg</a>.
+    </div>
+  </section>
+
+  <section class="section" id="matrix">
+    <div class="section-head">
+      <h2>Матрица состояний</h2>
+      <p>Состояния #384 (§7 issue) и честные ответы макета. Ни одно состояние не меняет мир.</p>
+    </div>
+    <table>
+      <thead><tr><th>Состояние</th><th>Что видит игрок</th><th>Что интерактивно</th><th>Выход</th></tr></thead>
+      <tbody>
+        <tr>
+          <td data-label="Состояние">Гость (normal)</td>
+          <td data-label="Что видит игрок">hero кошки-консьержки, бренд, 18+, одна кнопка «Войти»</td>
+          <td data-label="Что интерактивно">«Войти»; ссылки каталога</td>
+          <td data-label="Выход">→ ожидание входа</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Загрузка (loading)</td>
+          <td data-label="Что видит игрок">скелетон «Загружаем остров… Проверяем сессию», кнопка недоступна</td>
+          <td data-label="Что интерактивно">ничего (прокрутка)</td>
+          <td data-label="Выход">→ гость или «Недоступно»</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Вход / ожидание (pending)</td>
+          <td data-label="Что видит игрок">спиннер «Ожидаем завершения входа…», подпись «экран не подменяет ответ провайдера»</td>
+          <td data-label="Что интерактивно">«Отменить»</td>
+          <td data-label="Выход">→ отмена / #385 (успех) / отказ / ошибка</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Отмена (cancel)</td>
+          <td data-label="Что видит игрок">снова гость входа + строка «Вход отменён. Вы остались гостем.»</td>
+          <td data-label="Что интерактивно">«Войти» повторно</td>
+          <td data-label="Выход">→ ожидание входа</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Отказ доступа (denied)</td>
+          <td data-label="Что видит игрок">фиксированное сообщение «Вход по приглашениям…»</td>
+          <td data-label="Что интерактивно">«Войти» повторно (если есть приглашение)</td>
+          <td data-label="Выход">→ ожидание входа или остаться гостем</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Ошибка (error)</td>
+          <td data-label="Что видит игрок">одно из подтверждённых сообщений под кнопкой входа</td>
+          <td data-label="Что интерактивно">«Войти» повторно</td>
+          <td data-label="Выход">→ ожидание входа</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Недоступно (unavailable)</td>
+          <td data-label="Что видит игрок">«Провайдер входа недоступен, попробуйте позже» + подпись о fallback на обычную страницу</td>
+          <td data-label="Что интерактивно">«Войти» повторно</td>
+          <td data-label="Выход">→ повтор / остаться гостем</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Дальше: #385 (create)</td>
+          <td data-label="Что видит игрок">заглушка «Создание персонажа» с точкой выхода</td>
+          <td data-label="Что интерактивно">«Вернуться к входу»; ссылка 385-create.svg</td>
+          <td data-label="Выход">→ вход (демо) / реальный #385</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Подтверждённые сообщения авторизации</h3>
+    <p class="note">
+      Тексты фиксированные, из существующего кода (<code>backend/app/web/app.js</code> и
+      <code>auth-popup.js</code>); текст провайдера никогда не показывается.
+    </p>
+    <table>
+      <thead><tr><th>Код</th><th>Текст</th><th>Смысл</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Код"><code>auth_failed</code></td><td data-label="Текст">Ошибка входа, попробуйте ещё раз</td><td data-label="Смысл">общий отказ входа</td></tr>
+        <tr><td data-label="Код"><code>state_mismatch</code></td><td data-label="Текст">Сессия входа устарела, попробуйте ещё раз</td><td data-label="Смысл">устаревшая сессия входа</td></tr>
+        <tr><td data-label="Код"><code>provider_error</code></td><td data-label="Текст">Провайдер входа недоступен, попробуйте позже</td><td data-label="Смысл">провайдер недоступен</td></tr>
+        <tr><td data-label="Код"><code>group_denied</code></td><td data-label="Текст">Вход по приглашениям. Если у вас есть приглашение — откройте ссылку из письма</td><td data-label="Смысл">доступ по приглашению</td></tr>
+        <tr><td data-label="Код"><code>registration_closed</code></td><td data-label="Текст">Регистрация новых игроков закрыта</td><td data-label="Смысл">регистрация закрыта</td></tr>
+        <tr><td data-label="Код"><code>username_taken</code></td><td data-label="Текст">Имя занято, обратитесь к администратору</td><td data-label="Смысл">конфликт имени</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="components">
+    <div class="section-head">
+      <h2>Использование компонентов #363</h2>
+      <p>Каждый элемент макета опирается на токены и правила из <code>363-design-tokens.md</code>, без новой палитры.</p>
+    </div>
+    <table>
+      <thead><tr><th>Компонент</th><th>Где в макете</th><th>Токены и правила #363</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Компонент">Primary-кнопка «Войти»</td><td data-label="Где">hero во всех состояниях</td><td data-label="Токены"><code>--game-accent</code>, <code>--game-panel</code> (текст), <code>--game-accent-hover</code>; радиус 8; цель 52px ≥ 44×44; spacing 20</td></tr>
+        <tr><td data-label="Компонент">Панель / карточка</td><td data-label="Где">речевой пузырь, статус ожидания, заглушка #385</td><td data-label="Токены"><code>--game-panel</code>, <code>--game-border</code>, радиус 12, <code>--w-shadow-panel</code> / <code>--w-shadow-soft</code></td></tr>
+        <tr><td data-label="Компонент">Заголовок экрана</td><td data-label="Где">«Остров живёт, даже когда тебя нет.»</td><td data-label="Токены">Georgia 400, <code>--game-ink</code>; serif только для крупного</td></tr>
+        <tr><td data-label="Компонент">Основной и вторичный текст</td><td data-label="Где">интро, подписи, мета</td><td data-label="Токены">16px/1.55 <code>--game-dim</code>; мета 14; мелкий 12; микро 11 uppercase</td></tr>
+        <tr><td data-label="Компонент">Бейдж 18+</td><td data-label="Где">шапка и строка «Симулятор жизни… 18+»</td><td data-label="Токены"><code>--game-warm</code> фон, <code>--game-accent</code> текст, радиус 999</td></tr>
+        <tr><td data-label="Компонент">Кнопка «Отменить»</td><td data-label="Где">состояние ожидания</td><td data-label="Токены">контрол по умолчанию: <code>--game-panel</code>, <code>--game-border</code>, радиус 8, минимум 44px</td></tr>
+        <tr><td data-label="Компонент">Статус «ожидание»</td><td data-label="Где">pending</td><td data-label="Токены"><code>--game-warning</code> + заливка 7%; спиннер <code>--game-accent</code></td></tr>
+        <tr><td data-label="Компонент">Статус «ошибка / отказ»</td><td data-label="Где">error, denied</td><td data-label="Токены"><code>--game-critical</code>, заливка 7% (роль alert)</td></tr>
+        <tr><td data-label="Компонент">Статус «недоступно»</td><td data-label="Где">unavailable</td><td data-label="Токены"><code>--game-warning</code>, заливка 9%</td></tr>
+        <tr><td data-label="Компонент">Скелетон загрузки</td><td data-label="Где">loading</td><td data-label="Токены">градиент <code>--game-border</code>, радиус 999; не подменяет текст на «готово»</td></tr>
+        <tr><td data-label="Компонент">Focus ring</td><td data-label="Где">все кнопки, ссылки, select</td><td data-label="Токены"><code>:focus-visible</code>, 2px <code>--game-focus</code>, offset 2</td></tr>
+        <tr><td data-label="Компонент">Речевой пузырь кошки</td><td data-label="Где">hero</td><td data-label="Токены"><code>--game-panel</code>, <code>--game-border</code>, радиус 12, тёплый хвост; <code>--game-dim</code> текст</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      <strong>Поверхность входа отдельная.</strong> По #363 §4 landing имеет собственный <code>--landing-*</code>
+      набор и не является game shell. Макет показывает палитру §27 на доигровой поверхности; какие
+      переменные будет использовать production-landing, решается в implementation-задаче, а не здесь.
+    </div>
+  </section>
+
+  <section class="section" id="capabilities">
+    <div class="section-head">
+      <h2>Существующие возможности и границы</h2>
+      <p>Только то, что уже есть в игре, и то, что макет намеренно не делает.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Существует <span class="tag tag-ok">real</span></h3>
+        <ul>
+          <li>один вход: OIDC SSO через провайдера, кнопка «Войти»;</li>
+          <li>popup 520×680; если окно заблокировано — обычная страница входа;</li>
+          <li>доступ 18+ (условие в тексте экрана);</li>
+          <li>hero: «Остров живёт, даже когда тебя нет.» + кошка-консьержка;</li>
+          <li>фиксированные сообщения об ошибках (таблица выше);</li>
+          <li>после входа: нет персонажа → #385, есть → мир.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Предлагает макет <span class="tag tag-warn">design</span></h3>
+        <ul>
+          <li>явный индикатор ожидания входа;</li>
+          <li>строка «вход отменён» после закрытия окна;</li>
+          <li>честное состояние «провайдер недоступен» с fallback-подписью;</li>
+          <li>матрица состояний и фрагмент атласа как проверяемая форма.</li>
+          <li class="mini">Ничего из этого не заявлено как существующий код.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не добавляется <span class="tag tag-bad">boundary</span></h3>
+        <ul>
+          <li>никаких новых способов входа: без email/пароля, соцсетей и гостевого режима;</li>
+          <li>никакого внутриигрового HUD до входа;</li>
+          <li>никакого выбора режима игры (#397);</li>
+          <li>никаких вымышленных имён игроков и данных;</li>
+          <li>никакого изменения авторизации, API, БД, прав и deploy.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Следующий экран <span class="tag">#385</span></h3>
+        <ul>
+          <li>успешный вход без персонажа открывает создание;</li>
+          <li>в макете — заглушка, не создание персонажа;</li>
+          <li>полный экран: <a href="385-create.svg">385-create.svg</a>;</li>
+          <li>создание персонажа проектируется и принимается отдельно.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-success">
+      <strong>Пример приёмки (Gherkin).</strong> Дано: гость на <code>#/login</code>. Когда он нажимает
+      «Войти», тогда открывается окно входа, а экран остаётся гостевым до ответа провайдера. Когда окно
+      закрыто без ответа, тогда игрок остаётся на входе (макет предлагает честную строку отмены).
+      Когда провайдер вернул отказ по приглашению, тогда показывается фиксированное сообщение о
+      приглашениях. Когда вход подтверждён и персонажа нет, тогда открывается #385. Когда персонаж уже
+      есть, тогда открывается мир — вне этого макета.
+    </div>
+  </section>
+
+  <section class="section" id="handoff">
+    <div class="section-head">
+      <h2>Design handoff: что фиксирует макет и что реализует production</h2>
+      <p>Утверждение дизайна не равно приёмке реализации и не закрывает issue.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Этот handoff фиксирует <span class="tag tag-ok">design</span></h3>
+        <ul>
+          <li>выбранную композицию desktop 1440×900 и mobile 390×844;</li>
+          <li>иерархию первого контакта: hero → 18+ → единственная кнопка входа;</li>
+          <li>состояния: гость, загрузка, ожидание, отмена, отказ, ошибка, недоступно;</li>
+          <li>карту перехода: вход → #385 или мир; возврат на вход;</li>
+          <li>семантику, цели 44×44 и видимый focus.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Production реализует отдельно <span class="tag tag-warn">impl</span></h3>
+        <ul>
+          <li>реальный OIDC-поток popup/redirect и проверку сессии;</li>
+          <li>маппинг кодов ошибок и cookie/session/rate limits;</li>
+          <li>утверждённый hero-ассет и адаптивную вёрстку в app.js/style.css;</li>
+          <li>тесты, keyboard/focus и a11y-проверку в браузере;</li>
+          <li>полный экран #385, не заглушку.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не в этом артефакте <span class="tag tag-bad">scope</span></h3>
+        <ul>
+          <li>production-код, тесты, specs и другие борды;</li>
+          <li>изменение 384-login.svg (v1 остаётся);</li>
+          <li>переключатель режимов и любые игровые механики;</li>
+          <li>визуальная приёмка владельцем и закрытие #384.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Доступность <span class="tag">a11y</span></h3>
+        <ul>
+          <li>кнопки и labels семантические, без div-кнопок;</li>
+          <li>видимый <code>:focus-visible</code> на всех действиях;</li>
+          <li>44×44 — для кнопок и контролов; inline-ссылки в тексте — исключение WCAG 2.5.8;</li>
+          <li>статусы через <code>role="alert"</code> / <code>aria-live</code>;</li>
+          <li>prefers-reduced-motion отключает спиннер и переходы.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span><strong>#384 · Вход.</strong> Интерактивный design handoff, не production-ассет и не игровой факт. Приёмка владельцем и реализация — отдельные шаги.</span>
+    <span>Источники: docs/VISUAL-BIBLE.md §18, §27, §27.1; #363 токены и компоненты; #364 навигация; issue #384; 384-login.svg (v1, не изменён); 385-create.svg; backend/app/web/app.js (viewAuth, AUTH_ERROR_TEXTS); auth-popup.js; README каталога.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var stage = document.getElementById("viewport-stage");
+  var viewButtons = Array.prototype.slice.call(document.querySelectorAll("button[data-view]"));
+  var stateButtons = Array.prototype.slice.call(document.querySelectorAll("button[data-state]"));
+  var codeSelect = document.getElementById("error-code");
+  var announcer = document.querySelector("[data-announcer]");
+
+  var AUTH_ERROR_TEXTS = {
+    auth_failed: "Ошибка входа, попробуйте ещё раз",
+    state_mismatch: "Сессия входа устарела, попробуйте ещё раз",
+    provider_error: "Провайдер входа недоступен, попробуйте позже",
+    group_denied: "Вход по приглашениям. Если у вас есть приглашение — откройте ссылку из письма",
+    registration_closed: "Регистрация новых игроков закрыта",
+    username_taken: "Имя занято, обратитесь к администратору"
+  };
+
+  var STATE_LABEL = {
+    normal: "гость на входе",
+    loading: "загрузка",
+    pending: "ожидание входа",
+    denied: "отказ доступа",
+    error: "ошибка входа",
+    unavailable: "провайдер входа недоступен",
+    create: "следующий экран #385"
+  };
+
+  var S = {
+    state: "normal",
+    errorCode: "auth_failed",
+    notice: ""
+  };
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function fitFrames() {
+    var view = stage.getAttribute("data-view") || "both";
+    var available = Math.max(240, stage.clientWidth - 4) - (view === "both" ? 20 : 0);
+    var total = view === "desktop" ? 1440 : view === "mobile" ? 390 : 1440 + 390;
+    stage.style.setProperty("--scale", String(Math.max(0.2, Math.min(1, available / total))));
+  }
+
+  function setView(view) {
+    stage.setAttribute("data-view", view);
+    viewButtons.forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-view") === view ? "true" : "false");
+    });
+    fitFrames();
+  }
+
+  viewButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+  });
+
+  function eyebrowOrnament() {
+    return '<svg viewBox="0 0 72 12" width="72" height="12" fill="none" focusable="false">' +
+      '<path d="M1 6 H27 M45 6 H71" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>' +
+      '<circle cx="36" cy="6" r="2.6" fill="currentColor"/></svg>';
+  }
+
+  function sceneSvg(uid) {
+    return '<svg class="scene" viewBox="0 0 1440 656" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">' +
+      '<defs>' +
+        '<linearGradient id="sky-' + uid + '" x1="0" y1="0" x2="0" y2="1">' +
+          '<stop offset="0" stop-color="#C7D5D2"/><stop offset=".55" stop-color="#D9D2C0"/><stop offset="1" stop-color="#E6D2B1"/>' +
+        '</linearGradient>' +
+        '<linearGradient id="sea-' + uid + '" x1="0" y1="0" x2="0" y2="1">' +
+          '<stop offset="0" stop-color="#8AA6AC"/><stop offset="1" stop-color="#6E8B96"/>' +
+        '</linearGradient>' +
+      '</defs>' +
+      '<rect width="1440" height="656" fill="url(#sky-' + uid + ')"/>' +
+      '<circle cx="1152" cy="132" r="54" fill="#F2DDAB" opacity=".8"/>' +
+      '<path d="M0 348 Q160 286 340 330 T700 322 T1060 338 T1440 306 V470 H0 Z" fill="#93A78F"/>' +
+      '<path d="M0 392 Q210 336 440 384 T880 372 T1440 352 V500 H0 Z" fill="#A9B89D"/>' +
+      '<g fill="#7E8F7C">' +
+        '<rect x="150" y="330" width="46" height="34"/><path d="M144 330 L173 306 L202 330 Z"/>' +
+        '<rect x="214" y="338" width="34" height="26"/><path d="M209 338 L231 320 L253 338 Z"/>' +
+        '<rect x="268" y="332" width="52" height="32"/><path d="M262 332 L294 306 L326 332 Z"/>' +
+      '</g>' +
+      '<rect y="440" width="1440" height="216" fill="url(#sea-' + uid + ')"/>' +
+      '<g stroke="#B5C5BF" stroke-width="1.4" stroke-linecap="round" opacity=".75">' +
+        '<path d="M60 480 h54"/><path d="M170 502 h44"/><path d="M320 474 h60"/><path d="M470 516 h52"/>' +
+        '<path d="M640 486 h48"/><path d="M790 528 h56"/><path d="M930 500 h44"/><path d="M1240 486 h60"/><path d="M1330 530 h48"/>' +
+      '</g>' +
+      '<path d="M840 656 L1052 470 H1212 L1180 656 Z" fill="#B79A72"/>' +
+      '<path d="M852 640 L1062 486 H1200 L1172 640 Z" fill="#C3A87F"/>' +
+      '<g stroke="#9A7F5B" stroke-width="2" stroke-linecap="round">' +
+        '<path d="M880 626 H1178"/><path d="M892 608 H1170"/><path d="M904 590 H1162"/>' +
+        '<path d="M918 572 H1152"/><path d="M932 554 H1144"/><path d="M946 536 H1136"/><path d="M960 518 H1128"/>' +
+      '</g>' +
+      '<rect x="1050" y="470" width="10" height="58" fill="#8E734F"/>' +
+      '<rect x="1198" y="470" width="10" height="58" fill="#8E734F"/>' +
+      '<g transform="translate(1122 372)">' +
+        '<path d="M30 88 Q64 82 62 50 Q61 38 50 34" fill="none" stroke="#B08757" stroke-width="12" stroke-linecap="round"/>' +
+        '<path d="M-38 96 Q-40 40 0 34 Q40 40 38 96 Z" fill="#C09463"/>' +
+        '<path d="M-16 96 Q-18 58 0 54 Q18 58 16 96 Z" fill="#EFE1C9"/>' +
+        '<circle cx="0" cy="6" r="28" fill="#C99A6A"/>' +
+        '<path d="M-25 -8 L-33 -34 L-9 -18 Z" fill="#C99A6A"/>' +
+        '<path d="M25 -8 L33 -34 L9 -18 Z" fill="#C99A6A"/>' +
+        '<path d="M-23 -10 L-27 -26 L-12 -16 Z" fill="#E8C9A8"/>' +
+        '<path d="M23 -10 L27 -26 L12 -16 Z" fill="#E8C9A8"/>' +
+        '<circle cx="-10" cy="2" r="3.2" fill="#3A2E24"/><circle cx="10" cy="2" r="3.2" fill="#3A2E24"/>' +
+        '<path d="M-3.4 11 H3.4 L0 15 Z" fill="#8B5347"/>' +
+        '<path d="M0 15 Q0 19 -4 20 M0 15 Q0 19 4 20" fill="none" stroke="#6B5645" stroke-width="1.2" stroke-linecap="round"/>' +
+        '<path d="M-12 12 L-30 9 M-12 15 L-30 17 M12 12 L30 9 M12 15 L30 17" stroke="#EFE1C9" stroke-width="1.2" stroke-linecap="round"/>' +
+        '<path d="M-18 30 Q0 38 18 30" fill="none" stroke="#86551E" stroke-width="4" stroke-linecap="round"/>' +
+        '<circle cx="0" cy="38" r="4" fill="#D9B879"/>' +
+        '<path d="M-20 92 Q-22 100 -14 100 H-6 Q-2 96 -4 92 Z" fill="#EFE1C9"/>' +
+        '<path d="M20 92 Q22 100 14 100 H6 Q2 96 4 92 Z" fill="#EFE1C9"/>' +
+      '</g>' +
+      '<path d="M0 578 Q200 536 420 560 T860 552 L860 656 H0 Z" fill="#C3B89F"/>' +
+      '<path d="M0 610 Q160 580 340 596 T700 590 L700 656 H0 Z" fill="#D1C2A7"/>' +
+      '<g fill="none" stroke="#5F6F6A" stroke-width="2" stroke-linecap="round" opacity=".55">' +
+        '<path d="M420 170 q8 -8 16 0 q8 -8 16 0"/><path d="M500 200 q6 -6 12 0 q6 -6 12 0"/>' +
+      '</g>' +
+    '</svg>';
+  }
+
+  function ctaHtml() {
+    if (S.state === "pending") return "";
+    return '<button type="button" class="cta" data-act="signin"' + (S.state === "loading" ? " disabled" : "") + '>Войти</button>';
+  }
+
+  function loadingHtml() {
+    if (S.state !== "loading") return "";
+    return '<div class="auth-status" role="status" aria-live="polite">' +
+      '<span class="spinner" aria-hidden="true"></span>' +
+      '<span class="status-text"><b>Загружаем остров…</b><span>Проверяем сессию и готовим экран входа.</span>' +
+      '<span class="skeleton" style="width:190px"></span></span></div>';
+  }
+
+  function pendingHtml() {
+    if (S.state !== "pending") return "";
+    return '<div class="auth-status pending" role="status" aria-live="polite">' +
+      '<span class="spinner" aria-hidden="true"></span>' +
+      '<span class="status-text"><b>Ожидаем завершения входа…</b><span>Окно входа открыто браузером; экран не подменяет ответ провайдера.</span></span>' +
+      '<button type="button" data-act="cancel">Отменить</button></div>';
+  }
+
+  function feedbackHtml() {
+    if (S.state === "error") {
+      return '<p class="auth-error" role="alert">' + esc(AUTH_ERROR_TEXTS[S.errorCode] || AUTH_ERROR_TEXTS.auth_failed) + '</p>';
+    }
+    if (S.state === "denied") {
+      return '<p class="auth-error" role="alert">' + esc(AUTH_ERROR_TEXTS.group_denied) + '</p>' +
+        '<p class="notice">Повторный вход возможен, если у вас есть приглашение.</p>';
+    }
+    if (S.state === "unavailable") {
+      return '<p class="auth-error warn" role="alert">' + esc(AUTH_ERROR_TEXTS.provider_error) + '</p>' +
+        '<p class="notice">Если окно входа заблокировано браузером, откроется обычная страница входа.</p>';
+    }
+    if (S.state === "normal" && S.notice) {
+      return '<p class="notice" role="status">' + esc(S.notice) + '</p>';
+    }
+    return "";
+  }
+
+  function heroCopy() {
+    var cta = ctaHtml();
+    return '<div class="copy" role="group" aria-label="Первый контакт">' +
+      '<div class="eyebrow" aria-hidden="true">' + eyebrowOrnament() + '</div>' +
+      '<h1 class="title">Остров живёт,<br>даже когда тебя нет.</h1>' +
+      '<p class="intro">Вас встречает Кошка-консьержка — проводница по острову Рейнеке.</p>' +
+      '<div class="bubble"><b>Кошка-консьержка:</b> «Добро пожаловать на Рейнеке. Я помогу тебе освоиться.»</div>' +
+      '<p class="sub">Симулятор жизни на острове Рейнеке. 18+</p>' +
+      (cta ? '<div class="actions">' + cta + '</div>' : "") +
+      loadingHtml() + pendingHtml() + feedbackHtml() +
+    '</div>';
+  }
+
+  function createStub() {
+    return '<div class="create" role="group" aria-label="Следующий экран: создание персонажа #385">' +
+      '<div class="eyebrow">Следующий экран · #385 · заглушка</div>' +
+      '<h2>Создание персонажа</h2>' +
+      '<p class="intro">После подтверждённого входа без персонажа игра открывает #385. Здесь показана только точка выхода из входа, не сам экран.</p>' +
+      '<div class="stub-field"><span>Имя</span><span>черновик</span></div>' +
+      '<div class="stub-field"><span>Внешность</span><span>черновик</span></div>' +
+      '<div class="stub-field"><span>Подтверждение</span><span>ответ мира</span></div>' +
+      '<p class="notice">Полный экран: <a href="385-create.svg">385-create.svg</a> · <a href="README.md">каталог</a></p>' +
+      '<div class="actions"><button type="button" class="cta" data-act="back">Вернуться к входу</button></div>' +
+    '</div>';
+  }
+
+  function featuresHtml() {
+    function feature(title, text) {
+      return '<div class="feature" role="listitem"><b>' + esc(title) + '</b><p>' + esc(text) + '</p></div>';
+    }
+    return '<div class="features" role="list" aria-label="Что уже есть в игре">' +
+      feature("Живой остров", "Мир развивается, даже когда ты офлайн.") +
+      feature("Мир помнит", "Твои выборы оставляют след. Персонажи помнят.") +
+      feature("Мягкий онбординг", "Простое начало: вход, персонаж, первый день на острове.") +
+    '</div>';
+  }
+
+  function loginHtml(mobile) {
+    var label = mobile ? "Макет экрана входа, mobile 390×844" : "Макет экрана входа, desktop 1440×900";
+    return '<div class="login ' + (mobile ? "m" : "d") + '" role="group" aria-label="' + label + '">' +
+      '<header class="nav">' +
+        '<span class="brand"><span class="mark" aria-hidden="true">Р</span>ВЛ1: Рейнеке</span>' +
+        '<span class="nav-meta"><span class="age">18+</span><span class="meta-text">Первый контакт · без игрового HUD</span></span>' +
+      '</header>' +
+      '<div class="hero">' +
+        '<div class="scene-wrap">' + sceneSvg(mobile ? "m" : "d") +
+          '<div class="scrim" aria-hidden="true"></div>' +
+          '<span class="scene-note">Условная иллюстрация · утверждённый hero сохраняется</span></div>' +
+        (S.state === "create" ? createStub() : heroCopy()) +
+      '</div>' +
+      featuresHtml() +
+      '<footer class="foot">Симулятор жизни на острове Рейнеке. 18+ · © 2026 ВЛ1: Рейнеке</footer>' +
+    '</div>';
+  }
+
+  function render(focusSelector) {
+    var d = document.querySelector('[data-frame="desktop"]');
+    var m = document.querySelector('[data-frame="mobile"]');
+    if (d) d.innerHTML = loginHtml(false);
+    if (m) m.innerHTML = loginHtml(true);
+    if (announcer) announcer.textContent = "Состояние макета: " + (STATE_LABEL[S.state] || S.state) + ".";
+    if (focusSelector) {
+      var next = document.querySelector(focusSelector);
+      if (next && next.focus) next.focus({ preventScroll: true });
+    }
+  }
+
+  function syncToolbar() {
+    stateButtons.forEach(function (b) {
+      if (!b.hasAttribute("aria-pressed")) return;
+      b.setAttribute("aria-pressed", b.getAttribute("data-state") === S.state ? "true" : "false");
+    });
+    var currentStep = S.state === "create" ? "return" : S.state === "normal" ? "entry" : S.state === "pending" || S.state === "loading" ? "action" : "result";
+    document.querySelectorAll(".flow-step").forEach(function (li) {
+      if (li.getAttribute("data-step") === currentStep) li.setAttribute("aria-current", "step");
+      else li.removeAttribute("aria-current");
+    });
+  }
+
+  function setState(state, opts) {
+    opts = opts || {};
+    S.state = state;
+    S.notice = opts.notice || "";
+    if (opts.errorCode) S.errorCode = opts.errorCode;
+    syncToolbar();
+    render(opts.focus || null);
+  }
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-act]") : null;
+    if (!el) return;
+    var act = el.getAttribute("data-act");
+    if (act === "signin") {
+      setState("pending", { focus: '.frame-desktop [data-act="cancel"]' });
+    } else if (act === "cancel") {
+      setState("normal", { notice: "Вход отменён. Вы остались гостем.", focus: '.frame-desktop [data-act="signin"]' });
+    } else if (act === "back") {
+      setState("normal", { notice: "Возврат к экрану входа после заглушки #385.", focus: '.frame-desktop [data-act="signin"]' });
+    }
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-flow]") : null;
+    if (!el) return;
+    var f = el.getAttribute("data-flow");
+    if (f === "normal") setState("normal");
+    else if (f === "pending") setState("pending");
+    else if (f === "cancel") setState("normal", { notice: "Вход отменён. Вы остались гостем." });
+    else if (f === "success" || f === "create") setState("create");
+    else if (f === "denied") setState("denied");
+    else if (f === "error") setState("error");
+    else if (f === "unavailable") setState("unavailable");
+    else if (f === "back") setState("normal", { notice: "Возврат к экрану входа." });
+  });
+
+  stateButtons.forEach(function (b) {
+    b.addEventListener("click", function () {
+      var st = b.getAttribute("data-state");
+      if (st === "cancel") setState("normal", { notice: "Вход отменён. Вы остались гостем." });
+      else setState(st);
+    });
+  });
+
+  codeSelect.addEventListener("change", function () {
+    S.errorCode = codeSelect.value;
+    if (S.state === "error") render();
+  });
+
+  document.getElementById("login-reset").addEventListener("click", function () {
+    codeSelect.value = "auth_failed";
+    S.errorCode = "auth_failed";
+    setState("normal");
+  });
+
+  fitFrames();
+  window.addEventListener("resize", fitFrames);
+  syncToolbar();
+  render();
+})();
+</script>
+</body>
+</html>

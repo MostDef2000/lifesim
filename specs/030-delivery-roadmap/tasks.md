@@ -75,16 +75,16 @@
 
 ## Волна 2 — мотивация + идентичность
 
-**Статус волны:** `pending`. Требует отдельного конкретного scope + `commit approved`.
+**Статус волны:** трек A (#400/#401) merged (PR #435); трек B (#378/#384/#385) — design handoffs `docs/design/concepts/unified-ui/378-profile.html`, `384-login.html`, `385-create.html` (+ v1 SVG остаются concept boards) в этом PR; после его merge волна 2 закрыта, production implementation — отдельная bounded работа.
 
 | Order | Issue | Зависимость | Done condition |
 |---|---|---|---|
 | 1 | #400 — желания персонажа и независимые цели игрока | после #398; интеграция с #399 | M02/M03 evidence; goals и wishes разделены |
 | 2 | #401 — мотивационный планировщик и локальный ИИ | после #398–#400 | M01/M04 evidence; deterministic fallback; rate cap |
-| 1 | #378 — Профиль (дизайн) | параллельно | принятый профиль по семантике #397 |
-| 2 | #384 → #385 — Вход → Создание персонажа (дизайн) | #385 после #384 | принятая доигровая ветка без игрового HUD |
+| 1 | #378 — Профиль (дизайн) | параллельно | `done` — design handoff `docs/design/concepts/unified-ui/378-profile.html` (v1 `378-profile.svg` остаётся concept board); merge PR трека B |
+| 2 | #384 → #385 — Вход → Создание персонажа (дизайн) | #385 после #384 | `done` — design handoffs `docs/design/concepts/unified-ui/384-login.html`, `385-create.html` (v1 `384-login.svg`/`385-create.svg` остаются concept boards); доигровая ветка без игрового HUD; Playwright: 0 console errors, состояния, desktop/mobile, overflow; merge PR трека B |
 
-**Done condition волны:** #400/#401 закрыты с evidence; #378/#384/#385 приняты и закрыты; будущая реализация — отдельные bounded issues.
+**Done condition волны:** #400/#401 закрыты с evidence; #378/#384/#385 закрыты с evidence после merge PR трека B (design handoffs: `docs/design/concepts/unified-ui/378-profile.html`, `384-login.html`, `385-create.html`); будущая реализация — отдельные bounded issues.
 
 ## Волна 3 — initiative UX + реализация
 

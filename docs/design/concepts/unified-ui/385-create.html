@@ -1,0 +1,1225 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#385 · Создание персонажа — черновик, образ и подтверждение — интерактивный handoff</title>
+<style>
+  :root {
+    --bg: #F3ECDF;
+    --panel: #FFF9EF;
+    --ink: #30271F;
+    --dim: #69594C;
+    --accent: #86551E;
+    --accent-hover: #6E4519;
+    --success: #42613E;
+    --warning: #805316;
+    --critical: #A13D32;
+    --border: rgba(48, 39, 31, 0.14);
+    --line: rgba(48, 39, 31, 0.12);
+    --focus: rgba(134, 85, 30, 0.45);
+    --warm: rgba(134, 85, 30, 0.12);
+    --shadow-panel: 0 12px 32px rgba(48, 39, 31, 0.16), 0 2px 8px rgba(48, 39, 31, 0.10);
+    --shadow-soft: 0 2px 8px rgba(48, 39, 31, 0.14);
+    --r-panel: 12px;
+    --r-control: 8px;
+    --s1: 4px;
+    --s2: 8px;
+    --s3: 12px;
+    --s4: 20px;
+    --s5: 28px;
+    --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: Georgia, "Times New Roman", serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font-body); }
+  h1, h2, h3, h4 { margin: 0; font-family: var(--font-head); font-weight: 400; line-height: 1.18; }
+  h1 { font-size: clamp(30px, 4vw, 44px); }
+  h2 { font-size: 30px; }
+  h3 { font-size: 22px; }
+  h4 { font-size: 17px; font-family: var(--font-body); font-weight: 700; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--warm); font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button, select {
+    min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: inherit; cursor: pointer;
+  }
+  select { padding: 8px 12px; font-size: 14px; }
+  button:hover { border-color: var(--accent); background: var(--warm); }
+  button:focus-visible, select:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--focus); outline-offset: 2px;
+  }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button[aria-pressed="true"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .concept-flag {
+    position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; gap: 8px 12px;
+    align-items: center; justify-content: center; padding: 8px 16px;
+    border-bottom: 1px solid rgba(161, 61, 50, 0.32); background: #F8E8DC; color: #6B2A22;
+    font-size: 13px; line-height: 1.35; text-align: center;
+  }
+  .concept-flag strong { letter-spacing: 0.02em; }
+
+  .sheet { width: min(1320px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+  .sheet-header { display: grid; gap: 20px; padding: 28px 0 24px; border-bottom: 1px solid var(--line); }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+  .lede { max-width: 84ch; color: var(--dim); font-size: 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 13px; }
+  .pill strong { color: var(--ink); font-weight: 600; }
+  .note { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 14px; }
+  .note strong { color: var(--ink); }
+  .note-critical { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .note-success { border-left-color: var(--success); background: rgba(66, 97, 62, 0.08); }
+  .note-warning { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+  .note a { color: var(--accent); }
+
+  .toolbar {
+    position: sticky; top: var(--flag-h, 44px); z-index: 40; display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; justify-content: space-between; margin: 20px 0; padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .toolbar-label { color: var(--dim); font-size: 13px; }
+  .toolbar button { padding: 8px 14px; font-size: 14px; }
+
+  .section { display: grid; gap: 12px; margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .section-head { display: grid; gap: 8px; max-width: 88ch; }
+  .section-head p { color: var(--dim); }
+  .section h3 { margin-top: 8px; }
+
+  .viewport-stage { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; width: 100%; overflow: auto; padding: 4px 0 8px; --scale: 1; }
+  .viewport-stage[data-view="desktop"] .frame-mobile,
+  .viewport-stage[data-view="mobile"] .frame-desktop { display: none; }
+  .viewport-stage[data-view="mobile"] { justify-content: center; }
+  .frame-wrap {
+    position: relative; flex: 0 0 auto; width: calc(var(--fw) * var(--scale)); height: calc(var(--fh) * var(--scale) + 24px);
+    overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--bg); box-shadow: var(--shadow-panel);
+  }
+  .frame-wrap.frame-desktop { --fw: 1440px; --fh: 900px; }
+  .frame-wrap.frame-mobile { --fw: 390px; --fh: 844px; }
+  .frame { width: var(--fw); height: var(--fh); overflow: hidden; transform: scale(var(--scale)); transform-origin: top left; background: var(--bg); }
+  .frame-slot { width: 100%; height: 100%; }
+  .frame-label { position: static; display: block; height: 22px; line-height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; pointer-events: none; }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .rule-card { display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .rule-card h3 { font-size: 20px; }
+  .rule-card ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; }
+  .rule-card .mini { color: var(--dim); font-size: 13px; }
+  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border); color: var(--dim); background: var(--bg); }
+  .tag-ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.1); }
+  .tag-bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .tag-warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14px; background: var(--panel); border-radius: var(--r-panel); overflow: hidden; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+  td code { white-space: normal; overflow-wrap: anywhere; }
+
+  .flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .flow-step { display: grid; grid-template-columns: 32px 1fr; gap: 10px; align-content: start; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .flow-step[aria-current="step"] { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(134, 85, 30, 0.18); }
+  .flow-num { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--warm); color: var(--accent); font-weight: 700; }
+  .flow-body { display: grid; gap: 4px; }
+  .flow-body b { font-size: 15px; }
+  .flow-body > span { color: var(--dim); font-size: 13px; }
+  .flow-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .flow-actions button { min-height: 44px; padding: 6px 12px; font-size: 13px; }
+
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .footer { display: grid; gap: 6px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+  .footer strong { color: var(--ink); }
+
+  /* ---------- simulated #/create surface inside the fixed frames ---------- */
+  .creator { width: 100%; height: 100%; overflow: hidden; display: grid; grid-template-rows: 64px 1fr 64px; background: var(--bg); color: var(--ink); }
+  .creator .nav {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 40px;
+    border-bottom: 1px solid var(--line); background: rgba(255, 249, 239, 0.82);
+  }
+  .creator .brand { display: inline-flex; align-items: center; gap: 10px; font-family: var(--font-head); font-size: 17px; letter-spacing: 0.03em; }
+  .creator .brand .mark { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--accent); border-radius: 50%; color: var(--accent); font-size: 16px; }
+  .creator .nav-meta { display: inline-flex; align-items: center; gap: 12px; color: var(--dim); font-size: 12px; }
+  .creator .age { padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--warm); color: var(--accent); font-weight: 700; }
+  .creator .back { min-height: 44px; padding: 6px 8px; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 16px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+  .creator .back:hover { background: transparent; border: 0; }
+
+  .creator .body { overflow-y: auto; overflow-x: hidden; padding: 18px 40px 26px; display: grid; gap: 16px; align-content: start; scrollbar-width: thin; scrollbar-color: rgba(48, 39, 31, 0.28) transparent; }
+  .creator .body::-webkit-scrollbar { width: 8px; }
+  .creator .body::-webkit-scrollbar-thumb { background: rgba(48, 39, 31, 0.24); border-radius: 999px; }
+  .creator.d .body { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+
+  .creator .hero { grid-column: 1 / -1; display: grid; gap: 6px; }
+  .creator .hero h1 { font-size: 30px; }
+  .creator .hero p { max-width: 82ch; color: var(--dim); font-size: 14px; }
+  .creator .guide { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+  .creator .guide span { padding: 3px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 11px; }
+
+  .creator .col { display: grid; gap: 16px; align-content: start; min-width: 0; }
+  .creator .card { display: grid; gap: 10px; align-content: start; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); box-shadow: var(--shadow-soft); }
+  .creator .card > h2 { font-size: 19px; }
+  .creator .card .hint { color: var(--dim); font-size: 12px; line-height: 1.45; }
+  .creator .card .hint strong { color: var(--ink); }
+  .creator .card .hint a { color: var(--accent); }
+
+  .creator .field { display: grid; gap: 4px; min-width: 0; }
+  .creator .field-label { color: var(--dim); font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+  .creator .field input, .creator .field select, .creator .field textarea {
+    width: 100%; min-height: 44px; padding: 9px 10px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--bg); color: var(--ink); font: 16px/1.4 var(--font-body);
+  }
+  .creator .field textarea { min-height: 56px; resize: none; }
+  .creator .field input::placeholder, .creator .field textarea::placeholder { color: #5A4B3E; opacity: 1; font-style: italic; }
+  .creator .field input[aria-invalid="true"] { border-color: var(--critical); box-shadow: 0 0 0 1px rgba(161, 61, 50, 0.35); }
+  .creator .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .creator .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .creator .counter { justify-self: end; color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+  .creator .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 8px 14px;
+    border: 1px solid var(--border); border-radius: var(--r-control); background: var(--panel); color: var(--ink);
+    font: inherit; font-size: 16px; text-align: center; text-decoration: none; cursor: pointer;
+  }
+  .creator .btn:hover { border-color: var(--accent); background: var(--warm); }
+  .creator .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
+  .creator .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .creator .btn:disabled { opacity: 0.55; cursor: default; }
+  .creator .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+  .creator .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .creator .chip { min-height: 44px; padding: 4px 11px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font: inherit; font-size: 11px; cursor: pointer; }
+  .creator .chip:hover { border-color: var(--accent); background: var(--warm); }
+  .creator .chip.sel { background: var(--warm); border-color: rgba(134, 85, 30, 0.45); color: var(--accent); font-weight: 600; }
+  .creator .tag-group { display: grid; gap: 2px; }
+  .creator .tag-name { color: var(--dim); font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
+
+  .creator .axes { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 14px; }
+  .creator .axis { display: grid; gap: 0; min-width: 0; }
+  .creator .axis-head { display: flex; justify-content: space-between; gap: 6px; color: var(--dim); font-size: 11px; }
+  .creator .axis input[type="range"] { width: 100%; min-height: 44px; accent-color: var(--accent); }
+
+  .creator .portrait { position: relative; display: grid; place-items: center; min-height: 190px; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: linear-gradient(160deg, #E9DFCC, #D9D0BE); color: var(--dim); font-size: 12px; text-align: center; }
+  .creator .portrait svg { display: block; width: 100%; height: 100%; }
+  .creator .portrait.empty { border-style: dashed; background: var(--bg); padding: 16px; line-height: 1.5; }
+  .creator .scene-note { position: absolute; right: 8px; bottom: 8px; padding: 2px 6px; border: 1px solid var(--border); border-radius: 5px; background: rgba(255, 249, 239, 0.9); color: var(--dim); font-size: 11px; }
+
+  .creator .status { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 12px; }
+  .creator .status.pending { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); }
+  .creator .spinner { flex: 0 0 auto; width: 16px; height: 16px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 900ms linear infinite; }
+  .creator .btn.primary .spinner { border-color: rgba(255, 249, 239, 0.35); border-top-color: var(--panel); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .creator .err { margin: 0; color: var(--critical); font-size: 12px; line-height: 1.45; }
+  .creator .err code { color: inherit; border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .creator details.prompt { color: var(--dim); font-size: 12px; }
+  .creator details.prompt summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
+
+  .creator .draft-badge { justify-self: start; max-width: 100%; overflow: hidden; padding: 4px 10px; border-radius: 999px; background: var(--warm); color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: 0.03em; text-overflow: ellipsis; white-space: nowrap; }
+  .creator .draft-badge.ok { background: rgba(66, 97, 62, 0.12); color: var(--success); }
+  .creator .confirm .btn.primary { width: 100%; min-height: 48px; font-size: 16px; }
+  .creator .link { color: var(--accent); font-size: 12px; }
+
+  .creator .stub { grid-column: 1 / -1; display: grid; gap: 14px; align-content: start; width: min(640px, 100%); margin: 8px 0 0; padding: 22px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); box-shadow: var(--shadow-panel); }
+  .creator .stub h2 { font-size: 28px; }
+  .creator .stub .card { box-shadow: none; background: var(--bg); }
+
+  .creator .actionbar { display: flex; align-items: center; gap: 12px; padding: 0 40px; border-top: 1px solid var(--line); background: rgba(255, 249, 239, 0.96); }
+  .creator .actionbar .draft-badge { flex: 0 0 auto; }
+  .creator .actionbar .bar-note { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--dim); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+  .creator .actionbar .btn.primary { flex: 0 0 auto; }
+
+  .creator.m { grid-template-rows: 56px 1fr 64px; }
+  .creator.m .nav { padding: 0 16px; }
+  .creator.m .brand { gap: 8px; font-size: 14px; }
+  .creator.m .brand .mark { width: 30px; height: 30px; font-size: 14px; }
+  .creator.m .body { padding: 14px 16px 18px; gap: 12px; }
+  .creator.m .hero h1 { font-size: 23px; }
+  .creator.m .hero p { font-size: 12px; }
+  .creator.m .guide span { font-size: 11px; }
+  .creator.m .card { padding: 12px 14px; gap: 8px; }
+  .creator.m .card > h2 { font-size: 17px; }
+  .creator.m .axes { grid-template-columns: 1fr; }
+  .creator.m .portrait { min-height: 150px; }
+  .creator.m .stub { padding: 16px; }
+  .creator.m .stub h2 { font-size: 22px; }
+  .creator.m .actionbar { padding: 0 16px; gap: 10px; }
+  .creator.m .actionbar .draft-badge { flex: 1 1 auto; min-width: 0; font-size: 11px; }
+  .creator.m .actionbar .bar-note { display: none; }
+  .creator.m .actionbar .btn.primary { font-size: 16px; padding: 8px 10px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+  @media (max-width: 720px) {
+    table, thead, tbody, tr, th, td { display: block; width: 100%; }
+    thead { display: none; }
+    tr { margin-bottom: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
+    td { border-bottom: 0; padding: 4px 6px; overflow-wrap: anywhere; }
+    td::before { content: attr(data-label) ": "; color: var(--dim); font-weight: 700; }
+    td code { white-space: normal; }
+  }
+</style>
+</head>
+<body>
+<div class="concept-flag" role="note">
+  <strong>ДИЗАЙН-МАКЕТ · #385 · НЕ PRODUCTION-КОД И НЕ ИГРОВОЙ ФАКТ</strong>
+  <span>ПРЕДВАРИТЕЛЬНЫЙ КОНЦЕПТ, НЕ УТВЕРЖДЁННЫЙ PRODUCTION-АССЕТ · §18/§27/§27.1 · приёмка владельцем отдельно</span>
+</div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div class="eyebrow">#385 · Создание персонажа · волна 5 · доигровая ветка</div>
+    <h1>Новый житель Рейнеке: черновик, образ и явное подтверждение</h1>
+    <p class="lede">
+      Экран <code>#/create</code> в языке «Тёплый вечер»: портрет в центре, история рядом, ручной путь без Flux/LLM,
+      различие черновика и подтверждённого создания. Предпросмотр собирается по текущим полям и никогда не создаёт
+      героя; персонаж появляется только после явного «Появиться на острове». Состояния, отказ и старт проверяются
+      в макете; возраст, consent и механики не меняются.
+    </p>
+    <div class="meta-row">
+      <span class="pill"><strong>Канон:</strong> §18, §27, §27.1</span>
+      <span class="pill"><strong>Компоненты:</strong> #363</span>
+      <span class="pill"><strong>Навигация:</strong> #364</span>
+      <span class="pill"><strong>Предыдущий экран:</strong> #384</span>
+      <span class="pill"><strong>Дальше:</strong> мир · профиль #378</span>
+      <span class="pill"><strong>Борд v1:</strong> 385-create.svg (не изменяется)</span>
+    </div>
+    <div class="note">
+      <strong>Граница артефакта.</strong> Это design handoff, не production-код и не игровой факт.
+      Макет не добавляет полей, не меняет создание персонажа, API, БД или права и не закрывает #385.
+      Показаны только существующие поля и утверждённое направление личности #396 (помечено design);
+      точные значения калибруются в #398. Тексты отказов взяты из существующего кода, примеры значений условные.
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Управление просмотром макета">
+    <div class="toolbar-group">
+      <span class="toolbar-label">Композиция:</span>
+      <button type="button" data-view="desktop" aria-pressed="false">Desktop 1440×900</button>
+      <button type="button" data-view="mobile" aria-pressed="false">Mobile 390×844</button>
+      <button type="button" data-view="both" aria-pressed="true">Оба рядом</button>
+    </div>
+    <div class="toolbar-group">
+      <span class="toolbar-label">Состояние:</span>
+      <button type="button" data-state="draft" aria-pressed="true">Черновик</button>
+      <button type="button" data-state="invalid" aria-pressed="false">Проверка полей</button>
+      <button type="button" data-state="aiPending" aria-pressed="false">Генерация ИИ</button>
+      <button type="button" data-state="previewPending" aria-pressed="false">Генерация кадра</button>
+      <button type="button" data-state="previewReady" aria-pressed="false">Кадр готов</button>
+      <button type="button" data-state="previewError" aria-pressed="false">Ошибка Flux</button>
+      <button type="button" data-state="aiError" aria-pressed="false">Ошибка LLM</button>
+      <button type="button" data-state="submitPending" aria-pressed="false">Создание…</button>
+      <button type="button" data-state="refused" aria-pressed="false">Отказ</button>
+      <button type="button" data-state="success" aria-pressed="false">Создан → старт</button>
+      <button type="button" data-state="login" aria-pressed="false">К #384</button>
+    </div>
+    <div class="toolbar-group">
+      <label class="toolbar-label" for="refusal-code">Сообщение (для «Отказ»):</label>
+      <select id="refusal-code">
+        <option value="name_taken">Имя занято</option>
+        <option value="already_owns">Персонаж уже есть</option>
+        <option value="age_18">Возраст меньше 18</option>
+        <option value="housing">Нет свободного дома</option>
+        <option value="limits">Лимиты текста</option>
+        <option value="unauthorized">Сессия истекла</option>
+      </select>
+      <button type="button" id="create-reset">Сбросить демо</button>
+    </div>
+  </div>
+
+  <p class="sr-only" aria-live="polite" data-announcer></p>
+
+  <section class="section" id="screen">
+    <div class="section-head">
+      <h2>Экран</h2>
+      <p>
+        Desktop 1440×900 и mobile 390×844 в одном листе. Кнопки внутри макета работают:
+        «Создать предпросмотр» переводит в генерацию, «Появиться на острове» требует имя и уходит
+        в ожидание создания. Это имитация в браузере, сеть, Flux и LLM не вызываются.
+      </p>
+    </div>
+    <div class="viewport-stage" data-view="both" id="viewport-stage">
+      <div class="frame-wrap frame-desktop">
+        <span class="frame-label">DESKTOP · 1440×900 · логический размер</span>
+        <div class="frame"><div class="frame-slot" data-frame="desktop"></div></div>
+      </div>
+      <div class="frame-wrap frame-mobile">
+        <span class="frame-label">MOBILE · 390×844</span>
+        <div class="frame"><div class="frame-slot" data-frame="mobile"></div></div>
+      </div>
+    </div>
+    <div class="note note-critical">
+      <strong>Главное правило.</strong> Черновик и предпросмотр никогда не создают персонажа: только явное
+      «Появиться на острове» отправляет <code>POST /characters</code>. Возраст и consent не меняются: 18+ как было.
+      Отказ не стирает черновик; успех сбрасывает его и открывает мир.
+    </div>
+  </section>
+
+  <section class="section" id="atlas">
+    <div class="section-head">
+      <h2>Кликабельный фрагмент для атласа #390</h2>
+      <p>
+        Вход → редактирование → предпросмотр → подтверждение → результат/отказ → дальше или возврат.
+        Клик по шагу меняет состояние макета выше: это узлы фрагмента для общего атласа, а не настоящий сервер.
+      </p>
+    </div>
+    <ol class="flow" aria-label="Сценарий создания персонажа">
+      <li class="flow-step" data-step="entry">
+        <span class="flow-num" aria-hidden="true">1</span>
+        <div class="flow-body">
+          <b>Вход</b>
+          <span>#/create открывается после входа без персонажа; при существующем персонаже экран ведёт в профиль.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="draft">Показать черновик</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="edit">
+        <span class="flow-num" aria-hidden="true">2</span>
+        <div class="flow-body">
+          <b>Редактирование</b>
+          <span>Имя обязательно, остальное необязательно; черновик не создаёт персонажа.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="invalid">Пустое имя</button>
+            <button type="button" data-flow="draft">Черновик</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="preview">
+        <span class="flow-num" aria-hidden="true">3</span>
+        <div class="flow-body">
+          <b>Предпросмотр (необязательный путь)</b>
+          <span>POST /visual/preview собирается по текущим полям; персонаж не создаётся ни при успехе, ни при ошибке.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="aiPending">Генерация ИИ</button>
+            <button type="button" data-flow="previewPending">Генерация кадра</button>
+            <button type="button" data-flow="previewReady">Кадр готов</button>
+            <button type="button" data-flow="previewError">Ошибка Flux</button>
+            <button type="button" data-flow="aiError">Ошибка LLM</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="confirm">
+        <span class="flow-num" aria-hidden="true">4</span>
+        <div class="flow-body">
+          <b>Подтверждение</b>
+          <span>«Появиться на острове» → один POST /characters; повторное нажатие не отправляет второй.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="submitPending">Создание…</button>
+            <button type="button" data-flow="refused">Отказ</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="result">
+        <span class="flow-num" aria-hidden="true">5</span>
+        <div class="flow-body">
+          <b>Результат или отказ</b>
+          <span>Успех открывает мир; отказ сохраняет черновик и показывает причину.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="success">Создан → старт</button>
+            <button type="button" data-flow="refused">Отказ</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="next">
+        <span class="flow-num" aria-hidden="true">6</span>
+        <div class="flow-body">
+          <b>Дальше или возврат</b>
+          <span>После создания — мир и профиль; до подтверждения можно вернуться ко входу.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="login">К #384</button>
+            <a class="pill" href="378-profile.svg">Профиль #378</a>
+          </div>
+        </div>
+      </li>
+    </ol>
+    <div class="note note-warning">
+      <strong>Граница фрагмента.</strong> Фрагмент не создаёт персонажа и не вызывает Flux/LLM. Следующий экран
+      (мир / профиль #378) и возврат (#384) показаны заглушками:
+      <a href="378-profile.svg">378-profile.svg</a> · <a href="384-login.html">384-login.html</a>.
+    </div>
+  </section>
+
+  <section class="section" id="matrix">
+    <div class="section-head">
+      <h2>Матрица состояний</h2>
+      <p>Состояния #385 (§7 issue) и честные ответы макета. Ни одно состояние не создаёт персонажа само по себе.</p>
+    </div>
+    <table>
+      <thead><tr><th>Состояние</th><th>Что видит игрок</th><th>Что интерактивно</th><th>Выход</th></tr></thead>
+      <tbody>
+        <tr>
+          <td data-label="Состояние">Черновик (draft)</td>
+          <td data-label="Что видит игрок">форма с условными полями; бейдж «Черновик · персонаж не создан»</td>
+          <td data-label="Что интерактивно">поля, теги, «Создать предпросмотр», «вариант», «Появиться на острове»</td>
+          <td data-label="Выход">→ проверка · предпросмотр · подтверждение</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Проверка полей (invalid)</td>
+          <td data-label="Что видит игрок">под именем «Имя обязательно»; подтверждение отклонено</td>
+          <td data-label="Что интерактивно">поле имени; повторное подтверждение</td>
+          <td data-label="Выход">→ подтверждение с именем или черновик</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Генерация ИИ (aiPending)</td>
+          <td data-label="Что видит игрок">«Нейропомощник придумывает персонажа…», кнопки ИИ недоступны; форма не трогается</td>
+          <td data-label="Что интерактивно">прокрутка; поля остаются</td>
+          <td data-label="Выход">→ ошибка LLM / черновик (в макете ответ не приходит)</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Генерация кадра (previewPending)</td>
+          <td data-label="Что видит игрок">«Генерация…», кнопки предпросмотра недоступны</td>
+          <td data-label="Что интерактивно">поля формы</td>
+          <td data-label="Выход">→ кадр готов / ошибка Flux</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Кадр готов (previewReady)</td>
+          <td data-label="Что видит игрок">условный образ, «Обновить» активна, запрос предпросмотра под деталью</td>
+          <td data-label="Что интерактивно">«Обновить», поля</td>
+          <td data-label="Выход">→ правка полей: «образ устарел»</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Ошибка Flux (previewError)</td>
+          <td data-label="Что видит игрок">«Предпросмотр не удался: visual generation disabled…»; последний удачный кадр не стирается</td>
+          <td data-label="Что интерактивно">повтор «Создать предпросмотр»</td>
+          <td data-label="Выход">→ генерация или черновик</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Ошибка LLM (aiError)</td>
+          <td data-label="Что видит игрок">«Нейропомощник недоступен. Создание вручную работает как обычно.»</td>
+          <td data-label="Что интерактивно">поля; ручной путь</td>
+          <td data-label="Выход">→ черновик</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Подтверждение (submitPending)</td>
+          <td data-label="Что видит игрок">кнопка «Создаём персонажа…» недоступна; один POST</td>
+          <td data-label="Что интерактивно">ничего (ожидание)</td>
+          <td data-label="Выход">→ создан / отказ</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Отказ (refused)</td>
+          <td data-label="Что видит игрок">detail сервера и русское пояснение; черновик сохранён</td>
+          <td data-label="Что интерактивно">исправить поля, повторить</td>
+          <td data-label="Выход">→ подтверждение или возврат</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Создан (success)</td>
+          <td data-label="Что видит игрок">«Добро пожаловать на Рейнеке», черновик сброшен</td>
+          <td data-label="Что интерактивно">профиль #378, вход #384</td>
+          <td data-label="Выход">→ мир (вне макета)</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Возврат ко входу (login)</td>
+          <td data-label="Что видит игрок">заглушка «Вы вернулись ко входу»; персонаж не создан</td>
+          <td data-label="Что интерактивно">«Открыть #384», «Продолжить создание»</td>
+          <td data-label="Выход">→ #384 или черновик</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Подтверждённые сообщения создания</h3>
+    <p class="note">
+      Клиент показывает <code>detail</code> сервера как есть (<code>backend/app/web/app.js</code>,
+      <code>POST /characters</code> в <code>backend/app/api/app.py</code>); русское пояснение класса — предложение
+      макета, не существующий текст.
+    </p>
+    <table>
+      <thead><tr><th>detail сервера</th><th>Класс</th><th>Пояснение макета</th></tr></thead>
+      <tbody>
+        <tr><td data-label="detail"><code>name must not be empty</code></td><td data-label="Класс">пустое имя</td><td data-label="Пояснение">имя обязательно, остальное необязательно</td></tr>
+        <tr><td data-label="detail"><code>name already taken in this world</code></td><td data-label="Класс">имя занято</td><td data-label="Пояснение">измените имя и повторите; черновик сохраняется</td></tr>
+        <tr><td data-label="detail"><code>user already owns a living character</code></td><td data-label="Класс">один персонаж</td><td data-label="Пояснение">экран перенаправляет в профиль</td></tr>
+        <tr><td data-label="detail"><code>player character must be 18+ (П4)</code></td><td data-label="Класс">возраст</td><td data-label="Пояснение">условие 18+ не меняется</td></tr>
+        <tr><td data-label="detail"><code>no free housing available</code> · <code>no jobs available in the world. Seed world first.</code></td><td data-label="Класс">мир не готов</td><td data-label="Пояснение">причина честно показана, персонаж не создан</td></tr>
+        <tr><td data-label="detail"><code>looks ≤500, biography ≤2000</code> · <code>appearance_prompt ≤500</code> · <code>outfit_mode must be auto|casual|formal|nude</code></td><td data-label="Класс">лимиты и enum</td><td data-label="Пояснение">сократите текст или выберите допустимое значение</td></tr>
+        <tr><td data-label="detail"><code>unauthorized</code></td><td data-label="Класс">сессия истекла</td><td data-label="Пояснение">маршрут возвращает ко входу #384</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Нейропомощник и предпросмотр</h3>
+    <p class="note">
+      Тексты нейропомощника фиксированы в клиенте (<code>creatorAiErrorText</code>); у предпросмотра клиент
+      добавляет префикс «Предпросмотр не удался: … Попробуйте ещё раз.» к <code>detail</code> сервера.
+    </p>
+    <table>
+      <thead><tr><th>Класс</th><th>Что показывает интерфейс</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Класс">429 ИИ</td><td data-label="Текст">Нейропомощник занят или лимит попыток исчерпан — попробуйте через минуту.</td></tr>
+        <tr><td data-label="Класс">502 ИИ</td><td data-label="Текст">Нейропомощник вернул некорректный ответ — попробуйте ещё раз.</td></tr>
+        <tr><td data-label="Класс">503 ИИ</td><td data-label="Текст">Нейропомощник недоступен. Создание вручную работает как обычно.</td></tr>
+        <tr><td data-label="Класс">504 ИИ</td><td data-label="Текст">Нейропомощник не ответил вовремя — попробуйте ещё раз.</td></tr>
+        <tr><td data-label="Класс">422 ИИ</td><td data-label="Текст">Нейропомощник не принял запрос — проверьте описание и поля анкеты.</td></tr>
+        <tr><td data-label="Класс">сеть / другое</td><td data-label="Текст">Нейропомощник не ответил. Проверьте связь и попробуйте ещё раз.</td></tr>
+        <tr><td data-label="Класс">устаревший ответ</td><td data-label="Текст">предложение не применено: анкета изменилась</td></tr>
+        <tr><td data-label="Класс">пустое описание</td><td data-label="Текст">Сначала опишите персонажа — хотя бы одно предложение.</td></tr>
+        <tr><td data-label="Класс">вариант без имени/возраста</td><td data-label="Текст">Заполните имя и возраст (18–99), чтобы запросить вариант.</td></tr>
+        <tr><td data-label="Класс">предпросмотр 429</td><td data-label="Текст">Предпросмотр не удался: preview rate limit exceeded. Попробуйте ещё раз.</td></tr>
+        <tr><td data-label="Класс">предпросмотр 503</td><td data-label="Текст">Предпросмотр не удался: visual generation disabled. Попробуйте ещё раз.</td></tr>
+        <tr><td data-label="Класс">предпросмотр 422</td><td data-label="Текст">Предпросмотр не удался: age must be 18-99. Попробуйте ещё раз.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="components">
+    <div class="section-head">
+      <h2>Использование компонентов #363</h2>
+      <p>Каждый элемент макета опирается на токены и правила из <code>363-design-tokens.md</code>, без новой палитры.</p>
+    </div>
+    <table>
+      <thead><tr><th>Компонент</th><th>Где в макете</th><th>Токены и правила #363</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Компонент">Primary-кнопка «Появиться на острове»</td><td data-label="Где">подтверждение во всех состояниях</td><td data-label="Токены"><code>--game-accent</code>, <code>--game-panel</code> (текст), <code>--game-accent-hover</code>; радиус 8; цель 48px ≥ 44×44; spacing 20</td></tr>
+        <tr><td data-label="Компонент">Вторичные кнопки</td><td data-label="Где">«Создать предпросмотр», «Обновить», «вариант», «Собрать черновик»</td><td data-label="Токены"><code>--game-panel</code>, <code>--game-border</code>, радиус 8, минимум 44px</td></tr>
+        <tr><td data-label="Компонент">Поля формы</td><td data-label="Где">имя, пол, возраст, внешность, биография, одежда</td><td data-label="Токены"><code>--game-panel</code> фон, <code>--game-border</code>, радиус 8, <code>:focus-visible</code> 2px <code>--game-focus</code></td></tr>
+        <tr><td data-label="Компонент">Панель / карточка секции</td><td data-label="Где">«Кто вы», «Характер», «Образ», «Предпросмотр», «Биография», «Одежда», «Подтверждение»</td><td data-label="Токены"><code>--game-panel</code>, <code>--game-border</code>, радиус 12, <code>--w-shadow-soft</code> / <code>--w-shadow-panel</code></td></tr>
+        <tr><td data-label="Компонент">Заголовок экрана</td><td data-label="Где">«Новый житель Рейнеке»</td><td data-label="Токены">Georgia 400, <code>--game-ink</code>; serif только для крупного</td></tr>
+        <tr><td data-label="Компонент">Основной и вторичный текст</td><td data-label="Где">подсказки, мета, счётчики</td><td data-label="Токены">текст 16px/1.55 <code>--game-dim</code>; кнопки и поля 16; подписи и мета 12–14; микро и чипы 11; ничего ниже 11</td></tr>
+        <tr><td data-label="Компонент">Бейдж 18+</td><td data-label="Где">шапка экрана</td><td data-label="Токены"><code>--game-warm</code> фон, <code>--game-accent</code> текст, радиус 999</td></tr>
+        <tr><td data-label="Компонент">Чипы тегов и пресетов</td><td data-label="Где">биография, характер</td><td data-label="Токены">контрол: <code>--game-border</code>, радиус 999; выбранный — <code>--game-warm</code> + <code>--game-accent</code>; цель ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Статус «ожидание»</td><td data-label="Где">генерация ИИ и кадра, создание</td><td data-label="Токены"><code>--game-warning</code> + заливка 7%; спиннер <code>--game-accent</code></td></tr>
+        <tr><td data-label="Компонент">Статус «ошибка / отказ»</td><td data-label="Где">ошибка Flux/LLM, отказ создания</td><td data-label="Токены"><code>--game-critical</code>, заливка 7–8% (роль alert)</td></tr>
+        <tr><td data-label="Компонент">Плейсхолдер предпросмотра</td><td data-label="Где">до первого успешного кадра</td><td data-label="Токены">пунктир <code>--game-border</code>, <code>--game-dim</code>; не подменяется на «готово» без ответа</td></tr>
+        <tr><td data-label="Компонент">Focus ring</td><td data-label="Где">все кнопки, поля, ссылки, select</td><td data-label="Токены"><code>:focus-visible</code>, 2px <code>--game-focus</code>, offset 2</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      <strong>Текущий creator-shell тёмный, это не канон.</strong> По #363 §4 <code>.creator-shell</code> входит
+      в тёмные legacy-экраны (<code>#0a1016</code> и др.) и подлежит отдельной миграции; литералы закреплены
+      тестами (m120/m176), поэтому в рамках design handoff их нельзя менять. Макет показывает целевую
+      кремовую поверхность §27; production-миграция решается отдельной implementation-задачей.
+    </div>
+  </section>
+
+  <section class="section" id="capabilities">
+    <div class="section-head">
+      <h2>Существующие возможности и границы</h2>
+      <p>Только то, что уже есть в игре, и то, что макет намеренно не делает.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Существует <span class="tag tag-ok">real</span></h3>
+        <ul>
+          <li>маршрут <code>#/create</code>; при уже созданном персонаже — редирект в <code>#/profile</code>;</li>
+          <li>имя — единственное обязательное; пол Ж/М; возраст по умолчанию 28, поле 18–80; сервер требует 18+ (П4);</li>
+          <li>12 структурированных полей внешности, свободное описание ≤500, биография ≤2000;</li>
+          <li>одежда auto|casual|formal|nude и своё описание ≤500 со счётчиком;</li>
+          <li>облако тегов (4 группы) и «Собрать черновик»; ручная правка не стирается автоматически;</li>
+          <li>нейропомощник: «Создать по описанию» и «вариант» на каждом поле; ревизия анкеты отбрасывает устаревший ответ;</li>
+          <li>предпросмотр: 3 ракурса через <code>POST /visual/preview</code>; read-only — персонаж не создаётся; «Обновить» только после успеха; последний удачный кадр сохраняется при ошибке;</li>
+          <li>подтверждение: <code>POST /characters</code> → сброс черновика → мир; один персонаж на игрока;</li>
+          <li>backend принимает необязательную личность (#398), UI её пока не отправляет.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Предлагает макет <span class="tag tag-warn">design</span></h3>
+        <ul>
+          <li>иерархия «портрет в центре, история рядом» на трёх колонках (как production wide layout); закреплённое подтверждение на mobile и в нижней полосе desktop;</li>
+          <li>явное различение черновика и подтверждённого создания (бейдж «Черновик · персонаж не создан»);</li>
+          <li>подсказка обязательного имени и русское пояснение к английскому <code>detail</code>;</li>
+          <li>честные состояния генерации и ошибок Flux/LLM с сохранением формы;</li>
+          <li>карточка характера: 6 пресетов, 4 шкалы, до 3 интересов (#396, контракт #397);</li>
+          <li>матрица состояний и фрагмент атласа как проверяемая форма.</li>
+          <li class="mini">Ничего из этого не заявлено как существующая функция.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не добавляется <span class="tag tag-bad">boundary</span></h3>
+        <ul>
+          <li>никаких новых полей вне #396; точные значения пресетов и каталог интересов не утверждаются (калибровка #398);</li>
+          <li>никакого создания персонажа из черновика или предпросмотра;</li>
+          <li>никаких новых режимов предпросмотра (<code>base_body</code> остаётся отключённым, #120);</li>
+          <li>никакого изменения возраста/consent, авторизации, API, БД или прав;</li>
+          <li>никакого выбора режима игры (#397);</li>
+          <li>никаких выдуманных имён, значений и возможностей.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Личность #396 <span class="tag">design input</span></h3>
+        <ul>
+          <li>6 системных пресетов: Тусовщик, Творец, Предприниматель, Домосед, Исследователь, Романтик;</li>
+          <li>4 шкалы 0–100: общительность, открытость новому, организованность, амбициозность;</li>
+          <li>до трёх интересов (0 допустимо); каталог v1 — 12 интересов;</li>
+          <li>свой вариант и сохранение именованной комбинации; при создании личность — независимый снимок;</li>
+          <li>сегодня этого блока в UI нет: контракт #397, значения #398, реализация отдельно.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Следующий экран <span class="tag">#378 · #384</span></h3>
+        <ul>
+          <li>после подтверждения открывается «Мир»; первый вход сразу даёт управление;</li>
+          <li>профиль персонажа — #378, возврат ко входу — #384;</li>
+          <li>в макете успех и возврат показаны заглушками, не полными экранами.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-success">
+      <strong>Пример приёмки (Gherkin).</strong> Дано: игрок без персонажа вошёл и открыл <code>#/create</code>.
+      Когда он оставляет имя пустым и нажимает «Появиться на острове», тогда создание не выполняется и показывается
+      ошибка обязательного имени. Когда он заполняет имя, а остальное оставляет пустым, тогда ручной путь работает
+      без генерации: предпросмотр не обязателен. Когда он нажимает «Создать предпросмотр», тогда запрос собирается
+      по текущим полям, и персонаж не создаётся ни при успехе, ни при ошибке. Когда он нажимает «Появиться на
+      острове», тогда уходит один <code>POST /characters</code>; повторное нажатие не отправляет второй. Когда сервер
+      отказывает (имя занято), тогда черновик остаётся на экране, а персонаж не создан. Когда создание успешно,
+      тогда черновик сброшен и открывается мир; режим не выбирается.
+    </div>
+  </section>
+
+  <section class="section" id="handoff">
+    <div class="section-head">
+      <h2>Design handoff: что фиксирует макет и что реализует production</h2>
+      <p>Утверждение дизайна не равно приёмке реализации и не закрывает issue.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Этот handoff фиксирует <span class="tag tag-ok">design</span></h3>
+        <ul>
+          <li>выбранную композицию desktop 1440×900 и mobile 390×844;</li>
+          <li>иерархию: портрет в центре, история рядом, ручной путь главный, генерация необязательна;</li>
+          <li>различие черновика и подтверждения; предпросмотр не создаёт героя;</li>
+          <li>состояния: черновик, проверка, генерация ИИ и кадра, кадр готов, ошибки Flux/LLM, подтверждение, отказ, создан, возврат;</li>
+          <li>карту перехода: #384 → #/create → мир/#378; возврат до подтверждения;</li>
+          <li>семантику, цели 44×44 и видимый focus.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Production реализует отдельно <span class="tag tag-warn">impl</span></h3>
+        <ul>
+          <li>миграцию тёмного <code>.creator-shell</code> на кремовый канон §27;</li>
+          <li>UI личности по контракту #397 и калибровке #398;</li>
+          <li>маппинг кодов отказов и сохранение черновика между маршрутами;</li>
+          <li>тесты, keyboard/focus и a11y-проверку в браузере;</li>
+          <li>полные экраны мира и профиля, не заглушки.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не в этом артефакте <span class="tag tag-bad">scope</span></h3>
+        <ul>
+          <li>production-код, тесты, specs и другие борды;</li>
+          <li>изменение 385-create.svg (v1 остаётся);</li>
+          <li>игровые механики, экономика, доступы и авторизация;</li>
+          <li>переключатель режимов (#397);</li>
+          <li>визуальная приёмка владельцем и закрытие #385.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Доступность <span class="tag">a11y</span></h3>
+        <ul>
+          <li>кнопки и labels семантические, без div-кнопок; поля с подписями;</li>
+          <li>видимый <code>:focus-visible</code> на всех действиях;</li>
+          <li>44×44 — для кнопок и контролов; inline-ссылки в тексте — исключение WCAG 2.5.8;</li>
+          <li>ошибки через <code>role="alert"</code>, ожидание через <code>aria-live</code>, invalid через <code>aria-invalid</code>;</li>
+          <li>не полагаться только на цвет; <code>prefers-reduced-motion</code> отключает спиннер и переходы.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span><strong>#385 · Создание персонажа.</strong> Интерактивный design handoff, не production-ассет и не игровой факт. Приёмка владельцем и реализация — отдельные шаги.</span>
+    <span>Источники: docs/VISUAL-BIBLE.md §18, §27, §27.1; #363 токены и компоненты; #364 навигация; issue #385; issue #396 (личность); 385-create.svg (v1, не изменён); 384-login.html; backend/app/web/app.js (viewCreateCharacter, CREATOR_FIELDS, CREATOR_TAGS); backend/app/characters/{creator,player,personality}.py; backend/app/api/{app,visual_routes}.py; README каталога.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var stage = document.getElementById("viewport-stage");
+  var viewButtons = Array.prototype.slice.call(document.querySelectorAll("button[data-view]"));
+  var stateButtons = Array.prototype.slice.call(document.querySelectorAll("button[data-state]"));
+  var codeSelect = document.getElementById("refusal-code");
+  var announcer = document.querySelector("[data-announcer]");
+
+  var REFUSALS = {
+    name_taken: { detail: "name already taken in this world", hint: "Имя занято в этом мире: измените имя и повторите. Черновик сохраняется." },
+    already_owns: { detail: "user already owns a living character", hint: "Один персонаж на игрока: экран перенаправляет в профиль." },
+    age_18: { detail: "player character must be 18+ (П4)", hint: "Возраст меньше 18: создание отклонено, условие 18+ не меняется." },
+    housing: { detail: "no free housing available", hint: "Нет свободного дома: попробуйте позже." },
+    limits: { detail: "looks ≤500, biography ≤2000", hint: "Сократите внешность (≤500) или биографию (≤2000)." },
+    unauthorized: { detail: "unauthorized", hint: "Сессия истекла: экран возвращает ко входу #384." }
+  };
+
+  var STATE_LABEL = {
+    draft: "черновик",
+    invalid: "проверка полей: имя обязательно",
+    aiPending: "генерация черновика нейропомощником",
+    previewPending: "генерация предпросмотра",
+    previewReady: "предпросмотр готов",
+    previewError: "ошибка предпросмотра (Flux)",
+    aiError: "ошибка нейропомощника (LLM)",
+    submitPending: "создание персонажа",
+    refused: "отказ создания",
+    success: "персонаж создан",
+    login: "возврат ко входу #384"
+  };
+
+  var S = {
+    state: "draft", refusal: "name_taken",
+    name: "", sex: "F", age: "28",
+    looks: "", bio: "", idea: "", clothing: "", outfit: "auto",
+    tags: [], aiLocal: ""
+  };
+
+  var PRESETS = ["Тусовщик", "Творец", "Предприниматель", "Домосед", "Исследователь", "Романтик"];
+  var AXES = [["Общительность", 50], ["Открытость новому", 50], ["Организованность", 50], ["Амбициозность", 50]];
+  var INTERESTS = ["Общение", "Музыка", "Творчество", "Природа", "Путешествия", "Отношения"];
+  var LOOK_FIELDS = [["face", "Лицо"], ["eyes", "Глаза"], ["hair", "Волосы"], ["hairColor", "Цвет волос"], ["skin", "Кожа"], ["height", "Рост"]];
+  var BIO_GROUPS = [
+    ["Откуда", ["из Владивостока", "с материка", "давно на острове", "недавно на острове"]],
+    ["Характер", ["любит море", "любит тишину и книги", "легко знакомится", "держится особняком"]]
+  ];
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function val(key) { return esc(S[key] == null ? "" : S[key]); }
+
+  function fitFrames() {
+    var view = stage.getAttribute("data-view") || "both";
+    var available = Math.max(240, stage.clientWidth - 4) - (view === "both" ? 20 : 0);
+    var total = view === "desktop" ? 1440 : view === "mobile" ? 390 : 1440 + 390;
+    stage.style.setProperty("--scale", String(Math.max(0.2, Math.min(1, available / total))));
+  }
+
+  function setView(view) {
+    stage.setAttribute("data-view", view);
+    viewButtons.forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-view") === view ? "true" : "false");
+    });
+    fitFrames();
+  }
+
+  viewButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+  });
+
+  function portraitSvg(uid) {
+    return '<svg viewBox="0 0 240 200" role="img" aria-label="Условный образ персонажа, не Flux-кадр" focusable="false">' +
+      '<defs><linearGradient id="p-bg-' + uid + '" x1="0" y1="0" x2="0" y2="1">' +
+        '<stop offset="0" stop-color="#E7DCC6"/><stop offset="1" stop-color="#CFC3AC"/>' +
+      '</linearGradient></defs>' +
+      '<rect width="240" height="200" fill="url(#p-bg-' + uid + ')"/>' +
+      '<circle cx="120" cy="82" r="36" fill="#D3AA90"/>' +
+      '<path d="M58 200 Q62 140 120 138 Q178 140 182 200 Z" fill="#8B7861"/>' +
+      '<path d="M86 74 Q86 42 120 42 Q154 42 154 74 Q148 60 120 58 Q92 60 86 74 Z" fill="#5D4B40"/>' +
+      '<circle cx="107" cy="82" r="3" fill="#3A2E24"/><circle cx="133" cy="82" r="3" fill="#3A2E24"/>' +
+      '<path d="M112 98 Q120 104 128 98" fill="none" stroke="#8B5347" stroke-width="2" stroke-linecap="round"/>' +
+      '<path d="M86 150 L120 168 L154 150" fill="none" stroke="#EFE1C9" stroke-width="3" stroke-linejoin="round"/>' +
+    '</svg>';
+  }
+
+  function navHtml(mobile) {
+    return '<header class="nav">' +
+      '<span class="brand"><span class="mark" aria-hidden="true">Р</span>ВЛ1: Рейнеке</span>' +
+      '<span class="nav-meta"><span class="age">18+</span>' +
+        (mobile ? "" : '<span class="meta-text">Новый житель · без игрового HUD</span>') +
+        '<button type="button" class="back" data-act="back-login">← Вход</button>' +
+      '</span></header>';
+  }
+
+  function heroHtml(mobile) {
+    return '<div class="hero">' +
+      '<h1>' + (mobile ? "Новый житель" : "Новый житель Рейнеке") + '</h1>' +
+      '<p>Соберите образ и биографию до появления на острове. Всё, кроме имени, необязательно — свободный текст главный.</p>' +
+      '<div class="guide" aria-label="Разделы создания персонажа">' +
+        '<span>1. Кто вы</span><span>2. Образ</span><span>3. Биография</span><span>4. Одежда</span><span>5. Предпросмотр</span>' +
+      '</div></div>';
+  }
+
+  function draftBadge(short) {
+    return S.state === "success"
+      ? '<span class="draft-badge ok">Создан · черновик сброшен</span>'
+      : '<span class="draft-badge">' + (short ? "Черновик · не создан" : "Черновик · персонаж не создан") + '</span>';
+  }
+
+  function aiCard() {
+    var busy = S.state === "aiPending" || S.state === "previewPending" || S.state === "submitPending";
+    var status = "";
+    if (S.state === "aiPending") {
+      status = '<p class="status pending" role="status"><span class="spinner" aria-hidden="true"></span>Нейропомощник придумывает персонажа…</p>' +
+        '<p class="hint">Макет: ответ не приходит, сеть не вызывается. Выход — «Ошибка LLM» или «Сбросить демо».</p>';
+    } else if (S.state === "aiError") {
+      status = '<p class="err" role="alert">Нейропомощник недоступен. Создание вручную работает как обычно.</p>';
+    } else if (S.aiLocal) {
+      status = '<p class="err" role="alert" data-ai-local>' + esc(S.aiLocal) + '</p>';
+    }
+    return '<section class="card" aria-label="Нейропомощник">' +
+      '<h2>Нейропомощник</h2>' +
+      '<p class="hint">Один клик заполняет анкету предложением; всё можно поправить руками. Ручной путь работает без него.</p>' +
+      '<label class="field"><span class="field-label">Описание персонажа</span>' +
+        '<textarea data-draft="idea" maxlength="500" placeholder="Кто это, какой характер, чем занимается">' + val("idea") + '</textarea></label>' +
+      '<div class="actions"><button type="button" class="btn" data-act="ai"' + (busy ? " disabled" : "") + '>Создать по описанию</button>' +
+      '<span class="hint">«вариант» есть на каждом поле</span></div>' +
+      status +
+    '</section>';
+  }
+
+  function whoCard() {
+    var invalid = S.state === "invalid";
+    return '<section class="card" aria-label="Кто вы">' +
+      '<h2>Кто вы</h2>' +
+      '<label class="field"><span class="field-label">Имя</span>' +
+        '<input data-draft="name" placeholder="Имя Фамилия" value="' + val("name") + '"' +
+          (invalid ? ' aria-invalid="true"' : '') + '></label>' +
+      (invalid ? '<p class="err" role="alert">Имя обязательно. Без него сервер вернёт <code>name must not be empty</code>.</p>' : '') +
+      '<div class="row2">' +
+        '<label class="field"><span class="field-label">Пол</span><select data-draft="sex">' +
+          '<option value="F"' + (S.sex === "F" ? " selected" : "") + '>Ж</option>' +
+          '<option value="M"' + (S.sex === "M" ? " selected" : "") + '>М</option></select></label>' +
+        '<label class="field"><span class="field-label">Возраст</span>' +
+          '<input type="number" min="18" max="80" data-draft="age" value="' + val("age") + '"></label>' +
+      '</div>' +
+      '<p class="hint">18–80 в поле формы; сервер проверяет 18+ (П4). Имя должно быть уникальным в мире.</p>' +
+    '</section>';
+  }
+
+  function characterCard() {
+    return '<section class="card" aria-label="Характер">' +
+      '<h2>Характер</h2>' +
+      '<p class="hint"><span class="tag tag-warn">design</span> Направление #396 · контракт #397 · точные значения калибруются в #398. Сегодня этого блока в игре нет.</p>' +
+      '<div class="chips" role="group" aria-label="Готовый пресет">' +
+        PRESETS.map(function (p, i) { return '<button type="button" class="chip' + (i === 1 ? " sel" : "") + '" data-chip="single">' + p + '</button>'; }).join("") +
+      '</div>' +
+      '<div class="axes">' + AXES.map(function (a) {
+        return '<div class="axis"><span class="axis-head"><span>' + a[0] + '</span><span>' + a[1] + '</span></span>' +
+          '<input type="range" min="0" max="100" value="' + a[1] + '" aria-label="' + a[0] + '"></div>';
+      }).join("") + '</div>' +
+      '<div class="chips" role="group" aria-label="Интересы, до трёх">' +
+        INTERESTS.map(function (t, i) { return '<button type="button" class="chip' + (i < 2 ? " sel" : "") + '" data-chip="multi">' + t + '</button>'; }).join("") +
+      '</div>' +
+      '<p class="hint">До трёх интересов (0 допустимо) · свой вариант · сохранение именованной комбинации. При создании личность — независимый снимок.</p>' +
+    '</section>';
+  }
+
+  function lookCard() {
+    return '<section class="card" aria-label="Образ">' +
+      '<h2>Образ</h2>' +
+      '<label class="field"><span class="field-label">Внешность</span>' +
+        '<textarea data-draft="looks" maxlength="500" placeholder="Внешность (необязательно)">' + val("looks") + '</textarea>' +
+        '<span class="counter" data-looks-counter>' + (S.looks || "").length + '/500</span></label>' +
+      '<div class="grid2">' + LOOK_FIELDS.map(function (f) {
+        return '<label class="field"><span class="field-label">' + f[1] + '</span>' +
+          '<input data-draft="look-' + f[0] + '" placeholder="' + f[1] + '" value="' + val("look-" + f[0]) + '"></label>';
+      }).join("") + '</div>' +
+      '<p class="hint">Ещё 6 полей: Нос, Губы, Вес, Телосложение, Грудь, Дополнительные особенности. Свободное описание главное.</p>' +
+      '<p class="hint">Поля внешности сохраняются при создании; после создания пока не редактируются.</p>' +
+    '</section>';
+  }
+
+  function previewCard() {
+    var ready = S.state === "previewReady";
+    var busy = S.state === "previewPending";
+    var failed = S.state === "previewError";
+    var portrait = ready
+      ? '<div class="portrait">' + portraitSvg("d") + '<span class="scene-note">Условный образ · не Flux-кадр</span></div>'
+      : '<div class="portrait empty"><span>Предпросмотр пока не создан.<br>Нажмите «Создать предпросмотр», чтобы увидеть образ.</span></div>';
+    var status = "";
+    if (busy) status = '<p class="status pending" role="status"><span class="spinner" aria-hidden="true"></span>Генерация…</p>';
+    else if (failed) status = '<p class="err" role="alert">Предпросмотр не удался: visual generation disabled. Попробуйте ещё раз.</p>';
+    else if (ready) status = '<p class="hint">Предпросмотр обновлён по текущим полям. Это не сохранённый портрет и не созданный персонаж.</p>' +
+      '<details class="prompt"><summary>Запрос предпросмотра</summary><p class="hint">Ревизия анкеты: 0 · prompt в макете не показывается.</p></details>';
+    return '<section class="card" aria-label="Предпросмотр">' +
+      '<h2>Предпросмотр</h2>' +
+      '<p class="hint">Собирается по текущим полям формы; правки в саму форму не вносятся и не сбрасываются. Можно появиться на острове без предпросмотра.</p>' +
+      portrait +
+      '<label class="field"><span class="field-label">Ракурс</span><select>' +
+        '<option>Портрет</option><option>В полный рост (повседневная одежда)</option><option>В полный рост (выбранная одежда)</option>' +
+      '</select></label>' +
+      '<div class="actions">' +
+        '<button type="button" class="btn" data-act="preview"' + (busy ? " disabled" : "") + '>Создать предпросмотр</button>' +
+        '<button type="button" class="btn" data-act="preview"' + (ready || busy ? "" : " disabled") + '>Обновить</button>' +
+      '</div>' + status +
+    '</section>';
+  }
+
+  function bioCard() {
+    return '<section class="card" aria-label="Биография">' +
+      '<h2>Биография</h2>' +
+      '<p class="hint">Стартовый контекст, не жёсткая судьба: происхождение, занятия, характер и мечты словами не выбирают игровые характеристики.</p>' +
+      BIO_GROUPS.map(function (g) {
+        return '<div class="tag-group"><span class="tag-name">' + g[0] + '</span><div class="chips">' +
+          g[1].map(function (t) {
+            var sel = S.tags.some(function (x) { return x.text === t; });
+            return '<button type="button" class="chip' + (sel ? " sel" : "") + '" data-tag="' + esc(t) + '" data-group="' + g[0] + '">' + t + '</button>';
+          }).join("") + '</div></div>';
+      }).join("") +
+      '<button type="button" class="btn" data-act="assemble">Собрать черновик</button>' +
+      '<label class="field"><span class="field-label">Биография</span>' +
+        '<textarea data-draft="bio" maxlength="2000" placeholder="Биография (необязательно)">' + val("bio") + '</textarea>' +
+        '<span class="counter" data-bio-counter>' + (S.bio || "").length + '/2000</span></label>' +
+      '<p class="hint">Клик по тегу пересобирает текст; ручная правка не стирается, пока вы сами не нажмёте сборку. Биография видна миру.</p>' +
+    '</section>';
+  }
+
+  function outfitCard() {
+    return '<section class="card" aria-label="Одежда">' +
+      '<h2>Одежда</h2>' +
+      '<label class="field"><span class="field-label">Одежда</span><select data-draft="outfit">' +
+        '<option value="auto"' + (S.outfit === "auto" ? " selected" : "") + '>auto — как сейчас</option>' +
+        '<option value="casual"' + (S.outfit === "casual" ? " selected" : "") + '>casual — повседневная одежда</option>' +
+        '<option value="formal"' + (S.outfit === "formal" ? " selected" : "") + '>formal — строгая одежда</option>' +
+        '<option value="nude"' + (S.outfit === "nude" ? " selected" : "") + '>nude — без одежды (18+)</option>' +
+      '</select></label>' +
+      '<label class="field"><span class="field-label">Своё описание одежды</span>' +
+        '<textarea data-draft="clothing" maxlength="500" placeholder="Своё описание одежды (необязательно)">' + val("clothing") + '</textarea>' +
+        '<span class="counter" data-clothing-counter>' + (S.clothing || "").length + '/500</span></label>' +
+      '<p class="hint">Описание образа, не инвентарь. Режим можно изменить позже в профиле.</p>' +
+    '</section>';
+  }
+
+  function confirmCard() {
+    var pending = S.state === "submitPending";
+    var refusal = S.state === "refused" ? REFUSALS[S.refusal] : null;
+    var err = "";
+    if (refusal) {
+      err = '<p class="err" role="alert"><code>' + esc(refusal.detail) + '</code></p>' +
+        '<p class="hint">' + esc(refusal.hint) + '</p>';
+      if (S.refusal === "unauthorized") err += '<p class="hint"><a href="384-login.html">Открыть #384 · вход</a></p>';
+    }
+    return '<section class="card confirm" aria-label="Подтверждение">' +
+      '<h2>Подтверждение</h2>' + draftBadge() +
+      '<p class="hint">Структурированный выбор происхождения недоступен.</p>' +
+      '<p class="hint">Игровые черты личности: направление #396, контракт #397; сегодня выбор недоступен.</p>' +
+      '<p class="hint">Персональная сцена прибытия по вашей биографии недоступна.</p>' +
+      '<p class="hint">После создания откроется «Мир» — карта острова и первые дела. При первом посещении этого браузера кошка-консьержка может показать подсказки.</p>' +
+      err +
+      '<button type="button" class="btn primary" data-act="confirm"' + (pending ? " disabled" : "") + '>' +
+        (pending ? '<span class="spinner" aria-hidden="true"></span> Создаём персонажа…' : "Появиться на острове") + '</button>' +
+      '<p class="hint">Один <code>POST /characters</code>; повторное нажатие не отправляет второй. Черновик и предпросмотр персонажа не создают.</p>' +
+      '<a class="link" href="384-login.html">← Вернуться ко входу (#384)</a>' +
+    '</section>';
+  }
+
+  function successHtml() {
+    return '<div class="stub" role="group" aria-label="Результат создания персонажа">' +
+      '<div class="eyebrow">Готово · POST /characters</div>' +
+      '<h2>Добро пожаловать на Рейнеке</h2>' +
+      '<p class="hint">Персонаж создан; черновик сброшен. После подтверждения первый вход сразу даёт управление — начальный режим не выбирается.</p>' +
+      '<div class="card"><p class="hint">Дальше открывается «Мир»: карта острова и первые дела. Профиль персонажа живёт в #378.</p>' +
+        '<div class="actions"><a class="btn primary" href="378-profile.svg">Открыть профиль #378</a>' +
+        '<a class="btn" href="384-login.html">К входу #384</a></div></div>' +
+      '<p class="hint">Заглушка: полный мир в этом макете не рисуется.</p>' +
+    '</div>';
+  }
+
+  function loginStubHtml() {
+    return '<div class="stub" role="group" aria-label="Возврат ко входу #384">' +
+      '<div class="eyebrow">Возврат · #384</div>' +
+      '<h2>Вы вернулись ко входу</h2>' +
+      '<p class="hint">Черновик не подтверждён; персонаж не создан. Сессия входа и её условия не меняются.</p>' +
+      '<div class="actions"><a class="btn primary" href="384-login.html">Открыть #384 · вход</a>' +
+      '<button type="button" class="btn" data-act="resume">Продолжить создание</button></div>' +
+    '</div>';
+  }
+
+  function actionBar(mobile) {
+    if (S.state === "success") {
+      return '<div class="actionbar"><span class="draft-badge ok">Создан · мир открыт</span><span class="bar-note">Черновик сброшен; мир открывается сразу.</span><a class="btn primary" href="378-profile.svg">Профиль #378</a></div>';
+    }
+    if (S.state === "login") {
+      return '<div class="actionbar"><span class="draft-badge">Черновик · не подтверждён</span><span class="bar-note">Возврат ко входу не создаёт персонажа.</span><a class="btn primary" href="384-login.html">Открыть #384</a></div>';
+    }
+    var pending = S.state === "submitPending";
+    return '<div class="actionbar">' + draftBadge(mobile) +
+      '<span class="bar-note">Черновик и предпросмотр не создают героя · один POST /characters при подтверждении</span>' +
+      '<button type="button" class="btn primary" data-act="confirm"' + (pending ? " disabled" : "") + ">" +
+      (pending ? '<span class="spinner" aria-hidden="true"></span> Создаём…' : "Появиться на острове") + "</button></div>";
+  }
+
+  function desktopForm() {
+    return heroHtml(false) +
+      '<div class="col">' + aiCard() + whoCard() + characterCard() + '</div>' +
+      '<div class="col">' + lookCard() + previewCard() + '</div>' +
+      '<div class="col">' + bioCard() + outfitCard() + confirmCard() + '</div>';
+  }
+
+  function mobileForm() {
+    return heroHtml(true) + aiCard() + whoCard() + characterCard() + lookCard() + previewCard() + bioCard() + outfitCard() + confirmCard();
+  }
+
+  function creatorHtml(mobile) {
+    var label = mobile ? "Макет создания персонажа, mobile 390×844" : "Макет создания персонажа, desktop 1440×900";
+    var body;
+    if (S.state === "success") body = successHtml();
+    else if (S.state === "login") body = loginStubHtml();
+    else body = mobile ? mobileForm() : desktopForm();
+    return '<div class="creator ' + (mobile ? "m" : "d") + '" role="group" aria-label="' + label + '">' +
+      navHtml(mobile) +
+      '<div class="body">' + body + '</div>' +
+      actionBar(mobile) +
+    '</div>';
+  }
+
+  function render(focusSelector) {
+    var d = document.querySelector('[data-frame="desktop"]');
+    var m = document.querySelector('[data-frame="mobile"]');
+    if (d) d.innerHTML = creatorHtml(false);
+    if (m) m.innerHTML = creatorHtml(true);
+    if (announcer) announcer.textContent = "Состояние макета: " + (STATE_LABEL[S.state] || S.state) + ".";
+    if (S.state === "refused") {
+      Array.prototype.forEach.call(document.querySelectorAll('.creator.m .body'), function (b) {
+        b.scrollTop = b.scrollHeight;
+      });
+    }
+    if (focusSelector) {
+      var next = document.querySelector(focusSelector);
+      if (next && next.focus) next.focus();
+    }
+  }
+
+  function syncToolbar() {
+    stateButtons.forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-state") === S.state ? "true" : "false");
+    });
+    var step = "entry";
+    if (S.state === "invalid") step = "edit";
+    else if (["aiPending", "previewPending", "previewReady", "previewError", "aiError"].indexOf(S.state) >= 0) step = "preview";
+    else if (S.state === "submitPending") step = "confirm";
+    else if (S.state === "refused") step = "result";
+    else if (S.state === "success") step = "next";
+    else if (S.state === "login") step = "next";
+    Array.prototype.forEach.call(document.querySelectorAll(".flow-step"), function (li) {
+      if (li.getAttribute("data-step") === step) li.setAttribute("aria-current", "step");
+      else li.removeAttribute("aria-current");
+    });
+  }
+
+  function setState(state, opts) {
+    opts = opts || {};
+    S.state = state;
+    if (state !== "draft" && state !== "invalid") S.aiLocal = "";
+    syncToolbar();
+    render(opts.focus || null);
+  }
+
+  function assembleBio() {
+    var groups = ["Откуда", "Характер"];
+    var parts = [];
+    groups.forEach(function (g) {
+      var items = S.tags.filter(function (t) { return t.group === g; }).map(function (t) { return t.text; });
+      if (items.length) {
+        var joined = items.join(", ");
+        parts.push(joined.charAt(0).toUpperCase() + joined.slice(1));
+      }
+    });
+    return parts.length ? parts.join(". ") + "." : "";
+  }
+
+  function updateCounters(key, value) {
+    if (key === "looks") Array.prototype.forEach.call(document.querySelectorAll("[data-looks-counter]"), function (n) { n.textContent = value.length + "/500"; });
+    if (key === "clothing") Array.prototype.forEach.call(document.querySelectorAll("[data-clothing-counter]"), function (n) { n.textContent = value.length + "/500"; });
+    if (key === "bio") Array.prototype.forEach.call(document.querySelectorAll("[data-bio-counter]"), function (n) { n.textContent = value.length + "/2000"; });
+  }
+
+  document.addEventListener("input", function (ev) {
+    var el = ev.target && ev.target.closest ? ev.target.closest("[data-draft]") : null;
+    if (!el) return;
+    var key = el.getAttribute("data-draft");
+    S[key] = el.value;
+    updateCounters(key, el.value);
+    if (key === "idea" && S.aiLocal) {
+      S.aiLocal = "";
+      var err = document.querySelector("[data-ai-local]");
+      if (err) err.remove();
+    }
+  });
+
+  document.addEventListener("change", function (ev) {
+    var el = ev.target && ev.target.closest ? ev.target.closest("[data-draft]") : null;
+    if (!el) return;
+    S[el.getAttribute("data-draft")] = el.value;
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-act]") : null;
+    if (!el) return;
+    var act = el.getAttribute("data-act");
+    if (act === "back-login") setState("login");
+    else if (act === "resume") setState("draft", { focus: '.frame-desktop [data-draft="name"]' });
+    else if (act === "preview") setState("previewPending");
+    else if (act === "ai") {
+      if (!S.idea.trim()) {
+        S.aiLocal = "Сначала опишите персонажа — хотя бы одно предложение.";
+        render();
+      } else setState("aiPending");
+    } else if (act === "confirm") {
+      if (!S.name.trim()) setState("invalid", { focus: '.frame-desktop [data-draft="name"]' });
+      else setState("submitPending");
+    } else if (act === "assemble") {
+      S.bio = assembleBio();
+      Array.prototype.forEach.call(document.querySelectorAll('[data-draft="bio"]'), function (n) { n.value = S.bio; });
+      updateCounters("bio", S.bio);
+    }
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-chip]") : null;
+    if (!el) return;
+    if (el.getAttribute("data-chip") === "single") {
+      Array.prototype.forEach.call(el.parentElement.querySelectorAll('[data-chip="single"]'), function (c) { c.classList.remove("sel"); });
+      el.classList.add("sel");
+    } else el.classList.toggle("sel");
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-tag]") : null;
+    if (!el) return;
+    var text = el.getAttribute("data-tag");
+    var group = el.getAttribute("data-group");
+    var i = -1;
+    for (var k = 0; k < S.tags.length; k += 1) if (S.tags[k].text === text) { i = k; break; }
+    if (i >= 0) S.tags.splice(i, 1); else S.tags.push({ text: text, group: group });
+    el.classList.toggle("sel", i < 0);
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-flow]") : null;
+    if (!el) return;
+    setState(el.getAttribute("data-flow"));
+  });
+
+  stateButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setState(b.getAttribute("data-state")); });
+  });
+
+  codeSelect.addEventListener("change", function () {
+    S.refusal = codeSelect.value;
+    if (S.state === "refused") render();
+  });
+
+  document.getElementById("create-reset").addEventListener("click", function () {
+    codeSelect.value = "name_taken";
+    S.refusal = "name_taken";
+    S.name = ""; S.sex = "F"; S.age = "28";
+    S.looks = ""; S.bio = ""; S.idea = ""; S.clothing = ""; S.outfit = "auto";
+    S.tags = []; S.aiLocal = "";
+    setState("draft");
+  });
+
+  function measureFlag() {
+    var flag = document.querySelector(".concept-flag");
+    if (flag) document.documentElement.style.setProperty("--flag-h", flag.offsetHeight + "px");
+  }
+
+  fitFrames();
+  measureFlag();
+  window.addEventListener("resize", function () { fitFrames(); measureFlag(); });
+  if (typeof ResizeObserver === "function") {
+    var flag = document.querySelector(".concept-flag");
+    if (flag) new ResizeObserver(measureFlag).observe(flag);
+  }
+  syncToolbar();
+  render();
+})();
+</script>
+</body>
+</html>
