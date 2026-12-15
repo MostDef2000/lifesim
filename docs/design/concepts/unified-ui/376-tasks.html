@@ -1,0 +1,1319 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#376 · Дела — текущее дело, следующее и история — интерактивный handoff</title>
+<style>
+  :root {
+    --bg: #F3ECDF;
+    --panel: #FFF9EF;
+    --ink: #30271F;
+    --dim: #69594C;
+    --accent: #86551E;
+    --accent-hover: #6E4519;
+    --success: #42613E;
+    --warning: #805316;
+    --critical: #A13D32;
+    --border: rgba(48, 39, 31, 0.14);
+    --line: rgba(48, 39, 31, 0.12);
+    --focus: rgba(134, 85, 30, 0.45);
+    --warm: rgba(134, 85, 30, 0.12);
+    --shadow-panel: 0 12px 32px rgba(48, 39, 31, 0.16), 0 2px 8px rgba(48, 39, 31, 0.10);
+    --shadow-soft: 0 2px 8px rgba(48, 39, 31, 0.14);
+    --r-panel: 12px;
+    --r-control: 8px;
+    --s1: 4px;
+    --s2: 8px;
+    --s3: 12px;
+    --s4: 20px;
+    --s5: 28px;
+    --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: Georgia, "Times New Roman", serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font-body); }
+  h1, h2, h3, h4 { margin: 0; font-family: var(--font-head); font-weight: 400; line-height: 1.18; }
+  h1 { font-size: clamp(30px, 4vw, 44px); }
+  h2 { font-size: 30px; }
+  h3 { font-size: 22px; }
+  h4 { font-size: 17px; font-family: var(--font-body); font-weight: 700; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--warm); font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button, select, input[type="text"] {
+    min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: inherit; cursor: pointer;
+  }
+  input[type="text"] { cursor: text; }
+  button:hover { border-color: var(--accent); background: var(--warm); }
+  button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--focus); outline-offset: 2px;
+  }
+  button:disabled, input:disabled { opacity: 0.55; cursor: default; }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button[aria-pressed="true"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .concept-flag {
+    position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; gap: 8px 12px;
+    align-items: center; justify-content: center; padding: 8px 16px;
+    border-bottom: 1px solid rgba(161, 61, 50, 0.32); background: #F8E8DC; color: #6B2A22;
+    font-size: 13px; line-height: 1.35; text-align: center;
+  }
+  .concept-flag strong { letter-spacing: 0.02em; }
+
+  .sheet { width: min(1320px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+  .sheet-header { display: grid; gap: 20px; padding: 28px 0 24px; border-bottom: 1px solid var(--line); }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+  .lede { max-width: 84ch; color: var(--dim); font-size: 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 13px; }
+  .pill strong { color: var(--ink); font-weight: 600; }
+  .note { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 14px; }
+  .note strong { color: var(--ink); }
+  .note-critical { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .note-success { border-left-color: var(--success); background: rgba(66, 97, 62, 0.08); }
+  .note-warning { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+  .note a { color: var(--accent); }
+
+  .toolbar {
+    position: sticky; top: 44px; z-index: 40; display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; justify-content: space-between; margin: 20px 0; padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .toolbar-label { color: var(--dim); font-size: 13px; }
+  .toolbar button { padding: 8px 14px; font-size: 14px; }
+
+  .section { display: grid; gap: 12px; margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .section-head { display: grid; gap: 8px; max-width: 88ch; }
+  .section-head p { color: var(--dim); }
+  .section h3 { margin-top: 8px; }
+
+  .viewport-stage { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; width: 100%; overflow: auto; padding: 4px 0 8px; --scale: 1; }
+  .viewport-stage[data-view="desktop"] .frame-mobile,
+  .viewport-stage[data-view="mobile"] .frame-desktop { display: none; }
+  .viewport-stage[data-view="mobile"] { justify-content: center; }
+  .frame-wrap {
+    position: relative; flex: 0 0 auto; width: calc(var(--fw) * var(--scale)); height: calc(var(--fh) * var(--scale) + 22px);
+    overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--bg); box-shadow: var(--shadow-panel);
+  }
+  .frame-wrap.frame-desktop { --fw: 1440px; --fh: 900px; }
+  .frame-wrap.frame-mobile { --fw: 390px; --fh: 844px; }
+  .frame { width: var(--fw); height: var(--fh); overflow: hidden; transform: scale(var(--scale)); transform-origin: top left; background: var(--bg); }
+  .frame-slot { width: 100%; height: 100%; }
+  .frame-label { position: static; display: block; height: 22px; line-height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; pointer-events: none; }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .rule-card { display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .rule-card h3 { font-size: 20px; }
+  .rule-card ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; }
+  .rule-card .mini { color: var(--dim); font-size: 13px; }
+  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border); color: var(--dim); background: var(--bg); }
+  .tag-ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.1); }
+  .tag-bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .tag-warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; background: var(--panel); border-radius: var(--r-panel); overflow: hidden; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+  th { font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+  td code { white-space: normal; }
+
+  .flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .flow-step { display: grid; grid-template-columns: 32px 1fr; gap: 10px; align-content: start; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .flow-step[aria-current="step"] { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(134, 85, 30, 0.18); }
+  .flow-num { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--warm); color: var(--accent); font-weight: 700; }
+  .flow-body { display: grid; gap: 4px; }
+  .flow-body b { font-size: 15px; }
+  .flow-body > span { color: var(--dim); font-size: 13px; }
+  .flow-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .flow-actions button { min-height: 44px; padding: 6px 12px; font-size: 13px; }
+
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .footer { display: grid; gap: 6px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+  .footer strong { color: var(--ink); }
+
+  /* =====================================================================
+     Simulated game shell inside the fixed frames (#364 semantics).
+     Desktop: brand + 9-item rail; mobile: context header + 9-item dock.
+     ===================================================================== */
+  .app { width: 100%; height: 100%; display: grid; grid-template-columns: 270px minmax(0, 1fr); grid-template-rows: 88px minmax(0, 1fr); background: var(--bg); color: var(--ink); overflow: hidden; }
+  .app a { color: var(--accent); }
+  .app .brand { grid-column: 1; grid-row: 1; display: grid; align-content: center; gap: 2px; padding: 0 20px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .brand b { font-family: var(--font-head); font-size: 24px; font-weight: 400; }
+  .app .brand span { color: var(--dim); font-size: 11px; }
+  .app .top { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .ctx { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .app .avatar { display: grid; place-items: center; flex: 0 0 auto; width: 44px; height: 44px; border-radius: 50%; background: var(--warm); color: var(--accent); font-size: 13px; font-weight: 700; }
+  .app .who { display: grid; line-height: 1.25; min-width: 0; }
+  .app .who b { font-size: 15px; }
+  .app .who span { color: var(--dim); font-size: 12px; }
+  .app .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; justify-content: flex-end; }
+  .app .meta span { padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; color: var(--dim); background: var(--bg); white-space: nowrap; }
+  .app .meta .hud { color: var(--accent); border-color: rgba(134, 85, 30, 0.35); background: var(--warm); }
+  .app .meta .hud.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.08); }
+  .app .meta .hud.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.08); }
+  .app .rail { grid-column: 1; grid-row: 2; display: grid; align-content: start; gap: 2px; padding: 10px; border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
+  .app .rail button { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--dim); font: inherit; font-size: 14px; text-align: left; }
+  .app .rail button:hover { background: var(--warm); }
+  .app .rail button[aria-current="page"] { background: var(--warm); color: var(--accent); font-weight: 700; box-shadow: inset 3px 0 0 var(--accent); }
+  .app .rail .ico { width: 22px; text-align: center; font-size: 16px; }
+  .app .main { grid-column: 2; grid-row: 2; min-width: 0; overflow: auto; display: grid; gap: 12px; align-content: start; padding: 16px 24px 24px; scrollbar-width: thin; scrollbar-color: rgba(48, 39, 31, 0.28) transparent; }
+  .app .main::-webkit-scrollbar { width: 8px; }
+  .app .main::-webkit-scrollbar-thumb { background: rgba(48, 39, 31, 0.24); border-radius: 999px; }
+  .app .dock { display: none; }
+  .app button { min-height: 44px; }
+
+  .app.m { grid-template-columns: 1fr; grid-template-rows: 84px minmax(0, 1fr) 96px; }
+  .app.m .brand, .app.m .rail { display: none; }
+  .app.m .top { grid-column: 1; grid-row: 1; padding: 8px 14px; border-right: 0; }
+  .app.m .avatar { width: 38px; height: 38px; font-size: 12px; }
+  .app.m .who b { font-size: 14px; }
+  .app.m .who span { font-size: 11px; }
+  .app.m .meta { display: none; }
+  .app.m .main { grid-column: 1; grid-row: 2; padding: 10px 12px 14px; gap: 8px; }
+  .app.m .dock { grid-column: 1; grid-row: 3; display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); align-items: center; padding: 4px 6px; border-top: 1px solid var(--line); background: var(--panel); }
+  .app.m .dock button { grid-column: span 2; display: grid; justify-items: center; gap: 2px; min-height: 44px; padding: 2px; border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 11px; line-height: 1.05; text-align: center; white-space: nowrap; hyphens: none; }
+  .app.m .dock button:nth-child(6) { grid-column: 2 / span 2; }
+  .app.m .dock button span:last-child { white-space: nowrap; hyphens: none; }
+  .app.m .dock button:hover { background: var(--warm); }
+  .app.m .dock button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+  .app.m .dock .ico { font-size: 15px; }
+
+  /* Narrow-frame containment: grid children shrink, long labels wrap. */
+  .app .tasks-grid > *, .app .col > *, .app .panel > * { min-width: 0; }
+  .app .chip, .app .badge, .app .t-body, .app .opp b, .app .opp span, .app .hist li,
+  .app .status-line, .app .state-line, .app .kv dd, .app .micro, .app .hint-box { overflow-wrap: anywhere; }
+
+  /* ---------- route head / HUD ---------- */
+  .app .route-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 4px 12px; }
+  .app .route-head h2 { font-size: 30px; }
+  .app .route-head p { color: var(--dim); font-size: 12px; }
+  .app .route-head .badge { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 11px; white-space: nowrap; }
+  .app .eyebrow { font-size: 11px; letter-spacing: 0.08em; }
+
+  .app .hud-row { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; color: var(--dim); font-size: 11px; }
+  .app .hud-row .hchip { padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); white-space: nowrap; }
+  .app .hud-row .hchip b { color: var(--ink); font-weight: 600; }
+  .app .hud-row .hchip.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); }
+  .app .hud-row .hchip.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); }
+
+  /* ---------- layout ---------- */
+  .app .tasks-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 12px; align-items: start; }
+  .app .col { display: grid; gap: 10px; align-content: start; min-width: 0; }
+  .app.m .tasks-grid { grid-template-columns: 1fr; }
+  .app .panel h3 { font-size: 20px; }
+
+  .app .panel { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); box-shadow: var(--shadow-soft); }
+  .app .panel > h4 { margin: 0 0 8px; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+  .app .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+  .app .panel-head h4 { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+  .app .mini-btn { min-height: 44px; padding: 4px 10px; font-size: 11px; }
+
+  /* ---------- current deal ---------- */
+  .app .src-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--dim); font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .app .src-chip::before { content: ""; flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .app .src-chip.offline { border-style: dashed; }
+  .app .src-chip.offline::before { background: var(--dim); }
+  .app .quiet-chip { padding: 2px 8px; border: 1px dashed var(--border); border-radius: 999px; color: var(--dim); font-size: 11px; white-space: nowrap; }
+
+  .app .state-line { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 12px; font-weight: 600; line-height: 1.4; }
+  .app .state-line .dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .app .state-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .state-line.warn { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); color: var(--warning); }
+  .app .state-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+
+  .app .scale { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin-top: 8px; }
+  .app .scale span { padding: 4px 6px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--dim); font-size: 11px; text-align: center; }
+  .app .scale span.done { border-color: rgba(66, 97, 62, 0.3); color: var(--success); }
+  .app .scale span.on { border-color: var(--accent); background: var(--warm); color: var(--accent); font-weight: 700; }
+  .app .scale span.term { grid-column: 1 / -1; border-style: dashed; }
+
+  .app .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; margin: 8px 0 0; font-size: 11px; }
+  .app .kv dt { color: var(--dim); }
+  .app .kv dd { margin: 0; }
+
+  .app .link-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .app .link-row .btn { flex: 1 1 auto; }
+  .app .linkbtn { min-height: 44px; padding: 4px 8px; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 12px; text-decoration: underline; text-underline-offset: 2px; text-align: left; }
+  .app .linkbtn:hover { background: var(--warm); border-radius: 6px; }
+
+  /* ---------- list rows ---------- */
+  .app .t-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .app .t-item { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+  .app .t-item.current { border-color: rgba(134, 85, 30, 0.45); box-shadow: inset 3px 0 0 var(--accent); }
+  .app .t-mark { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  .app .t-mark.ok { background: var(--success); }
+  .app .t-mark.warn { background: var(--warning); }
+  .app .t-mark.bad { background: var(--critical); }
+  .app .t-body { display: grid; gap: 1px; line-height: 1.3; }
+  .app .t-body b { font-size: 12px; }
+  .app .t-body span { color: var(--dim); font-size: 11px; }
+  .app .t-open { min-height: 44px; padding: 4px 8px; font-size: 11px; }
+
+  .app .opp-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .app .opp { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+  .app .opp b { display: block; font-size: 12px; }
+  .app .opp span { display: block; color: var(--dim); font-size: 11px; line-height: 1.35; }
+  .app .opp .t-open { white-space: nowrap; }
+
+  .app .hist { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .app .hist li { display: grid; grid-template-columns: 8px minmax(0, 1fr); gap: 8px; align-items: baseline; color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .hist b { color: var(--ink); font-weight: 600; }
+  .app .hist .h-mark { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
+  .app .hist .h-mark.warn { background: var(--warning); }
+  .app .hist .h-mark.bad { background: var(--critical); }
+  .app .hist .h-mark.mute { background: var(--dim); }
+
+  .app .empty-line { padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .empty-line b { color: var(--ink); }
+  .app .empty-line .linkbtn { min-height: 44px; }
+
+  /* ---------- right column ---------- */
+  .app .rel-row { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 6px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); }
+  .app .rel-row:last-of-type { border-bottom: 0; }
+  .app .rel-row > span { color: var(--dim); font-size: 11px; }
+  .app .rel-row .linkbtn { padding-left: 0; }
+
+  .app .legend ul { margin: 0; padding-left: 16px; display: grid; gap: 4px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .legend b { color: var(--ink); }
+
+  .app .needs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .app .need { padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 11px; }
+  .app .need b { display: block; color: var(--dim); font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+  .app .need span { font-size: 14px; font-variant-numeric: tabular-nums; }
+  .app .need .bar { height: 4px; margin-top: 4px; border-radius: 999px; background: rgba(48, 39, 31, 0.12); overflow: hidden; }
+  .app .need .bar i { display: block; height: 100%; border-radius: 999px; background: var(--success); }
+  .app .need.warn .bar i { background: var(--warning); }
+  .app .need.bad .bar i { background: var(--critical); }
+
+  /* ---------- detail / destination ---------- */
+  .app .detail, .app .dest { max-width: 760px; }
+  .app .hint-box { margin-top: 8px; padding: 8px 10px; border: 1px dashed rgba(128, 83, 22, 0.5); border-radius: 8px; color: var(--warning); font-size: 11px; line-height: 1.45; }
+
+  /* ---------- status / buttons / misc ---------- */
+  .app .status-line { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .status-line:empty { display: none; }
+  .app .status-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .status-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+  .app .status-line.warn { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); color: var(--warning); }
+
+  .app .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; text-align: center; }
+  .app .btn:hover { border-color: var(--accent); background: var(--warm); }
+  .app .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
+  .app .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .app .btn.ghost { border-style: dashed; color: var(--accent); }
+
+  .app .micro { margin: 8px 0 0; color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .micro strong { color: var(--ink); }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+  @media (max-width: 720px) {
+    table, thead, tbody, tr, th, td { display: block; width: 100%; }
+    thead { display: none; }
+    tr { margin-bottom: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
+    td { border-bottom: 0; padding: 4px 6px; }
+    td::before { content: attr(data-label) ": "; color: var(--dim); font-weight: 700; }
+  }
+</style>
+</head>
+<body>
+<div class="concept-flag" role="note">
+  <strong>ДИЗАЙН-МАКЕТ · #376 · НЕ PRODUCTION-КОД И НЕ ИГРОВОЙ ФАКТ</strong>
+  <span>ПРЕДВАРИТЕЛЬНЫЙ КОНЦЕПТ, НЕ УТВЕРЖДЁННЫЙ PRODUCTION-АССЕТ · §18/§27/§27.1 · приёмка владельцем отдельно</span>
+</div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div class="eyebrow">#376 · Дела · волна 3 · внутри игровой оболочки</div>
+    <h1>Текущее дело главное, следующее рядом, история коротко</h1>
+    <p class="lede">
+      Экран <code>#/tasks</code> в общей оболочке «Тёплый вечер»: игрок отличает принятое поручение
+      от выполняемого и завершённого, видит источник действия, изучает доступные возможности
+      и короткую историю, переходит к связанному месту или цели — без исполнения действия.
+      Принятие никогда не показывается как результат; при отсутствии игрока жизнь продолжается,
+      а в активной сессии новые пожелания не запускают задачи без согласия. Переключателя режима нет (#396/#397).
+    </p>
+    <div class="meta-row">
+      <span class="pill"><strong>Канон:</strong> §18, §27, §27.1</span>
+      <span class="pill"><strong>Компоненты:</strong> #363</span>
+      <span class="pill"><strong>Навигация:</strong> #364</span>
+      <span class="pill"><strong>Семантика:</strong> #397</span>
+      <span class="pill"><strong>Механика:</strong> #396</span>
+      <span class="pill"><strong>Атлас:</strong> #390</span>
+      <span class="pill"><strong>Борд v1:</strong> 376-tasks.svg · не изменяется</span>
+    </div>
+    <div class="note">
+      <strong>Граница артефакта.</strong> Это design handoff, не production-код и не игровой факт.
+      Макет не меняет симуляцию, API, БД, экономику, роли, auth или другие экраны и не закрывает #376.
+      Имена, значения, статусы и причины условны. Раздел #396 имеет приоритет над старыми формулировками
+      режимов: AUTONOMOUS / GUIDED / DIRECT не используются. Концепт-борд v1 <code>376-tasks.svg</code>
+      остаётся бордом, не редактируется и не заменяется этим файлом.
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Управление просмотром макета">
+    <div class="toolbar-group" data-group="view">
+      <span class="toolbar-label">Композиция:</span>
+      <button type="button" data-view="desktop" aria-pressed="false">Desktop 1440×900</button>
+      <button type="button" data-view="mobile" aria-pressed="false">Mobile 390×844</button>
+      <button type="button" data-view="both" aria-pressed="true">Оба рядом</button>
+    </div>
+    <div class="toolbar-group" data-group="source">
+      <span class="toolbar-label">Источник дела:</span>
+      <button type="button" data-source="player" aria-pressed="false">Своя команда</button>
+      <button type="button" data-source="wish" aria-pressed="true">Принятое пожелание</button>
+      <button type="button" data-source="goal" aria-pressed="false">Для цели</button>
+      <button type="button" data-source="offline" aria-pressed="false">Самостоятельное до входа</button>
+    </div>
+    <div class="toolbar-group" data-group="state">
+      <span class="toolbar-label">Состояние дела:</span>
+      <button type="button" data-state="empty" aria-pressed="false">Пусто</button>
+      <button type="button" data-state="accepted" aria-pressed="false">Принято</button>
+      <button type="button" data-state="active" aria-pressed="true">Активно</button>
+      <button type="button" data-state="completed" aria-pressed="false">Завершено</button>
+      <button type="button" data-state="cancelled" aria-pressed="false">Отменено</button>
+      <button type="button" data-state="refused" aria-pressed="false">Отказ</button>
+      <button type="button" data-state="unknown" aria-pressed="false">Неизвестно</button>
+      <button type="button" data-state="error" aria-pressed="false">Ошибка</button>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" id="tasks-reset">Сбросить демо</button>
+    </div>
+  </div>
+
+  <p class="sr-only" aria-live="polite" data-announcer></p>
+
+  <section class="section" id="screen">
+    <div class="section-head">
+      <h2>Экран</h2>
+      <p>
+        Desktop 1440×900 и mobile 390×844 в одном листе, внутри оболочки #364: девять пунктов
+        навигации, «Дела» активен как <code>#/tasks</code>, контекст героя и HUD мира в шапке.
+        Тулбар переключает все состояния §7 и источник текущего дела; кнопки внутри макета
+        имитируют ответ мира: сеть и сервер не вызываются.
+      </p>
+    </div>
+    <div class="viewport-stage" data-view="both" id="viewport-stage">
+      <div class="frame-wrap frame-desktop">
+        <span class="frame-label">DESKTOP · 1440×900 · логический размер</span>
+        <div class="frame"><div class="frame-slot" data-frame="desktop"></div></div>
+      </div>
+      <div class="frame-wrap frame-mobile">
+        <span class="frame-label">MOBILE · 390×844</span>
+        <div class="frame"><div class="frame-slot" data-frame="mobile"></div></div>
+      </div>
+    </div>
+    <div class="note note-critical">
+      <strong>Главное правило.</strong> Принятие ≠ выполнение: «принято» значит лишь созданное
+      запланированное дело, а не результат. Ссылка на место или цель только открывает контекст:
+      она не запускает и не завершает дело. История — короткие итоги дел, не лента событий.
+      Отсутствие данных показывается честно, а не угадывается.
+    </div>
+  </section>
+
+  <section class="section" id="atlas">
+    <div class="section-head">
+      <h2>Кликабельный фрагмент для атласа #390</h2>
+      <p>
+        Открыть дела → выбрать дело → переход к месту/цели или назад → возврат к исходному
+        контексту. Клик по шагу переводит макет в соответствующее состояние: это узлы фрагмента
+        для общего атласа, а не настоящий сервер и не выполнение действий.
+      </p>
+    </div>
+    <ol class="flow" aria-label="Сценарий экрана «Дела»">
+      <li class="flow-step" data-step="open">
+        <span class="flow-num" aria-hidden="true">1</span>
+        <div class="flow-body">
+          <b>Открыть дела</b>
+          <span>Текущее дело, следующее и короткая история в одном экране; «Дела» активен в оболочке.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="open">Показать экран</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="select">
+        <span class="flow-num" aria-hidden="true">2</span>
+        <div class="flow-body">
+          <b>Выбрать дело</b>
+          <span>Открыть дело из списка: фильтр списка и выбранная запись сохраняются.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="select">Выбрать первое дело</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="navigate">
+        <span class="flow-num" aria-hidden="true">3</span>
+        <div class="flow-body">
+          <b>Переход к месту/цели или назад</b>
+          <span>Ссылка ведёт в контекст места или цели; дело не запускается и не завершается.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="place">К месту: Пекарня</button>
+            <button type="button" data-flow="goal">К цели</button>
+            <button type="button" data-flow="back">Назад к списку</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="return">
+        <span class="flow-num" aria-hidden="true">4</span>
+        <div class="flow-body">
+          <b>Возврат к исходному контексту</b>
+          <span>Тот же фильтр, то же выбранное дело; ничего не исполнено и не создано.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="return">Вернуться</button>
+          </div>
+        </div>
+      </li>
+    </ol>
+    <div class="note note-warning">
+      <strong>Граница фрагмента.</strong> Фрагмент не меняет мир, не двигает героя и не выполняет
+      действий: переход только открывает контекст. Полный контекст:
+      <a href="364-navigation.html">#364 навигация</a> ·
+      <a href="378-profile.html">#378 профиль</a> ·
+      <a href="402-thoughts.html">#402 мысли</a> ·
+      статический борд <a href="376-tasks.svg">376-tasks.svg</a>.
+    </div>
+  </section>
+
+  <section class="section" id="matrix">
+    <div class="section-head">
+      <h2>Матрица состояний</h2>
+      <p>Восемь состояний §7 issue #376 и честные ответы макета. Статусы берутся из серверного read model (#304), а не вычисляются клиентом.</p>
+    </div>
+    <table>
+      <thead><tr><th>Состояние</th><th>Что видит игрок</th><th>Что можно</th><th>Честный выход</th></tr></thead>
+      <tbody>
+        <tr>
+          <td data-label="Состояние">Пусто (<code>empty</code>)</td>
+          <td data-label="Что видит игрок">«Сейчас нет активного дела», «Ничего не запланировано», «История пуста»; возможности или «желание не задано»</td>
+          <td data-label="Что можно">открыть «Цель», изучить возможности, отдать свою команду</td>
+          <td data-label="Выход">→ дело появится только после согласия или своей команды</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Принято (<code>accepted</code>)</td>
+          <td data-label="Что видит игрок">«Принято · запланировано, ещё не начато», источник дела, шкала на первом шаге; «принятие не равно результату»</td>
+          <td data-label="Что можно">перейти к месту/цели, посмотреть следующее, открыть дело</td>
+          <td data-label="Выход">→ активно / отменено / отказ</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Активно (<code>active</code>)</td>
+          <td data-label="Что видит игрок">«Активно · выполняется», плановое окончание по оценке сервера, источник</td>
+          <td data-label="Что можно">перейти к месту/цели, открыть следующее</td>
+          <td data-label="Выход">→ завершено / отменено / отказ</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Завершено (<code>completed</code>)</td>
+          <td data-label="Что видит игрок">«Завершено · выполнена в 08:12», терминальный статус, запись в короткой истории</td>
+          <td data-label="Что можно">перейти к цели/месту, прочитать историю</td>
+          <td data-label="Выход">→ терминальное: новое дело само не создаётся</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Отменено (<code>cancelled</code>)</td>
+          <td data-label="Что видит игрок">«Отменено · статус: отменена»; причина сервером не указана</td>
+          <td data-label="Что можно">перейти к месту/цели</td>
+          <td data-label="Выход">→ терминальное; не выдаётся за успех</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Отказ (<code>refused</code>)</td>
+          <td data-label="Что видит игрок">«Отказ · дело не создано», причина «герой занят (busy)»; принятие не показано результатом</td>
+          <td data-label="Что можно">перейти к цели/месту, дождаться освобождения героя</td>
+          <td data-label="Выход">→ ничего не создано; повторение только по новому согласию</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Неизвестно (<code>unknown</code>)</td>
+          <td data-label="Что видит игрок">«Ответ мира не подтверждён», последнее подтверждение 08:01, «не повторяйте вслепую»</td>
+          <td data-label="Что можно">прочитать историю, проверить связь вне макета</td>
+          <td data-label="Выход">→ после восстановления связи новая проверка, не слепой повтор</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Ошибка (<code>error</code>)</td>
+          <td data-label="Что видит игрок">«Не удалось загрузить дела»; вымышленные данные не подставляются</td>
+          <td data-label="Что можно">явная кнопка «Повторить загрузку»</td>
+          <td data-label="Выход">→ повторная загрузка или честная ошибка снова</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Переключатель режима</td>
+          <td data-label="Что видит игрок"><span class="tag tag-bad">отсутствует</span> никакой кнопки AUTONOMOUS / GUIDED / DIRECT</td>
+          <td data-label="Что можно">источник дела показан чипом, а не режимом</td>
+          <td data-label="Выход">снят решением #396/#397</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Подтверждённые статусы и причины</h3>
+    <table>
+      <thead><tr><th>Состояние §7</th><th>Подтверждённый статус (#304)</th><th>Примечание</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Состояние">Принято</td><td data-label="Статус"><code>planned</code> / <code>queued</code> — «запланирована» / «в очереди»</td><td data-label="Примечание">принятое пожелание создаёт запланированное дело, но не результат</td></tr>
+        <tr><td data-label="Состояние">Активно</td><td data-label="Статус"><code>active</code> — «активна»</td><td data-label="Примечание">в очереди может быть только одно активное дело героя</td></tr>
+        <tr><td data-label="Состояние">Завершено</td><td data-label="Статус"><code>completed</code> — «выполнена»</td><td data-label="Примечание">время окончания приходит с сервера</td></tr>
+        <tr><td data-label="Состояние">Отменено</td><td data-label="Статус"><code>cancelled</code> — «отменена»</td><td data-label="Примечание">терминальное состояние, а не успех</td></tr>
+        <tr><td data-label="Состояние">Отказ</td><td data-label="Статус"><code>failed</code> — «провалена»; недоступное пожелание — <code>unavailable</code></td><td data-label="Примечание">причина показывается отдельно и как есть (#295)</td></tr>
+        <tr><td data-label="Состояние">Неизвестно</td><td data-label="Статус">устаревший/неподтверждённый статус, например <code>STARTED</code> — «начата»</td><td data-label="Примечание">экран не угадывает и не переименовывает статус в успех</td></tr>
+        <tr><td data-label="Состояние">Ошибка</td><td data-label="Статус">строки нет: загрузка не удалась</td><td data-label="Примечание">явный retry вместо мёртвого «Загрузка…»</td></tr>
+        <tr><td data-label="Состояние">Пусто</td><td data-label="Статус">строк нет: пустые состояния</td><td data-label="Примечание">«Нет активных задач», «История пуста», «Пока нет возможностей»</td></tr>
+        <tr><td data-label="Состояние">Источник</td><td data-label="Статус"><code>TASK_SOURCE_RU</code>: player/user «игрок», utility «система», ai «ИИ», need «потребность», goal «цель»</td><td data-label="Примечание">«принятое пожелание» и «самостоятельное до входа» — design input #396/#397, не новый серверный код</td></tr>
+        <tr><td data-label="Состояние">Причина отказа</td><td data-label="Статус">«герой занят» (<code>busy</code>), «устарело», «недоступно»</td><td data-label="Примечание">свободный текст сервера показывается как есть (#295)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Границы честности</h3>
+    <table>
+      <thead><tr><th>Правило</th><th>Как показано в макете</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Правило">Принятие ≠ результат</td><td data-label="Как показано">в «принято» статус «запланирована», а не «выполнена»; возможен последующий отказ</td></tr>
+        <tr><td data-label="Правило">Ссылка не исполняет</td><td data-label="Как показано">«К месту» / «К цели» открывают контекст; дело остаётся тем же и не запускается</td></tr>
+        <tr><td data-label="Правило">История не лента событий</td><td data-label="Как показано">короткие итоги дел со статусом; полная лента — отдельный «Журнал событий»</td></tr>
+        <tr><td data-label="Правило">Оценка, не отсчёт</td><td data-label="Как показано">«Плановое окончание по оценке сервера», без процентов и таймера (#304)</td></tr>
+        <tr><td data-label="Правило">Нет данных = нет данных</td><td data-label="Как показано">«неизвестно» и «ошибка» без вымышленных строк; последнее подтверждение указано</td></tr>
+        <tr><td data-label="Правило">Инициатива у игрока</td><td data-label="Как показано">новые пожелания не запускают задачи в активной сессии без согласия; без режима управления</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="components">
+    <div class="section-head">
+      <h2>Использование компонентов #363</h2>
+      <p>Каждый элемент опирается на токены и правила из <code>363-design-tokens.md</code>, без новой палитры.</p>
+    </div>
+    <table>
+      <thead><tr><th>Компонент</th><th>Где в макете</th><th>Токены и правила #363</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Компонент">Оболочка игры</td><td data-label="Где">рейл из девяти пунктов (desktop), dock (mobile), шапка контекста и HUD</td><td data-label="Токены"><code>--game-bg</code>, <code>--game-panel</code>, <code>--game-border</code>; активный пункт <code>--game-warm</code> + <code>--game-accent</code>; цель ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Карточка текущего дела</td><td data-label="Где">первая и главная карточка колонки</td><td data-label="Токены"><code>--game-panel</code>, радиус 12, soft-тень; один primary-объект, не россыпь карточек</td></tr>
+        <tr><td data-label="Компонент">Чип источника</td><td data-label="Где">«своя команда» / «принятое пожелание» / «для цели» / «самостоятельное до входа»</td><td data-label="Токены"><code>--game-bg</code>, <code>--game-border</code>, точка <code>--game-accent</code>; текст 11px, смысл не только цветом</td></tr>
+        <tr><td data-label="Компонент">Строка подтверждённого статуса</td><td data-label="Где">принято / активно / завершено / отменено / отказ / неизвестно / ошибка</td><td data-label="Токены"><code>--game-success</code> / <code>--game-warning</code> / <code>--game-critical</code> + заливка 7%; <code>role="status"</code> / <code>role="alert"</code></td></tr>
+        <tr><td data-label="Компонент">Шкала дела</td><td data-label="Где">принято → активно → завершено</td><td data-label="Токены">шаг «сейчас» <code>--game-warm</code> + <code>--game-accent</code>, пройденный <code>--game-success</code>; подписи текстом, не только цветом</td></tr>
+        <tr><td data-label="Компонент">Блок «Следующее»</td><td data-label="Где">под текущим делом</td><td data-label="Токены"><code>--game-bg</code> строка, <code>--game-border</code>, радиус 8; статус точкой и текстом</td></tr>
+        <tr><td data-label="Компонент">Возможность</td><td data-label="Где">список предложений желания/цели</td><td data-label="Токены"><code>--game-panel</code>, <code>--game-border</code>; ссылка <code>--game-accent</code>; ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Короткая история</td><td data-label="Где">вторичный блок внизу колонки</td><td data-label="Токены">11px, <code>--game-dim</code>; маркер <code>--game-success</code> / <code>--game-critical</code>; не лента событий</td></tr>
+        <tr><td data-label="Компонент">Ссылка «место» / «цель»</td><td data-label="Где">карточка дела и блок «Связанное»</td><td data-label="Токены"><code>--game-accent</code>, подчёркивание, 44px; в production ведёт на <code>#/location/:id</code> / <code>#/desire</code>, не исполняет</td></tr>
+        <tr><td data-label="Компонент">Пустое / неизвестное / ошибочное</td><td data-label="Где">карточки и статус-строки</td><td data-label="Токены">пунктир <code>--game-border</code> для пустого; <code>--game-warning</code> / <code>--game-critical</code> для неизвестного и ошибки; retry-кнопка 44px</td></tr>
+        <tr><td data-label="Компонент">HUD героя</td><td data-label="Где">правая колонка: потребности</td><td data-label="Токены">плитки <code>--game-bg</code>, числа tabular-nums, полоса <code>--game-success</code> / <code>--game-warning</code> / <code>--game-critical</code></td></tr>
+        <tr><td data-label="Компонент">Focus ring</td><td data-label="Где">все кнопки и ссылки тулбара и кадра</td><td data-label="Токены"><code>:focus-visible</code>, 2px <code>--game-focus</code>, offset 2</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      <strong>Только существующий язык.</strong> Палитра, типографика, радиусы и цели взяты из
+      §27/§27.1 и #363; новых цветов и «геймифицированных» бейджей нет. Значения, имена и причины
+      в кадре условны и подписаны как данные.
+    </div>
+  </section>
+
+  <section class="section" id="capabilities">
+    <div class="section-head">
+      <h2>Существующие возможности и границы</h2>
+      <p>Только то, что уже есть в механике и оболочке, и то, что макет намеренно не делает.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Существует <span class="tag tag-ok">real</span></h3>
+        <ul>
+          <li>экран <code>#/tasks</code> в оболочке #364: активные и запланированные задачи, история терминальных;</li>
+          <li>статус, тип, источник, плановое окончание по оценке сервера, время завершения и причина в строке задачи (#304);</li>
+          <li>«Показать на карте» для задачи с известной локацией;</li>
+          <li>возможности из планировщика желания с явными пустыми состояниями и ссылкой на экран «Цель»;</li>
+          <li>блок ближней цели отдельно от долгосрочного желания;</li>
+          <li>явный retry при неудачной загрузке вместо мёртвого «Загрузка…»;</li>
+          <li>терминальные статусы приходят из read model: клиент не считает прогресс сам.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Предлагает макет <span class="tag tag-warn">design</span></h3>
+        <ul>
+          <li>карточка текущего дела с чипом источника и подтверждённым статусом;</li>
+          <li>визуальная шкала «принято → активно → завершено»;</li>
+          <li>блок «Следующее» и короткая история, явно не лента событий;</li>
+          <li>ссылки «К месту» / «К цели», которые только открывают контекст;</li>
+          <li>все восемь состояний §7, включая «неизвестно» и «ошибка»;</li>
+          <li>легенда источников и компактный HUD героя;</li>
+          <li>матрица состояний и кликабельный фрагмент атласа.</li>
+          <li class="mini">Композиция текущего экрана в production проще: новые блоки реализуются отдельно.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не добавляется <span class="tag tag-bad">boundary</span></h3>
+        <ul>
+          <li>никакого переключателя режима управления (#396/#397);</li>
+          <li>никаких новых действий, экономики, географии, ролей или API;</li>
+          <li>принятие не показывается как результат, отказ не показывается успехом;</li>
+          <li>история не дублирует ленту событий;</li>
+          <li>никакого выдуманного прогресса, процентов или обратного отсчёта;</li>
+          <li>ссылка не запускает и не завершает дело;</li>
+          <li>никаких скрытых данных NPC или чужих дел.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Семантика #396/#397 <span class="tag">design input</span></h3>
+        <ul>
+          <li>источник действия различается: самостоятельное до входа, команда игрока, принятое пожелание, действие ради цели;</li>
+          <li>принятие пожелания — явная команда владельца с повторной валидацией, а не результат;</li>
+          <li>продолжение и прерывание дела — по контракту #397;</li>
+          <li>когда игрока нет, жизнь героя продолжается;</li>
+          <li>в активной сессии новые пожелания не запускают задачи без согласия;</li>
+          <li>Wish и краткосрочная CharacterGoal — разные сущности.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-success">
+      <strong>Пример приёмки (Gherkin).</strong> Дано: дело «Отнести хлеб в пекарню» активно.
+      Когда игрок нажимает ссылку «К месту: Пекарня», тогда открывается контекст места, а дело
+      остаётся активным и не завершается. Дано: пожелание принято. Когда экран показывает дело,
+      тогда статус «запланирована», а не «выполнена», и видно, что возможен последующий отказ.
+      Дано: история дел пуста. Когда открыт «Журнал событий», тогда это отдельный экран ленты,
+      а не история дел. Дано: сервер не ответил. Когда открыт экран, тогда видно «неизвестно»
+      или «ошибка» с честным retry, без вымышленных задач.
+    </div>
+  </section>
+
+  <section class="section" id="handoff">
+    <div class="section-head">
+      <h2>Design handoff: что фиксирует макет и что реализует production</h2>
+      <p>Утверждение дизайна не равно приёмке реализации и не закрывает issue.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Этот handoff фиксирует <span class="tag tag-ok">design</span></h3>
+        <ul>
+          <li>композицию desktop 1440×900 и mobile 390×844 в оболочке #364;</li>
+          <li>иерархию: текущее дело главное, следующее рядом, история вторична;</li>
+          <li>чип источника у текущего дела и шкалу «принято → активно → завершено»;</li>
+          <li>восемь состояний §7 и их честные формулировки;</li>
+          <li>переходы к месту/цели, которые ничего не исполняют, и возврат к исходному контексту;</li>
+          <li>границы: 44×44, видимый focus, 11px-пол, reduced motion.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Production реализует отдельно <span class="tag tag-warn">impl</span></h3>
+        <ul>
+          <li>read model текущего, следующего и короткой истории из существующих ручек задач, целей и возможностей;</li>
+          <li>человеческие подписи источников поверх существующих кодов (<code>TASK_SOURCE_RU</code>);</li>
+          <li>отображение статусов и причин без переименования их в успех;</li>
+          <li>маршруты к месту и цели из карточки дела и сохранение контекста возврата;</li>
+          <li>честные неизвестно/ошибка и retry;</li>
+          <li>тесты, keyboard/focus и a11y-проверка в браузере на реальных данных.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не в этом артефакте <span class="tag tag-bad">scope</span></h3>
+        <ul>
+          <li>production-код, тесты, specs и другие борды;</li>
+          <li>backend, симуляция, новые действия, география, экономика;</li>
+          <li>изменение механики #396/#397 или их контрактов;</li>
+          <li>переключатель режимов и любые его состояния;</li>
+          <li>правка <code>376-tasks.svg</code>, <code>402-*</code>, <code>403-*</code> или README каталога;</li>
+          <li>визуальная приёмка владельцем и закрытие #376.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Доступность <span class="tag">a11y</span></h3>
+        <ul>
+          <li>все действия и ссылки семантические, ≥ 44×44;</li>
+          <li>видимый <code>:focus-visible</code> на кнопках и ссылках тулбара и кадра;</li>
+          <li>статусы через <code>role="status"</code> / <code>role="alert"</code>; состояние не только цветом;</li>
+          <li>не меньше 11px для подписей, включая dock и чипы;</li>
+          <li>клавиатурный путь: тулбар → текущее дело → «К месту» / «К цели» → возврат; без модального слоя и Esc-ловушек;</li>
+          <li><code>prefers-reduced-motion</code> отключает переходы; mobile-док не перекрывает контент;</li>
+          <li>горизонтальной прокрутки нет ни на странице, ни внутри кадров.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span><strong>#376 · Дела.</strong> Интерактивный design handoff, не production-ассет и не игровой факт. Приёмка владельцем и реализация — отдельные шаги.</span>
+    <span>Источники: docs/VISUAL-BIBLE.md §18, §19, §27, §27.1; #363 токены и компоненты; #364 навигация и слои; #366 эталон; #390 атлас; issue #376; #396/#397 механика и контракт; specs/033-motivation/spec.md; backend/app/actions/lifecycle.py; backend/app/web/app.js (экран «Дела»); 376-tasks.svg; README каталога.</span>
+  </footer>
+
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  function slice(list) { return Array.prototype.slice.call(list); }
+
+  var stage = document.getElementById("viewport-stage");
+  var viewButtons = slice(document.querySelectorAll("button[data-view]"));
+  var sourceButtons = slice(document.querySelectorAll("button[data-source]"));
+  var stateButtons = slice(document.querySelectorAll("button[data-state]"));
+  var announcer = document.querySelector("[data-announcer]");
+
+  var NAV = [
+    ["Мир", "◎"], ["Чат", "✉"], ["Люди", "☺"], ["Инвентарь", "▣"], ["Рынок", "◇"],
+    ["Дела", "✎"], ["Цель", "⚑"], ["Профиль", "☰"], ["Образ", "◧"]
+  ];
+
+  var SOURCES = {
+    player: "своя команда",
+    wish: "принятое пожелание",
+    goal: "для цели",
+    offline: "самостоятельное до входа"
+  };
+
+  /* Условные демонстрационные записи: не игровые факты. */
+  var DEALS = [
+    { id: "bread", title: "Отнести хлеб в пекарню", place: "Пекарня", goal: "Тёплый хлеб к ужину", source: "wish", status: "активна", ended: "", tone: "ok" },
+    { id: "wood", title: "Занести дрова к печи", place: "Дом", goal: "Тёплая печь", source: "player", status: "запланирована", ended: "", tone: "" },
+    { id: "ferry", title: "Уточнить расписание парома", place: "Ратуша", goal: "Переправа", source: "goal", status: "выполнена", ended: "07:42", tone: "ok" },
+    { id: "nets", title: "Проверить сети на причале", place: "Причал", goal: "Улов", source: "offline", status: "отменена", ended: "06:58", tone: "warn" }
+  ];
+
+  var OPPS = [
+    { title: "Уточнить расписание парома", reason: "Ратуша открыта · связано с целью «Переправа»", kind: "place", dest: "Ратуша" },
+    { title: "Помочь соседке с корзиной", reason: "Соседка рядом · предложение желания", kind: "place", dest: "Дом соседки" },
+    { title: "Проверить сети на причале", reason: "Сети выставлены утром · связано с целью «Улов»", kind: "goal", dest: "Улов" }
+  ];
+
+  var NEEDS = [
+    { label: "Сытость", value: 62 },
+    { label: "Вода", value: 74 },
+    { label: "Энергия", value: 58 },
+    { label: "Общение", value: 41 }
+  ];
+
+  var STATE_LABEL = {
+    empty: "пусто",
+    accepted: "принято",
+    active: "активно",
+    completed: "завершено",
+    cancelled: "отменено",
+    refused: "отказ",
+    unknown: "неизвестно",
+    error: "ошибка"
+  };
+
+  var S = {
+    view: "both",
+    source: "wish",
+    state: "active",
+    route: "list",
+    selected: 0,
+    flowStep: "open",
+    destKind: "place",
+    destPlace: "Пекарня",
+    destGoal: "Тёплый хлеб к ужину",
+    flash: "",
+    flashKind: "status",
+    lastGood: "active"
+  };
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function fitFrames() {
+    var view = stage.getAttribute("data-view") || "both";
+    var available = Math.max(240, stage.clientWidth - 4) - (view === "both" ? 20 : 0);
+    var total = view === "desktop" ? 1440 : view === "mobile" ? 390 : 1440 + 390;
+    stage.style.setProperty("--scale", String(Math.max(0.2, Math.min(1, available / total))));
+  }
+
+  /* ---------- shell ---------- */
+
+  function navHtml() {
+    return NAV.map(function (item) {
+      var current = item[0] === "Дела";
+      return '<button type="button" data-act="nav" data-nav="' + esc(item[0]) + '"' +
+        (current ? ' aria-current="page"' : "") + ">" +
+        '<span class="ico" aria-hidden="true">' + item[1] + "</span><span>" + esc(item[0]) + "</span></button>";
+    }).join("");
+  }
+
+  function connChip() {
+    if (S.state === "error") return '<span class="hud bad">Связь: ошибка</span>';
+    if (S.state === "unknown") return '<span class="hud warn">Связь: неизвестна</span>';
+    return '<span class="hud">Связь: есть</span>';
+  }
+
+  function ctxHtml() {
+    return '<div class="ctx">' +
+        '<span class="avatar" aria-hidden="true">АМ</span>' +
+        '<span class="who"><b>Алиса Морозова</b><span>Фермер · Дом · День 17 · 08:03</span></span>' +
+      "</div>" +
+      '<div class="meta">' + connChip() +
+        "<span>HUD: +18°C · ясно</span><span>Дела · #/tasks</span><span>Рейнеке</span>" +
+      "</div>";
+  }
+
+  function headHtml(mobile) {
+    return '<header class="route-head"><div>' +
+        '<div class="eyebrow">Дела · #/tasks</div>' +
+        "<h2>Дела</h2>" +
+        "<p>Текущее дело главное · следующее · история вторична</p>" +
+      "</div>" +
+      '<span class="badge">' + (mobile ? "390×844" : "1440×900") + " · условный кадр</span></header>";
+  }
+
+  function hudRowHtml() {
+    var chips = '<span class="hchip">День 17 · 08:03</span>' +
+      '<span class="hchip">+18°C · ясно</span>' +
+      '<span class="hchip">Дом</span>';
+    if (S.state === "unknown") chips += '<span class="hchip warn">Последнее подтверждение: 08:01</span>';
+    if (S.state === "error") chips += '<span class="hchip bad">Данные не загружены</span>';
+    return '<div class="hud-row" aria-label="HUD мира">' + chips + "</div>";
+  }
+
+  /* ---------- current deal ---------- */
+
+  function sourceChip(source) {
+    var s = source || S.source;
+    return '<span class="src-chip' + (s === "offline" ? " offline" : "") + '">' + esc(SOURCES[s]) + "</span>";
+  }
+
+  function scaleHtml() {
+    var open = '<div class="scale" aria-label="Шкала дела: принято, активно, завершено">';
+    if (S.state === "accepted") return open + '<span class="on">Принято</span><span>Активно</span><span>Завершено</span></div>';
+    if (S.state === "active") return open + '<span class="done">Принято</span><span class="on">Активно</span><span>Завершено</span></div>';
+    if (S.state === "completed") return open + '<span class="done">Принято</span><span class="done">Активно</span><span class="on">Завершено</span></div>';
+    if (S.state === "cancelled") return open + '<span class="done">Принято</span><span class="term">Отменено до завершения</span></div>';
+    if (S.state === "unknown") return open + '<span>Принято</span><span>Активно</span><span>Завершено</span></div>';
+    return "";
+  }
+
+  function linksRow(place, goal) {
+    return '<div class="link-row">' +
+      '<button type="button" class="btn" data-act="go-place" data-route-focus data-place="' + esc(place) + '" data-goal="' + esc(goal) + '">К месту: ' + esc(place) + " →</button>" +
+      '<button type="button" class="btn" data-act="go-goal" data-place="' + esc(place) + '" data-goal="' + esc(goal) + '">К цели: ' + esc(goal) + " →</button>" +
+      "</div>";
+  }
+
+  function currentHtml() {
+    var d = DEALS[0];
+    var head = '<div class="panel-head"><h4>Текущее дело</h4>' +
+      (S.state === "empty" || S.state === "error" ? "" : sourceChip()) + "</div>";
+    var body;
+    switch (S.state) {
+      case "empty":
+        body = '<div class="empty-line"><b>Сейчас нет активного дела.</b> Новое не создаётся само: возможности ниже лишь предлагают, а принятие появится отдельным статусом.</div>';
+        break;
+      case "accepted":
+        body = "<h3>" + esc(d.title) + "</h3>" +
+          '<div class="state-line ok"><span class="dot"></span>Принято · запланировано, ещё не начато</div>' +
+          scaleHtml() +
+          '<p class="micro">Статус от сервера: запланирована. Принятие не равно результату: дело может быть отменено или завершиться отказом.</p>' +
+          linksRow(d.place, d.goal);
+        break;
+      case "active":
+        body = "<h3>" + esc(d.title) + "</h3>" +
+          '<div class="state-line ok"><span class="dot"></span>Активно · выполняется</div>' +
+          scaleHtml() +
+          '<p class="micro">Плановое окончание по оценке сервера: 08:40 · статус: активна. Оценка сервера, не обратный отсчёт.</p>' +
+          linksRow(d.place, d.goal);
+        break;
+      case "completed":
+        body = "<h3>" + esc(d.title) + "</h3>" +
+          '<div class="state-line ok"><span class="dot"></span>Завершено · выполнена в 08:12</div>' +
+          scaleHtml() +
+          '<p class="micro">Терминальный статус из read model; короткая история обновлена.</p>' +
+          linksRow(d.place, d.goal);
+        break;
+      case "cancelled":
+        body = "<h3>" + esc(d.title) + "</h3>" +
+          '<div class="state-line warn"><span class="dot"></span>Отменено · статус: отменена</div>' +
+          scaleHtml() +
+          '<p class="micro">Причина сервером не указана. Дело не выполнено и не обещает новую задачу.</p>' +
+          linksRow(d.place, d.goal);
+        break;
+      case "refused":
+        body = "<h3>" + esc(d.title) + "</h3>" +
+          '<div class="state-line bad"><span class="dot"></span>Отказ · дело не создано</div>' +
+          '<p class="micro">Причина: герой занят другим делом (<code>busy</code>). Принятие не показано как результат.</p>' +
+          linksRow(d.place, d.goal);
+        break;
+      case "unknown":
+        body = "<h3>" + esc(d.title) + "</h3>" +
+          '<div class="state-line warn"><span class="dot"></span>Неизвестно · ответ мира не подтверждён</div>' +
+          scaleHtml() +
+          '<p class="micro">Последнее подтверждение: 08:01. Не повторяйте действие вслепую.</p>' +
+          linksRow(d.place, d.goal);
+        break;
+      case "error":
+        body = '<div class="state-line bad"><span class="dot"></span>Ошибка · не удалось загрузить дела</div>' +
+          '<p class="micro">Экран не показывает вымышленные данные.</p>' +
+          '<div class="link-row"><button type="button" class="btn primary" data-act="retry" data-route-focus>Повторить загрузку</button></div>';
+        break;
+      default:
+        body = "";
+    }
+    return '<section class="panel current" aria-label="Текущее дело">' + head + body + "</section>";
+  }
+
+  function plannedHtml() {
+    var body;
+    if (S.state === "empty") body = '<div class="empty-line">Ничего не запланировано.</div>';
+    else if (S.state === "error") body = '<div class="empty-line">План недоступен: данные не загружены.</div>';
+    else if (S.state === "unknown") body = '<div class="empty-line">План не подтверждён: данные устарели.</div>';
+    else if (S.state === "refused") body = '<div class="empty-line">Ничего не запланировано: отказ не создаёт дело.</div>';
+    else {
+      var d = DEALS[1];
+      body = '<ul class="t-list"><li class="t-item"><span class="t-mark" aria-hidden="true"></span>' +
+        '<span class="t-body"><b>' + esc(d.title) + "</b><span>запланирована · " + esc(SOURCES[d.source]) + " · место: " + esc(d.place) + "</span></span>" +
+        '<button type="button" class="t-open" data-act="open-deal" data-id="' + d.id + '">Открыть</button></li></ul>';
+    }
+    return '<section class="panel" aria-label="Следующее запланированное дело"><div class="panel-head"><h4>Следующее</h4></div>' + body + "</section>";
+  }
+
+  function oppsHtml() {
+    var count = (S.state === "empty" || S.state === "error") ? "" : " · 3";
+    var head = '<div class="panel-head"><h4>Возможности' + count + '</h4><button type="button" class="mini-btn" data-act="go-goal">Экран «Цель»</button></div>';
+    var body;
+    if (S.state === "error") {
+      body = '<div class="empty-line">Возможности недоступны: экран не загружен.</div>';
+    } else if (S.state === "empty") {
+      body = '<div class="empty-line">Пока нет возможностей · желание не задано. <button type="button" class="linkbtn" data-act="go-goal">Задать на экране «Цель» →</button></div>';
+    } else {
+      body = '<ul class="opp-list">' + OPPS.map(function (o, i) {
+          return '<li class="opp"><span><b>' + esc(o.title) + "</b><span>" + esc(o.reason) + "</span></span>" +
+            '<button type="button" class="t-open" data-act="open-opp" data-index="' + i + '">Открыть</button></li>';
+        }).join("") + "</ul>" +
+        (S.state === "unknown"
+          ? '<p class="micro">Возможности могут быть неактуальны: последнее подтверждение 08:01.</p>'
+          : '<p class="micro">Возможность не создаёт дело сама: это предложение.</p>');
+    }
+    return '<section class="panel" aria-label="Доступные возможности">' + head + body + "</section>";
+  }
+
+  function historyHtml() {
+    var rows = [];
+    if (S.state === "completed") rows.push('<li><span class="h-mark" aria-hidden="true"></span><span><b>' + esc(DEALS[0].title) + "</b> · выполнена · 08:12</span></li>");
+    else if (S.state === "cancelled") rows.push('<li><span class="h-mark warn" aria-hidden="true"></span><span><b>' + esc(DEALS[0].title) + "</b> · отменена · 08:05</span></li>");
+    if (S.state === "error") {
+      rows.push('<li><span class="h-mark mute" aria-hidden="true"></span><span>История недоступна: данные не загружены.</span></li>');
+    } else if (S.state === "empty") {
+      rows.push('<li><span class="h-mark mute" aria-hidden="true"></span><span>История пуста.</span></li>');
+    } else {
+      rows.push('<li><span class="h-mark" aria-hidden="true"></span><span><b>Полить грядки</b> · выполнена · 07:20</span></li>');
+      rows.push('<li><span class="h-mark bad" aria-hidden="true"></span><span><b>Купить молоко</b> · отменена · 06:58</span></li>');
+    }
+    return '<section class="panel" aria-label="Короткая история дел">' +
+      '<div class="panel-head"><h4>История · коротко</h4><span class="quiet-chip">не лента событий</span></div>' +
+      '<ul class="hist">' + rows.join("") + "</ul>" +
+      '<p class="micro">Только короткие итоги дел. Полная лента событий — отдельный «Журнал событий».</p></section>';
+  }
+
+  function linksHtml() {
+    var body;
+    if (S.state === "empty") body = '<div class="empty-line">Связанное появится вместе с делом.</div>';
+    else if (S.state === "error") body = '<div class="empty-line">Недоступно: данные не загружены.</div>';
+    else {
+      var d = DEALS[0];
+      body = '<div class="rel-row"><span>Место</span><button type="button" class="linkbtn" data-act="go-place" data-place="' + esc(d.place) + '" data-goal="' + esc(d.goal) + '">' + esc(d.place) + " →</button></div>" +
+        '<div class="rel-row"><span>Цель</span><button type="button" class="linkbtn" data-act="go-goal" data-place="' + esc(d.place) + '" data-goal="' + esc(d.goal) + '">' + esc(d.goal) + " →</button></div>" +
+        '<div class="rel-row"><span>Карта</span><button type="button" class="linkbtn" data-act="go-place" data-place="' + esc(d.place) + '" data-goal="' + esc(d.goal) + '">Показать на карте</button></div>' +
+        '<p class="micro">Ссылки открывают контекст; они не запускают и не завершают дело.</p>';
+    }
+    return '<section class="panel" aria-label="Связанное место и цель"><h4>Связанное</h4>' + body + "</section>";
+  }
+
+  function legendHtml() {
+    return '<section class="panel legend" aria-label="Источники дела"><h4>Откуда дело</h4><ul>' +
+      "<li><b>своя команда</b> — вы отдали команду герою;</li>" +
+      "<li><b>принятое пожелание</b> — вы согласились с мыслью героя; принятие ≠ результат;</li>" +
+      "<li><b>для цели</b> — шаг к ближней цели;</li>" +
+      "<li><b>самостоятельное до входа</b> — герой жил сам, пока вас не было.</li>" +
+      "</ul></section>";
+  }
+
+  function needsHtml() {
+    return '<section class="panel" aria-label="HUD героя: потребности"><h4>HUD героя</h4><div class="needs">' +
+      NEEDS.map(function (n) {
+        var tone = n.value >= 50 ? "" : n.value >= 30 ? "warn" : "bad";
+        return '<div class="need ' + tone + '"><b>' + esc(n.label) + "</b><span>" + n.value + "</span>" +
+          '<div class="bar" aria-hidden="true"><i style="width:' + n.value + '%"></i></div></div>';
+      }).join("") + "</div></section>";
+  }
+
+  function defaultStatus() {
+    switch (S.state) {
+      case "empty": return "Пусто: нет активного дела и истории. Возможности и «Цель» доступны.";
+      case "accepted": return "Принято: дело запланировано, но ещё не начато. Это не результат.";
+      case "active": return "Активно: одно текущее дело героя; следующее показано отдельно.";
+      case "completed": return "Завершено: терминальный статус из read model; история коротко обновлена.";
+      case "cancelled": return "Отменено: дело не выполнено; причина сервером не указана.";
+      case "refused": return "Отказ: дело не создано. Причина видна, успех не имитируется.";
+      case "unknown": return "Неизвестно: ответ мира не подтверждён; не повторяйте вслепую.";
+      case "error": return "Ошибка загрузки: экран не подставляет вымышленные данные.";
+      default: return "";
+    }
+  }
+
+  function statusHtml() {
+    var text = S.flash || defaultStatus();
+    var cls = S.flash ? (S.flashKind === "alert" ? "bad" : S.flashKind === "ok" ? "ok" : S.flashKind === "warn" ? "warn" : "") : "";
+    var role = S.flash && S.flashKind === "alert" ? "alert" : "status";
+    return '<p class="status-line ' + cls + '" role="' + role + '" tabindex="-1" data-status-line>' + esc(text) + "</p>";
+  }
+
+  /* ---------- routes ---------- */
+
+  function listHtml() {
+    return '<div class="tasks-grid">' +
+      '<div class="col">' + currentHtml() + plannedHtml() + oppsHtml() + historyHtml() + "</div>" +
+      '<div class="col">' + linksHtml() + legendHtml() + needsHtml() + "</div>" +
+      "</div>";
+  }
+
+  function detailHtml() {
+    var d = DEALS[S.selected] || DEALS[0];
+    return '<section class="panel detail" aria-label="Выбранное дело">' +
+      '<div class="panel-head"><h4>Дело выбрано</h4>' + sourceChip(d.source) + "</div>" +
+      "<h3>" + esc(d.title) + "</h3>" +
+      '<div class="state-line ' + (d.tone || "") + '"><span class="dot"></span>Статус: ' + esc(d.status) + "</div>" +
+      '<dl class="kv">' +
+        "<dt>Место</dt><dd>" + esc(d.place) + " · <code>#/location/…</code></dd>" +
+        "<dt>Цель</dt><dd>" + esc(d.goal) + " · <code>#/desire</code></dd>" +
+        "<dt>Источник</dt><dd>" + esc(SOURCES[d.source]) + "</dd>" +
+        "<dt>Окончание</dt><dd>" + (d.ended ? esc(d.ended) : "не завершено") + "</dd>" +
+      "</dl>" +
+      '<div class="link-row">' +
+        '<button type="button" class="btn" data-act="go-place" data-route-focus data-place="' + esc(d.place) + '" data-goal="' + esc(d.goal) + '">К месту: ' + esc(d.place) + " →</button>" +
+        '<button type="button" class="btn" data-act="go-goal" data-place="' + esc(d.place) + '" data-goal="' + esc(d.goal) + '">К цели: ' + esc(d.goal) + " →</button>" +
+        '<button type="button" class="btn ghost" data-act="back-list">Назад к делам</button>' +
+      "</div>" +
+      '<p class="micro">Контекст сохранён: фильтр «Все», выбранное дело #' + (S.selected + 1) + ". Переход не исполняет действие.</p>" +
+      '<div class="hint-box">Ссылка в production ведёт на <code>#/location/:id</code> или <code>#/desire</code>. Дело не меняет статус от открытия экрана.</div>' +
+      "</section>";
+  }
+
+  function destHtml() {
+    var isPlace = S.destKind === "place";
+    var title = isPlace ? "Место · " + S.destPlace : "Цель · " + S.destGoal;
+    return '<section class="panel dest" aria-label="Переход по ссылке">' +
+      '<div class="panel-head"><h4>Переход по ссылке</h4><span class="quiet-chip">не действие</span></div>' +
+      "<h3>" + esc(title) + "</h3>" +
+      '<p class="micro">Открыт контекст ' + (isPlace ? "места" : "цели") + " из выбранного дела. Герой не перемещён; дело не запущено и не завершено. Это навигация, а не исполнение.</p>" +
+      '<div class="link-row">' +
+        '<button type="button" class="btn" data-act="back-deal" data-route-focus>Назад к делу</button>' +
+        '<button type="button" class="btn ghost" data-act="back-list">Назад к делам</button>' +
+      "</div>" +
+      '<div class="hint-box">В игре это открытие ' + (isPlace ? "<code>#/location/:id</code>" : "<code>#/desire</code>") + ": экран открывается, но действие выполняется только отдельной командой.</div>" +
+      "</section>";
+  }
+
+  function mainView() {
+    if (S.route === "detail") return detailHtml();
+    if (S.route === "place" || S.route === "goal") return destHtml();
+    return listHtml();
+  }
+
+  function screenHtml(mobile) {
+    return headHtml(mobile) + hudRowHtml() + statusHtml() + mainView();
+  }
+
+  function shellHtml(mobile) {
+    return '<div class="app ' + (mobile ? "m" : "d") + '" role="group" aria-label="Макет экрана «Дела», ' + (mobile ? "mobile 390×844" : "desktop 1440×900") + '">' +
+      '<div class="brand"><b>ВЛ1: Рейнеке</b><span>Северный остров · Тёплый вечер</span></div>' +
+      '<header class="top">' + ctxHtml() + "</header>" +
+      '<nav class="rail" aria-label="Разделы">' + navHtml() + "</nav>" +
+      '<main class="main">' + screenHtml(mobile) + "</main>" +
+      '<nav class="dock" aria-label="Разделы">' + navHtml() + "</nav>" +
+      "</div>";
+  }
+
+  /* ---------- render / state ---------- */
+
+  function render() {
+    var ae = document.activeElement;
+    var act = ae && ae.getAttribute ? ae.getAttribute("data-act") : null;
+    var attr = ae && ae.getAttribute ? (act === "nav" ? "data-nav" : "data-id") : "";
+    var key = attr ? ae.getAttribute(attr) : "";
+    var frame = ae && ae.closest ? ae.closest("[data-frame]") : null;
+    var frameName = frame ? frame.getAttribute("data-frame") : null;
+
+    var d = document.querySelector('[data-frame="desktop"]');
+    var m = document.querySelector('[data-frame="mobile"]');
+    if (d) d.innerHTML = shellHtml(false);
+    if (m) m.innerHTML = shellHtml(true);
+    if (announcer) announcer.textContent = "Состояние: " + STATE_LABEL[S.state] + "; маршрут: " + S.route + ".";
+
+    if (frameName && act) {
+      var sel = '[data-frame="' + frameName + '"] [data-act="' + act + '"]' + (key ? "[" + attr + '="' + key + '"]' : "");
+      var next = document.querySelector(sel);
+      if (!next) next = document.querySelector('[data-frame="' + frameName + '"] [data-route-focus]');
+      if (next && next.focus) next.focus({ preventScroll: true });
+    }
+  }
+
+  function syncToolbar() {
+    viewButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-view") === S.view ? "true" : "false"); });
+    sourceButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-source") === S.source ? "true" : "false"); });
+    stateButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-state") === S.state ? "true" : "false"); });
+    slice(document.querySelectorAll(".flow-step")).forEach(function (li) {
+      if (li.getAttribute("data-step") === S.flowStep) li.setAttribute("aria-current", "step");
+      else li.removeAttribute("aria-current");
+    });
+  }
+
+  function setView(view) {
+    S.view = view;
+    stage.setAttribute("data-view", view);
+    syncToolbar();
+    fitFrames();
+  }
+
+  function setSource(source) {
+    S.source = source;
+    syncToolbar();
+    render();
+  }
+
+  function setState(state, opts) {
+    opts = opts || {};
+    S.state = state;
+    if (state !== "error") S.lastGood = state;
+    S.route = "list";
+    S.flowStep = "open";
+    S.flash = opts.flash || "";
+    S.flashKind = opts.flashKind || "status";
+    syncToolbar();
+    render();
+  }
+
+  function flashState(text, kind) {
+    S.flash = text;
+    S.flashKind = kind || "status";
+    syncToolbar();
+    render();
+  }
+
+  function goPlace(place, goal) {
+    S.destKind = "place";
+    S.destPlace = place || DEALS[S.selected].place;
+    S.destGoal = goal || DEALS[S.selected].goal;
+    S.route = "place";
+    S.flowStep = "navigate";
+    flashState("Переход к месту: контекст открыт, действие не исполнено.");
+  }
+
+  function goGoal(goal, place) {
+    S.destKind = "goal";
+    S.destGoal = goal || DEALS[S.selected].goal;
+    S.destPlace = place || DEALS[S.selected].place;
+    S.route = "goal";
+    S.flowStep = "navigate";
+    flashState("Переход к цели: контекст открыт, действие не исполнено.");
+  }
+
+  function backDeal() {
+    S.route = "detail";
+    S.flowStep = "select";
+    flashState("Назад к делу: контекст сохранён.");
+  }
+
+  function backList() {
+    S.route = "list";
+    S.flowStep = "return";
+    flashState("Назад к делам: фильтр «Все» и выбранное дело сохранены.");
+  }
+
+  function openDeal(id) {
+    var i = DEALS.findIndex(function (x) { return x.id === id; });
+    if (i < 0) return;
+    S.selected = i;
+    S.route = "detail";
+    S.flowStep = "select";
+    flashState("Дело открыто: «" + DEALS[i].title + "».");
+  }
+
+  function openOpp(i) {
+    var o = OPPS[i];
+    if (!o) return;
+    if (o.kind === "goal") goGoal(o.dest);
+    else goPlace(o.dest);
+  }
+
+  function navClick(name) {
+    flashState(name === "Дела" ? "Вы уже в разделе «Дела»." : "Раздел «" + name + "» в этот фрагмент не входит; макет не меняет маршрут.");
+  }
+
+  function retry() {
+    setState(S.lastGood, { flash: "Экран перезагружен (имитация).", flashKind: "ok" });
+  }
+
+  function runFlow(step) {
+    if (step === "open") {
+      S.route = "list"; S.flowStep = "open";
+      flashState("Дела открыты: текущее дело, следующее и история.");
+    } else if (step === "select") {
+      S.route = "detail"; S.flowStep = "select";
+      flashState("Дело выбрано: «" + DEALS[S.selected].title + "». Фильтр и выбор сохраняются.");
+    } else if (step === "place") {
+      goPlace(DEALS[S.selected].place, DEALS[S.selected].goal);
+    } else if (step === "goal") {
+      goGoal(DEALS[S.selected].goal, DEALS[S.selected].place);
+    } else if (step === "back") {
+      S.route = "list"; S.flowStep = "navigate";
+      flashState("Назад к списку: контекст не потерян.");
+    } else if (step === "return") {
+      S.route = "list"; S.flowStep = "return";
+      flashState("Возврат к исходному контексту: фильтр «Все» и выбранное дело сохранены; ничего не исполнено.");
+    }
+  }
+
+  /* ---------- events ---------- */
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-act]") : null;
+    if (!el) return;
+    var act = el.getAttribute("data-act");
+    if (act === "nav") navClick(el.getAttribute("data-nav"));
+    else if (act === "open-deal") openDeal(el.getAttribute("data-id"));
+    else if (act === "open-opp") openOpp(parseInt(el.getAttribute("data-index"), 10));
+    else if (act === "go-place") goPlace(el.getAttribute("data-place"), el.getAttribute("data-goal"));
+    else if (act === "go-goal") goGoal(el.getAttribute("data-goal"), el.getAttribute("data-place"));
+    else if (act === "back-deal") backDeal();
+    else if (act === "back-list") backList();
+    else if (act === "retry") retry();
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-flow]") : null;
+    if (el) runFlow(el.getAttribute("data-flow"));
+  });
+
+  viewButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+  });
+  sourceButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setSource(b.getAttribute("data-source")); });
+  });
+  stateButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setState(b.getAttribute("data-state")); });
+  });
+
+  document.getElementById("tasks-reset").addEventListener("click", function () {
+    S.view = "both";
+    S.source = "wish";
+    S.state = "active";
+    S.route = "list";
+    S.selected = 0;
+    S.flowStep = "open";
+    S.destKind = "place";
+    S.destPlace = "Пекарня";
+    S.destGoal = "Тёплый хлеб к ужину";
+    S.flash = "";
+    S.flashKind = "status";
+    stage.setAttribute("data-view", "both");
+    syncToolbar();
+    fitFrames();
+    render();
+  });
+
+  fitFrames();
+  window.addEventListener("resize", fitFrames);
+  syncToolbar();
+  render();
+})();
+</script>
+</body>
+</html>

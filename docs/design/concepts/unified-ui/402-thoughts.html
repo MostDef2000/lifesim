@@ -1,0 +1,1337 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#402 · Мысли персонажа — пожелание над героем и принятие намерения — интерактивный handoff</title>
+<style>
+  :root {
+    --bg: #F3ECDF;
+    --panel: #FFF9EF;
+    --ink: #30271F;
+    --dim: #69594C;
+    --accent: #86551E;
+    --accent-hover: #6E4519;
+    --success: #42613E;
+    --warning: #805316;
+    --critical: #A13D32;
+    --border: rgba(48, 39, 31, 0.14);
+    --line: rgba(48, 39, 31, 0.12);
+    --focus: rgba(134, 85, 30, 0.45);
+    --warm: rgba(134, 85, 30, 0.12);
+    --shadow-panel: 0 12px 32px rgba(48, 39, 31, 0.16), 0 2px 8px rgba(48, 39, 31, 0.10);
+    --shadow-soft: 0 2px 8px rgba(48, 39, 31, 0.14);
+    --r-panel: 12px;
+    --r-control: 8px;
+    --s1: 4px;
+    --s2: 8px;
+    --s3: 12px;
+    --s4: 20px;
+    --s5: 28px;
+    --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: Georgia, "Times New Roman", serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font-body); }
+  h1, h2, h3, h4 { margin: 0; font-family: var(--font-head); font-weight: 400; line-height: 1.18; }
+  h1 { font-size: clamp(30px, 4vw, 44px); }
+  h2 { font-size: 30px; }
+  h3 { font-size: 22px; }
+  h4 { font-size: 17px; font-family: var(--font-body); font-weight: 700; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--warm); font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button, select, input[type="text"] {
+    min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: inherit; cursor: pointer;
+  }
+  input[type="text"] { cursor: text; }
+  button:hover { border-color: var(--accent); background: var(--warm); }
+  button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--focus); outline-offset: 2px;
+  }
+  button:disabled, input:disabled { opacity: 0.55; cursor: default; }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button[aria-pressed="true"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .concept-flag {
+    position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; gap: 8px 12px;
+    align-items: center; justify-content: center; padding: 8px 16px;
+    border-bottom: 1px solid rgba(161, 61, 50, 0.32); background: #F8E8DC; color: #6B2A22;
+    font-size: 13px; line-height: 1.35; text-align: center;
+  }
+  .concept-flag strong { letter-spacing: 0.02em; }
+
+  .sheet { width: min(1320px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+  .sheet-header { display: grid; gap: 20px; padding: 28px 0 24px; border-bottom: 1px solid var(--line); }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+  .lede { max-width: 84ch; color: var(--dim); font-size: 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 13px; }
+  .pill strong { color: var(--ink); font-weight: 600; }
+  .note { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 14px; }
+  .note strong { color: var(--ink); }
+  .note-critical { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .note-success { border-left-color: var(--success); background: rgba(66, 97, 62, 0.08); }
+  .note-warning { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+  .note a { color: var(--accent); }
+
+  .toolbar {
+    position: sticky; top: 44px; z-index: 40; display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; justify-content: space-between; margin: 20px 0; padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .toolbar-label { color: var(--dim); font-size: 13px; }
+  .toolbar button { padding: 8px 14px; font-size: 14px; }
+
+  .section { display: grid; gap: 12px; margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .section-head { display: grid; gap: 8px; max-width: 88ch; }
+  .section-head p { color: var(--dim); }
+  .section h3 { margin-top: 8px; }
+
+  .viewport-stage { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; width: 100%; overflow: auto; padding: 4px 0 8px; --scale: 1; }
+  .viewport-stage[data-view="desktop"] .frame-mobile,
+  .viewport-stage[data-view="mobile"] .frame-desktop { display: none; }
+  .viewport-stage[data-view="mobile"] { justify-content: center; }
+  .frame-wrap {
+    position: relative; flex: 0 0 auto; width: calc(var(--fw) * var(--scale)); height: calc(var(--fh) * var(--scale) + 22px);
+    overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--bg); box-shadow: var(--shadow-panel);
+  }
+  .frame-wrap.frame-desktop { --fw: 1440px; --fh: 900px; }
+  .frame-wrap.frame-mobile { --fw: 390px; --fh: 844px; }
+  .frame { width: var(--fw); height: var(--fh); overflow: hidden; transform: scale(var(--scale)); transform-origin: top left; background: var(--bg); }
+  .frame-slot { width: 100%; height: 100%; }
+  .frame-label { position: static; display: block; height: 22px; line-height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; pointer-events: none; }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .rule-card { display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .rule-card h3 { font-size: 20px; }
+  .rule-card ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; }
+  .rule-card .mini { color: var(--dim); font-size: 13px; }
+  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border); color: var(--dim); background: var(--bg); }
+  .tag-ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.1); }
+  .tag-bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .tag-warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14px; background: var(--panel); border-radius: var(--r-panel); overflow: hidden; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+  td code { white-space: nowrap; }
+
+  .flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .flow-step { display: grid; grid-template-columns: 32px 1fr; gap: 10px; align-content: start; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .flow-step[aria-current="step"] { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(134, 85, 30, 0.18); }
+  .flow-num { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--warm); color: var(--accent); font-weight: 700; }
+  .flow-body { display: grid; gap: 4px; }
+  .flow-body b { font-size: 15px; }
+  .flow-body > span { color: var(--dim); font-size: 13px; }
+  .flow-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .flow-actions button { min-height: 44px; padding: 6px 12px; font-size: 13px; }
+
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .footer { display: grid; gap: 6px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+  .footer strong { color: var(--ink); }
+
+  /* =====================================================================
+     Simulated game shell inside the fixed frames (#364 semantics).
+     Desktop: brand + 9-item rail; mobile: context header + 9-item dock.
+     ===================================================================== */
+  .app { width: 100%; height: 100%; display: grid; grid-template-columns: 270px minmax(0, 1fr); grid-template-rows: 88px minmax(0, 1fr); background: var(--bg); color: var(--ink); overflow: hidden; }
+  .app a { color: var(--accent); }
+  .app .brand { grid-column: 1; grid-row: 1; display: grid; align-content: center; gap: 2px; padding: 0 20px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .brand b { font-family: var(--font-head); font-size: 24px; font-weight: 400; }
+  .app .brand span { color: var(--dim); font-size: 11px; }
+  .app .top { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .ctx { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .app .avatar { display: grid; place-items: center; flex: 0 0 auto; width: 44px; height: 44px; border-radius: 50%; background: var(--warm); color: var(--accent); font-size: 13px; font-weight: 700; }
+  .app .who { display: grid; line-height: 1.25; min-width: 0; }
+  .app .who b { font-size: 15px; }
+  .app .who span { color: var(--dim); font-size: 12px; }
+  .app .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; justify-content: flex-end; }
+  .app .meta span { padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; color: var(--dim); background: var(--bg); }
+  .app .meta .hud { color: var(--accent); border-color: rgba(134, 85, 30, 0.35); background: var(--warm); }
+  .app .meta .hud.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.08); }
+  .app .rail { grid-column: 1; grid-row: 2; display: grid; align-content: start; gap: 2px; padding: 10px; border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
+  .app .rail button { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--dim); font: inherit; font-size: 14px; text-align: left; }
+  .app .rail button:hover { background: var(--warm); }
+  .app .rail button[aria-current="page"] { background: var(--warm); color: var(--accent); font-weight: 700; box-shadow: inset 3px 0 0 var(--accent); }
+  .app .rail .ico { width: 22px; text-align: center; font-size: 16px; }
+  .app .main { grid-column: 2; grid-row: 2; min-width: 0; overflow: auto; display: grid; gap: 12px; align-content: start; padding: 16px 24px 24px; scrollbar-width: thin; scrollbar-color: rgba(48, 39, 31, 0.28) transparent; }
+  .app .main::-webkit-scrollbar { width: 8px; }
+  .app .main::-webkit-scrollbar-thumb { background: rgba(48, 39, 31, 0.24); border-radius: 999px; }
+  .app .dock { display: none; }
+  .app button { min-height: 44px; }
+
+  .app.m { grid-template-columns: 1fr; grid-template-rows: 84px minmax(0, 1fr) 96px; }
+  .app.m .brand, .app.m .rail { display: none; }
+  .app.m .top { grid-column: 1; grid-row: 1; padding: 8px 14px; border-right: 0; }
+  .app.m .avatar { width: 38px; height: 38px; font-size: 12px; }
+  .app.m .who b { font-size: 14px; }
+  .app.m .who span { font-size: 11px; }
+  .app.m .meta { display: none; }
+  .app.m .main { grid-column: 1; grid-row: 2; padding: 10px 12px 14px; gap: 8px; }
+  .app.m .dock { grid-column: 1; grid-row: 3; display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); align-items: center; padding: 4px 6px; border-top: 1px solid var(--line); background: var(--panel); }
+  .app.m .dock button { grid-column: span 2; display: grid; justify-items: center; gap: 2px; min-height: 44px; padding: 2px; border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 11px; line-height: 1.05; text-align: center; white-space: nowrap; hyphens: none; }
+  .app.m .dock button:nth-child(6) { grid-column: 2 / span 2; }
+  .app.m .dock button span:last-child { white-space: nowrap; hyphens: none; }
+  .app.m .dock button:hover { background: var(--warm); }
+  .app.m .dock button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+  .app.m .dock .ico { font-size: 15px; }
+
+  /* Narrow-frame containment: grid children shrink, long labels wrap. */
+  .app .world-grid > *, .app .map-col > *, .app .side > *, .app .thought > *, .app .panel > * { min-width: 0; }
+  .app .chip, .app .badge, .app .t-body, .app .thought-text, .app .thought-reason, .app .status, .app .map-cap { overflow-wrap: anywhere; }
+  .app.m .world-grid { grid-template-columns: 1fr; }
+  .app.m .legend { display: none; }
+
+  /* ---------- route / world content ---------- */
+  .app .route-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 4px 12px; }
+  .app .route-head h2 { font-size: 30px; }
+  .app .route-head p { color: var(--dim); font-size: 12px; }
+  .app .route-head .badge { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 11px; white-space: nowrap; }
+  .app .world-grid { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 12px; align-items: start; }
+  .app .map-col { display: grid; gap: 8px; align-content: start; }
+  .app .side { display: grid; gap: 10px; align-content: start; }
+
+  .app .lod-row { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; color: var(--dim); font-size: 11px; }
+  .app .lod-title { font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; font-size: 11px; }
+  .app .lod-chip { padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); }
+  .app .lod-chip.on { border-color: var(--accent); color: var(--accent); font-weight: 700; background: var(--warm); }
+  .app .lod-now { margin-left: auto; }
+  .app .lod-now b { color: var(--ink); }
+
+  .app .map { position: relative; height: 552px; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: #BFD3D2; }
+  .app .map-art { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+  .app .map-cap { position: absolute; z-index: 2; left: 10px; bottom: 8px; max-width: calc(100% - 20px); padding: 2px 7px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.92); color: var(--dim); font-size: 11px; }
+  .app .map-hint { position: absolute; z-index: 2; right: 10px; bottom: 8px; max-width: 240px; padding: 2px 7px; border: 1px dashed rgba(128, 83, 22, 0.55); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--warning); font-size: 11px; line-height: 1.35; text-align: right; }
+
+  .app .poi { position: absolute; z-index: 3; transform: translate(-50%, -50%); display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px; border: 1px solid var(--border); border-radius: 999px; background: rgba(255, 249, 239, 0.9); color: var(--dim); font-size: 11px; white-space: nowrap; }
+  .app .poi-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
+  .app .hero { position: absolute; z-index: 4; left: 44%; top: 55%; width: 30px; height: 30px; transform: translate(-50%, -50%); }
+  .app .hero-dot { display: grid; place-items: center; width: 30px; height: 30px; border: 2px solid var(--panel); border-radius: 50%; background: var(--accent); color: var(--panel); font-size: 10px; font-weight: 700; box-shadow: 0 0 0 3px rgba(134, 85, 30, 0.25); }
+  .app .hero-tag { position: absolute; left: calc(100% + 5px); top: 50%; transform: translateY(-50%); padding: 2px 7px; border: 1px solid rgba(134, 85, 30, 0.35); border-radius: 999px; background: rgba(255, 249, 239, 0.95); color: var(--accent); font-size: 11px; font-weight: 700; white-space: nowrap; }
+
+  .app .thought {
+    /* Хвост указывает на маркер: центр пузыря = центр точки героя; ширина держит 12px от края карты при 44% */
+    position: absolute; z-index: 6; left: 44%; bottom: calc(45% + 23px); transform: translateX(-50%);
+    display: grid; gap: 6px; width: min(340px, calc(88% - 24px)); padding: 12px 14px;
+    border: 1px solid rgba(134, 85, 30, 0.45); border-radius: 12px;
+    background: rgba(255, 249, 239, 0.98); box-shadow: var(--shadow-panel);
+    font-size: 12px; line-height: 1.45;
+  }
+  .app .thought.warn { border-color: rgba(128, 83, 22, 0.5); }
+  .app .thought.bad { border-color: rgba(161, 61, 50, 0.5); }
+  .app .thought.ok { border-color: rgba(66, 97, 62, 0.5); }
+  /* Видимый хвост-указатель: ромб 16×16 под пузырём, рамка 1px того же цвета, что у пузыря,
+     z-index ниже тела пузыря, но выше карты; кончик касается верхней кромки маркера. */
+  .app .thought-tail {
+    position: absolute; z-index: 5; left: 44%; bottom: calc(45% + 18px);
+    width: 16px; height: 16px; transform: translateX(-50%) rotate(45deg);
+    border: 1px solid rgba(134, 85, 30, 0.45);
+    background: #FFF9EF;
+  }
+  .app .thought-tail.warn { border-color: rgba(128, 83, 22, 0.5); }
+  .app .thought-tail.bad { border-color: rgba(161, 61, 50, 0.5); }
+  .app .thought-tail.ok { border-color: rgba(66, 97, 62, 0.5); }
+  .app .thought-head { display: flex; align-items: center; gap: 6px; color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+  .app .thought-head .ttl { margin-left: auto; color: var(--dim); font-size: 11px; font-weight: 400; letter-spacing: 0; text-transform: none; text-align: right; }
+  .app .t-ico { flex: 0 0 auto; color: var(--accent); }
+  .app .thought-text { margin: 0; color: var(--ink); font-size: 14px; line-height: 1.45; }
+  .app .thought-reason { margin: 0; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .thought-reason b { color: var(--ink); }
+  .app .thought-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .app .thought-actions .btn { flex: 1 1 auto; }
+  .app .bubble-note { margin: 0; color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .thought-quiet { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .thought-quiet b { display: block; color: var(--ink); font-size: 12px; }
+  .app .thought-quiet .t-ico { margin-top: 2px; }
+
+  .app .hud-anchor { position: absolute; z-index: 7; left: 10px; top: 10px; display: flex; align-items: center; gap: 8px; max-width: calc(100% - 20px); padding: 5px 6px 5px 10px; border: 1px solid var(--border); border-radius: 10px; background: rgba(255, 249, 239, 0.97); box-shadow: var(--shadow-soft); font-size: 11px; }
+  .app .hud-anchor .ha-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .app .hud-anchor .ha-text b { color: var(--accent); }
+  .app .hud-anchor .ha-count { display: grid; place-items: center; flex: 0 0 auto; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; background: var(--warm); color: var(--accent); font-weight: 700; }
+  .app .hud-anchor .ha-btn { flex: 0 0 auto; padding: 4px 10px; font-size: 11px; }
+
+  .app .panel { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); box-shadow: var(--shadow-soft); }
+  .app .panel > h4 { margin: 0 0 8px; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+  .app .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+  .app .panel-head h4 { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+  .app .mini-btn { min-height: 44px; padding: 4px 10px; font-size: 11px; }
+
+  .app .t-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .app .t-item { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+  .app .t-item.current { border-color: rgba(134, 85, 30, 0.45); box-shadow: inset 3px 0 0 var(--accent); }
+  .app .t-mark { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  .app .t-mark.ok { background: var(--success); }
+  .app .t-mark.warn { background: var(--warning); }
+  .app .t-mark.bad { background: var(--critical); }
+  .app .t-body { display: grid; gap: 1px; line-height: 1.3; }
+  .app .t-body b { font-size: 12px; }
+  .app .t-body span { color: var(--dim); font-size: 11px; }
+  .app .t-open { min-height: 44px; padding: 4px 8px; font-size: 11px; }
+  .app .empty-line { padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .privacy { margin-top: 6px; }
+
+  .app .own-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .app .own-row input[type="text"] { flex: 1 1 150px; min-width: 0; min-height: 44px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: 12px; }
+  .app .own-row input::placeholder { color: var(--dim); opacity: 0.8; }
+  .app .own-row .btn { flex: 0 1 auto; }
+
+  .app .status-line { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .status-line:empty { display: none; }
+  .app .status-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .status-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+  .app .status { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .status.pending { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); }
+  .app .status.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); }
+  .app .status.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+  .app .spinner { flex: 0 0 auto; width: 16px; height: 16px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 900ms linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .app .legend ul { margin: 0; padding-left: 16px; display: grid; gap: 4px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .legend b { color: var(--ink); }
+
+  .app .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; text-align: center; }
+  .app .btn:hover { border-color: var(--accent); background: var(--warm); }
+  .app .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
+  .app .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .app .btn.ghost { border-style: dashed; color: var(--accent); }
+  .app .btn:disabled { opacity: 0.55; cursor: default; }
+
+  .app .micro { color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .micro strong { color: var(--ink); }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+  @media (max-width: 720px) {
+    table, thead, tbody, tr, th, td { display: block; width: 100%; }
+    thead { display: none; }
+    tr { margin-bottom: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
+    td { border-bottom: 0; padding: 4px 6px; overflow-wrap: anywhere; }
+    td::before { content: attr(data-label) ": "; color: var(--dim); font-weight: 700; }
+    td code { white-space: normal; }
+  }
+</style>
+</head>
+<body>
+<div class="concept-flag" role="note">
+  <strong>ДИЗАЙН-МАКЕТ · #402 · НЕ PRODUCTION-КОД И НЕ ИГРОВОЙ ФАКТ</strong>
+  <span>ПРЕДВАРИТЕЛЬНЫЙ КОНЦЕПТ, НЕ УТВЕРЖДЁННЫЙ PRODUCTION-АССЕТ · §18/§27/§27.1 · приёмка владельцем отдельно</span>
+</div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div class="eyebrow">#402 · Мысли персонажа · волна 3 · внутри игровой оболочки</div>
+    <h1>Мысль героя над его маркером, а не поверх карты</h1>
+    <p class="lede">
+      Одна актуальная мысль героя над фактическим маркером на карте: текст от первого лица, краткая
+      причина, «Согласиться» / «Не сейчас» и отдельная своя команда игрока. На острове и в районе,
+      где локальный маркер не читается, мысль живёт компактным якорем в HUD, а не пузырём над
+      вымышленной координатой. До трёх мыслей — в компактной панели; состояние всегда видимо, карта,
+      док и важные действия не перекрываются, а согласие не гарантирует выполнение.
+    </p>
+    <div class="meta-row">
+      <span class="pill"><strong>Канон:</strong> §18, §27, §27.1</span>
+      <span class="pill"><strong>Компоненты:</strong> #363</span>
+      <span class="pill"><strong>Навигация:</strong> #364</span>
+      <span class="pill"><strong>Семантика:</strong> #397</span>
+      <span class="pill"><strong>Механика:</strong> #400 / #401</span>
+      <span class="pill"><strong>Атлас:</strong> #390</span>
+      <span class="pill"><strong>Борд v1:</strong> 402-thoughts.svg</span>
+    </div>
+    <div class="note">
+      <strong>Граница артефакта.</strong> Это design handoff, не production-код и не игровой факт.
+      Макет не меняет симуляцию, API, БД, географию, экономику или список действий и не закрывает #402.
+      Имена, значения, мысли и причины условны. Механический контракт (#397) и мотивационная модель
+      (#400/#401) используются как согласованная семантика; их реализация и UI-интеграция — отдельные
+      bounded-задачи. Переключатель режима управления отсутствует по решению #396/#397.
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Управление просмотром макета">
+    <div class="toolbar-group" data-group="view">
+      <span class="toolbar-label">Композиция:</span>
+      <button type="button" data-view="desktop" aria-pressed="false">Desktop 1440×900</button>
+      <button type="button" data-view="mobile" aria-pressed="false">Mobile 390×844</button>
+      <button type="button" data-view="both" aria-pressed="true">Оба рядом</button>
+    </div>
+    <div class="toolbar-group" data-group="lod">
+      <span class="toolbar-label">Масштаб карты:</span>
+      <button type="button" data-lod="local" aria-pressed="true">Поселение · пузырь</button>
+      <button type="button" data-lod="island" aria-pressed="false">Остров/район · HUD-якорь</button>
+    </div>
+    <div class="toolbar-group" data-group="state">
+      <span class="toolbar-label">Состояние мысли:</span>
+      <button type="button" data-state="none" aria-pressed="false">Нет желания</button>
+      <button type="button" data-state="actual" aria-pressed="true">Актуальное</button>
+      <button type="button" data-state="unavailable" aria-pressed="false">Недоступное</button>
+      <button type="button" data-state="deferred" aria-pressed="false">Отложенное</button>
+      <button type="button" data-state="stale" aria-pressed="false">Устаревшее</button>
+      <button type="button" data-state="accepted" aria-pressed="false">Принято</button>
+      <button type="button" data-state="pending" aria-pressed="false">Ожидание</button>
+      <button type="button" data-state="refused" aria-pressed="false">Отказ</button>
+      <button type="button" data-state="result" aria-pressed="false">Результат</button>
+      <button type="button" data-state="llmOff" aria-pressed="false">LLM off</button>
+      <button type="button" data-state="lost" aria-pressed="false">Связь потеряна</button>
+      <button type="button" data-state="away" aria-pressed="false">Игрок ушёл</button>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" id="thoughts-reset">Сбросить демо</button>
+    </div>
+  </div>
+
+  <p class="sr-only" aria-live="polite" data-announcer></p>
+
+  <section class="section" id="screen">
+    <div class="section-head">
+      <h2>Экран</h2>
+      <p>
+        Desktop 1440×900 и mobile 390×844 в одном листе, внутри оболочки #364: девять пунктов
+        навигации, контекст героя в шапке, «Мир» активен как родитель Place. Состояние мысли
+        переключается тулбаром; масштаб «Остров/район» заменяет пузырь на HUD-якорь. Кнопки внутри
+        макета имитируют ответ мира: сеть и LLM не вызываются.
+      </p>
+    </div>
+    <div class="viewport-stage" data-view="both" id="viewport-stage">
+      <div class="frame-wrap frame-desktop">
+        <span class="frame-label">DESKTOP · 1440×900 · логический размер</span>
+        <div class="frame"><div class="frame-slot" data-frame="desktop"></div></div>
+      </div>
+      <div class="frame-wrap frame-mobile">
+        <span class="frame-label">MOBILE · 390×844</span>
+        <div class="frame"><div class="frame-slot" data-frame="mobile"></div></div>
+      </div>
+    </div>
+    <div class="note note-critical">
+      <strong>Главное правило.</strong> Мысль — предложение, не задача: она не двигает героя,
+      не блокирует карту, док и важные действия и не подменяет команду игрока. Согласие проходит
+      повторную проверку и может получить отказ (занят / устарело / недоступно). «Не сейчас» не
+      отменяет потребность и долгосрочное стремление, а повторное нажатие не продлевает паузу.
+      После ухода игрока пузырь не блокирует самостоятельную жизнь, а старые неподтверждённые
+      заявки не повторяются после возврата.
+    </div>
+  </section>
+
+  <section class="section" id="atlas">
+    <div class="section-head">
+      <h2>Кликабельный фрагмент для атласа #390</h2>
+      <p>
+        Появление мысли → решение игрока → ожидание → ответ мира → возврат к карте. Клик по шагу
+        переводит макет в соответствующее состояние: это узлы фрагмента для общего атласа, а не
+        настоящий сервер и не выполнение действий.
+      </p>
+    </div>
+    <ol class="flow" aria-label="Сценарий мысли персонажа">
+      <li class="flow-step" data-step="appear">
+        <span class="flow-num" aria-hidden="true">1</span>
+        <div class="flow-body">
+          <b>Появление мысли</b>
+          <span>Одна мысль над реальным маркером; остальные доступные — в панели. Без мысли экран не пуст.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="actual">Показать мысль</button>
+            <button type="button" data-flow="none">Нет желания</button>
+            <button type="button" data-flow="llmOff">LLM off</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="decide">
+        <span class="flow-num" aria-hidden="true">2</span>
+        <div class="flow-body">
+          <b>Решение игрока</b>
+          <span>Принять, отложить или игнорировать и отдать свою команду отдельно. Инициатива остаётся у игрока.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="accept">Согласиться</button>
+            <button type="button" data-flow="defer">Не сейчас</button>
+            <button type="button" data-flow="own">Своя команда</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="pending">
+        <span class="flow-num" aria-hidden="true">3</span>
+        <div class="flow-body">
+          <b>Ожидание и принятие</b>
+          <span>Кнопки гаснут, пока мир не ответит; принятие означает только созданную задачу, не успех.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="pending">Согласие в пути</button>
+            <button type="button" data-flow="accepted">Принято</button>
+            <button type="button" data-flow="lost">Связь потеряна</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="answer">
+        <span class="flow-num" aria-hidden="true">4</span>
+        <div class="flow-body">
+          <b>Ответ мира</b>
+          <span>Отказ не создаёт задачу; результат бывает и неудачным. Устаревшее и недоступное честно подписаны.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="refused">Отказ: занят</button>
+            <button type="button" data-flow="resultOk">Результат: готово</button>
+            <button type="button" data-flow="resultFail">Результат: не вышло</button>
+            <button type="button" data-flow="stale">Устарело</button>
+            <button type="button" data-flow="unavailable">Недоступно</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="return">
+        <span class="flow-num" aria-hidden="true">5</span>
+        <div class="flow-body">
+          <b>Возврат к карте</b>
+          <span>Мысль не держит карту: панель сворачивается, уход игрока не останавливает жизнь героя.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="away">Игрок ушёл</button>
+            <button type="button" data-flow="back">Вернуться к карте</button>
+          </div>
+        </div>
+      </li>
+    </ol>
+    <div class="note note-warning">
+      <strong>Граница фрагмента.</strong> Фрагмент не меняет мир, не двигает героя и не выполняет действий.
+      Полный контекст: <a href="394-place.html">#394 Место</a> · <a href="364-navigation.html">#364 навигация</a> ·
+      <a href="378-profile.html">#378 профиль</a> · статический борд <a href="402-thoughts.svg">402-thoughts.svg</a>.
+    </div>
+  </section>
+
+  <section class="section" id="matrix">
+    <div class="section-head">
+      <h2>Матрица состояний</h2>
+      <p>Состояния §7 issue #402 и честные ответы макета. Семантика #397/#400: TTL 60 игровых минут, «Не сейчас» — 30 игровых минут по тому же ключу.</p>
+    </div>
+    <table>
+      <thead><tr><th>Состояние</th><th>Что видит игрок</th><th>Что можно</th><th>Выход</th></tr></thead>
+      <tbody>
+        <tr>
+          <td data-label="Состояние">Нет желания (<code>none</code>)</td>
+          <td data-label="Что видит игрок">пузыря нет, «Сейчас мыслей нет»; панель пустая; карта и док полностью свободны</td>
+          <td data-label="Что можно">своя команда герою; карта</td>
+          <td data-label="Выход">→ мысль появится на значимом событии или обычной переоценке</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Актуальное (<code>actual</code>)</td>
+          <td data-label="Что видит игрок">один пузырь над маркером: текст от первого лица, причина, TTL; «Согласиться» / «Не сейчас»</td>
+          <td data-label="Что можно">принять, отложить, игнорировать, отдать свою команду</td>
+          <td data-label="Выход">→ принято / отложено / устарело / недоступно</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Недоступное (<code>unavailable</code>)</td>
+          <td data-label="Что видит игрок">пузырь с причиной; принять нельзя; «Другая мысль» и «Не сейчас»</td>
+          <td data-label="Что можно">сменить мысль, отложить, свою команду</td>
+          <td data-label="Выход">→ другая мысль или карта</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Отложенное (<code>deferred</code>)</td>
+          <td data-label="Что видит игрок">тихий пузырь «Отложено до 08:33»; тот же ключ не предлагается 30 игровых минут; панель помечает отложенную</td>
+          <td data-label="Что можно">другая мысль; свою команду отдать можно</td>
+          <td data-label="Выход">→ cooldown истекает; повторное «Не сейчас» паузу не продлевает</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Устаревшее (<code>stale</code>)</td>
+          <td data-label="Что видит игрок">«Мысль устарела: TTL 60 игровых минут истёк или факты изменились»; принять нельзя</td>
+          <td data-label="Что можно">обновить, скрыть</td>
+          <td data-label="Выход">→ новая мысль</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Принято (<code>accepted</code>)</td>
+          <td data-label="Что видит игрок">«Принято · задача создана · ждём выполнения»; второго accept нет</td>
+          <td data-label="Что можно">смотреть задачу, скрыть пузырь</td>
+          <td data-label="Выход">→ результат мира</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Ожидание (<code>pending</code>)</td>
+          <td data-label="Что видит игрок">кнопки погашены, спиннер, «Отправляем согласие…»</td>
+          <td data-label="Что можно">только ждать; карта остаётся доступной</td>
+          <td data-label="Выход">→ принято / отказ / связь потеряна</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Отказ (<code>refused</code>)</td>
+          <td data-label="Что видит игрок">«Не удалось принять: герой занят (BUSY)»; задача не создана, мысль не запущена</td>
+          <td data-label="Что можно">отложить, обновить, свою команду</td>
+          <td data-label="Выход">→ другая мысль</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Результат (<code>result</code>)</td>
+          <td data-label="Что видит игрок">завершено («Готово…») или не вышло («Не получилось…»); желание терминально</td>
+          <td data-label="Что можно">следующая мысль, карта</td>
+          <td data-label="Выход">→ следующая мысль</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">LLM off (<code>llmOff</code>)</td>
+          <td data-label="Что видит игрок">та же грамматика, но мысль от детерминированного планировщика; никакой случайности и «умной» причины</td>
+          <td data-label="Что можно">принять, отложить, свою команду</td>
+          <td data-label="Выход">→ как в актуальном</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Связь потеряна (<code>lost</code>, честность)</td>
+          <td data-label="Что видит игрок">«Ответ мира неизвестен; не повторяйте согласие вслепую»; HUD-чип связи красный</td>
+          <td data-label="Что можно">проверить связь, скрыть</td>
+          <td data-label="Выход">→ после восстановления связи новая проверка</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Игрок ушёл (<code>away</code>, §7)</td>
+          <td data-label="Что видит игрок">пузырь и панель скрыты/свёрнуты, карта свободна; «Игрок не здесь: герой продолжает сам»</td>
+          <td data-label="Что можно">вернуться к карте</td>
+          <td data-label="Выход">→ после возврата старые заявки не повторяются</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Переключатель режима</td>
+          <td data-label="Что видит игрок"><span class="tag tag-bad">отсутствует</span> никакой кнопки AUTONOMOUS / GUIDED / DIRECT</td>
+          <td data-label="Что можно">—</td>
+          <td data-label="Выход">снят решением #396/#397</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Границы честности</h3>
+    <table>
+      <thead><tr><th>Правило</th><th>Как показано в макете</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Правило">Согласие ≠ выполнение</td><td data-label="Как показано">после accept видно «принято · задача создана», затем возможен неудачный результат; отказ BUSY не создаёт задачу</td></tr>
+        <tr><td data-label="Правило">Игрок сохраняет инициативу</td><td data-label="Как показано">кнопки только принимают/откладывают; своя команда отправляется отдельно и не принимает мысль</td></tr>
+        <tr><td data-label="Правило">Карта не блокируется</td><td data-label="Как показано">пузырь привязан к маркеру и не ловит фокус; панель сворачивается; при уходе игрока всё скрыто</td></tr>
+        <tr><td data-label="Правило">TTL и cooldown</td><td data-label="Как показано">игровое время (60 / 30 минут), пауза не сокращает срок; authority устаревает в реальном времени</td></tr>
+        <tr><td data-label="Правило">Не раскрывать чужое</td><td data-label="Как показано">только собственные доступные мысли героя; скрытые мысли NPC не показываются</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="components">
+    <div class="section-head">
+      <h2>Использование компонентов #363</h2>
+      <p>Каждый элемент опирается на токены и правила из <code>363-design-tokens.md</code>, без новой палитры.</p>
+    </div>
+    <table>
+      <thead><tr><th>Компонент</th><th>Где в макете</th><th>Токены и правила #363</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Компонент">Оболочка игры</td><td data-label="Где">рейл из девяти пунктов (desktop), dock (mobile), шапка контекста</td><td data-label="Токены"><code>--game-bg</code>, <code>--game-panel</code>, <code>--game-border</code>; активный пункт <code>--game-warm</code> + <code>--game-accent</code>; цель ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Пузырь мысли</td><td data-label="Где">над маркером героя в кадре карты</td><td data-label="Токены"><code>--game-panel</code>, рамка <code>--warm-line</code>, радиус 12, мягкая тень; хвост указывает на маркер; не модальное окно, фокус не ловит</td></tr>
+        <tr><td data-label="Компонент">HUD-якорь</td><td data-label="Где">остров/район или невидимый герой</td><td data-label="Токены">чип <code>--game-panel</code> + <code>--game-border</code>, счётчик <code>--game-warm</code>/<code>--game-accent</code>, кнопка 44px; не притворяется координатой</td></tr>
+        <tr><td data-label="Компонент">Компактная панель мыслей</td><td data-label="Где">справа на desktop, под картой на mobile</td><td data-label="Токены"><code>--game-panel</code>, радиус 12, тень soft; до 3 строк; статус точкой и текстом, не только цветом</td></tr>
+        <tr><td data-label="Компонент">Статус мысли</td><td data-label="Где">актуально / недоступно / отложено / ожидание / отказ / результат</td><td data-label="Токены"><code>--game-success</code> / <code>--game-warning</code> / <code>--game-critical</code> + заливка 7%; <code>role="status"</code> / <code>role="alert"</code></td></tr>
+        <tr><td data-label="Компонент">Primary-действие</td><td data-label="Где">«Согласиться», «Обновить мысль», «Отправить»</td><td data-label="Токены"><code>--game-accent</code>, текст <code>--game-panel</code>, hover <code>--game-accent-hover</code>; радиус 8; ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Вторичное действие</td><td data-label="Где">«Не сейчас», «Другая мысль», «Скрыть», «Своя команда →»</td><td data-label="Токены"><code>--game-panel</code> / <code>--game-border</code>; текстовая ссылка <code>--game-accent</code>; ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Поле своей команды</td><td data-label="Где">отдельная панель, не внутри мысли</td><td data-label="Токены">высота 44px, рамка <code>--game-border</code>, фон <code>--game-bg</code>, видимый focus; подпись не только placeholder</td></tr>
+        <tr><td data-label="Компонент">Маркер героя / POI</td><td data-label="Где">карта поселения</td><td data-label="Токены">точка героя <code>--game-accent</code> + кольцо; POI <code>--game-success</code>; подписи ≥ 11px</td></tr>
+        <tr><td data-label="Компонент">Focus ring</td><td data-label="Где">все кнопки, поля, ссылки фрагмента</td><td data-label="Токены"><code>:focus-visible</code>, 2px <code>--game-focus</code>, offset 2</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      <strong>Только существующий язык.</strong> Палитра, типографика, радиусы и цели взяты из
+      §27/§27.1 и #363; новых цветов и «геймифицированных» бейджей нет. Значения, имена и причины
+      в кадре условны и подписаны как данные.
+    </div>
+  </section>
+
+  <section class="section" id="capabilities">
+    <div class="section-head">
+      <h2>Существующие возможности и границы</h2>
+      <p>Только то, что уже есть в механике и оболочке, и то, что макет намеренно не делает.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Существует <span class="tag tag-ok">real</span></h3>
+        <ul>
+          <li>карта Мира с LOD 1–3 и маркером героя (#391–#393): масштаб не двигает героя;</li>
+          <li>оболочка #364: девять пунктов, контекст героя, Place как <code>#/location/:id</code> внутри Мира;</li>
+          <li>сервис желаний (#400 W2-B): <code>proposed</code>, <code>accepted</code>, <code>running</code>, <code>deferred</code>, <code>expired</code>, <code>unavailable</code> и терминальные; TTL 60 и cooldown 30 игровых минут;</li>
+          <li>принятие/отсрочка как команды владельца с повторной валидацией, занятостью и epoch/context-проверкой;</li>
+          <li>своя команда игрока идёт обычным путём арбитра и не блокируется мыслью;</li>
+          <li>offline-планировщик: при уходе игрока герой живёт сам, старые заявки не воспроизводятся.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Предлагает макет <span class="tag tag-warn">design</span></h3>
+        <ul>
+          <li>один пузырь над фактическим маркером, до трёх мыслей в компактной панели;</li>
+          <li>HUD-якорь вместо пузыря на острове/районе и при невидимом герое;</li>
+          <li>«Согласиться» / «Не сейчас» и отдельная своя команда в одной сцене;</li>
+          <li>честные состояния ожидания, отказа, устаревания, недоступности, результата, LLM off и потери связи;</li>
+          <li>матрица состояний и фрагмент атласа как проверяемая форма.</li>
+          <li class="mini">UI мыслей сегодня не существует: это контракт #397 и дизайн #402; реализация отдельно.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не добавляется <span class="tag tag-bad">boundary</span></h3>
+        <ul>
+          <li>никакого переключателя режима управления (#396/#397);</li>
+          <li>никаких новых действий, географии, экономики, ролей или API;</li>
+          <li>никакой блокирующей модалки поверх карты, дока или важного действия;</li>
+          <li>никакого автоматического исполнения желания или принудительного квеста;</li>
+          <li>никакого раскрытия скрытых мыслей или данных NPC;</li>
+          <li>никакой подмены «недоступно/отказ» успешным результатом.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Семантика #397 <span class="tag">design input</span></h3>
+        <ul>
+          <li>один активный пузырь; список до 3 актуальных предложений;</li>
+          <li>wish — предложение с причиной из проверяемых фактов, не задача;</li>
+          <li>player goal и собственные мысли героя — разные сущности;</li>
+          <li>принятие — явная команда владельца, повторно валидируемая;</li>
+          <li>«игнорировать» = отсутствие команды, без штрафа послушания;</li>
+          <li>отложенное никогда не запускается само, пока игрок online.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-success">
+      <strong>Пример приёмки (Gherkin).</strong> Дано: герой стоит в поселении, у него есть актуальная
+      мысль. Когда игрок нажимает «Согласиться», тогда видно ожидание, а затем честный ответ мира:
+      задача создана или отказ (занят / устарело), и мысль не запускается сама. Когда игрок нажимает
+      «Не сейчас», тогда мысль скрывается, а тот же ключ не предлагается 30 игровых минут; повторное
+      нажатие паузу не продлевает. Когда игрок вводит свою команду, тогда она уходит отдельным путём
+      и не принимает мысль. Когда игрок уходит или масштаб становится островным, тогда пузырь не
+      висит над вымышленной точкой и не блокирует карту, а герой продолжает жить сам.
+    </div>
+  </section>
+
+  <section class="section" id="handoff">
+    <div class="section-head">
+      <h2>Design handoff: что фиксирует макет и что реализует production</h2>
+      <p>Утверждение дизайна не равно приёмке реализации и не закрывает issue.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Этот handoff фиксирует <span class="tag tag-ok">design</span></h3>
+        <ul>
+          <li>композицию desktop 1440×900 и mobile 390×844 в оболочке #364;</li>
+          <li>правило якоря: пузырь у фактического маркера, HUD-якорь на острове/районе и при невидимом герое;</li>
+          <li>грамматику мысли: первое лицо, краткая причина, TTL, три действия (принять / отложить / своя команда);</li>
+          <li>компактную панель до 3 мыслей и статусы каждого состояния §7;</li>
+          <li>состояния ожидания, отказа, устаревания, недоступности, результата, LLM off, потери связи и ухода игрока;</li>
+          <li>семантику, цели 44×44, видимый focus и 11px-пол типа.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Production реализует отдельно <span class="tag tag-warn">impl</span></h3>
+        <ul>
+          <li>read model до 3 предложений и поля причины/TTL/статуса из #397/#400;</li>
+          <li>компоненты пузыря, HUD-якоря и панели в общем Game Shell;</li>
+          <li>команды accept/defer с idempotency, повторной валидацией и честными ошибками;</li>
+          <li>связку с задачей и реальным outcome, а не с текстом LLM;</li>
+          <li>поведение offline/absent и очистку старых заявок после reconnect;</li>
+          <li>тесты, keyboard/focus и a11y-проверку в браузере, реальные данные карты.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не в этом артефакте <span class="tag tag-bad">scope</span></h3>
+        <ul>
+          <li>production-код, тесты, specs и другие борды;</li>
+          <li>backend, симуляция, новые действия, география, экономика;</li>
+          <li>изменение механики #400/#401 или контракта #397;</li>
+          <li>переключатель режимов и любые его состояния;</li>
+          <li>визуальная приёмка владельцем и закрытие #402.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Доступность <span class="tag">a11y</span></h3>
+        <ul>
+          <li>пузырь — не модальное окно: фокус не ловится, Tab идёт дальше по карте;</li>
+          <li>все действия и поля семантические, ≥ 44×44; у полей есть подписи через <code>aria-label</code>;</li>
+          <li>видимый <code>:focus-visible</code> на кнопках, полях и ссылках;</li>
+          <li>статусы через <code>role="status"</code> / <code>role="alert"</code>; состояние не только цветом;</li>
+          <li>не меньше 11px для подписей, включая dock и пузырь;</li>
+          <li>клавиатурный путь: тулбар → карта → пузырь → «Согласиться» / «Не сейчас» → панель → своя команда; <code>Esc</code> не нужен, потому что нет модального слоя;</li>
+          <li><code>prefers-reduced-motion</code> отключает спиннер и переходы; пузырь не перекрывает док и важные действия.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span><strong>#402 · Мысли персонажа.</strong> Интерактивный design handoff, не production-ассет и не игровой факт. Приёмка владельцем и реализация — отдельные шаги.</span>
+    <span>Источники: docs/VISUAL-BIBLE.md §18, §19, §27, §27.1; #363 токены и компоненты; #364 навигация и слои; #391–#393 LOD; #394 место; issue #402; #397 контракт; specs/026-living-personality/spec.md §6–7; specs/033-motivation/spec.md; backend/app/actions/lifecycle.py (wish service); 402-thoughts.svg; README каталога.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  function slice(list) { return Array.prototype.slice.call(list); }
+
+  var stage = document.getElementById("viewport-stage");
+  var viewButtons = slice(document.querySelectorAll("button[data-view]"));
+  var lodButtons = slice(document.querySelectorAll("button[data-lod]"));
+  var stateButtons = slice(document.querySelectorAll("button[data-state]"));
+  var announcer = document.querySelector("[data-announcer]");
+
+  var NAV = [
+    ["Мир", "◎"], ["Чат", "✉"], ["Люди", "☺"], ["Инвентарь", "▣"], ["Рынок", "◇"],
+    ["Дела", "✎"], ["Цель", "⚑"], ["Профиль", "☰"], ["Образ", "◧"]
+  ];
+
+  var ICON = '<svg class="t-ico" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">' +
+    '<path d="M8 16.5a4.2 4.2 0 0 1-.6-8.36A5.2 5.2 0 0 1 17.2 9.3a3.7 3.7 0 0 1-.5 7.2H8Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/>' +
+    '<circle cx="6.4" cy="19.4" r="1.3" fill="currentColor"/><circle cx="4.2" cy="22" r="0.7" fill="currentColor"/></svg>';
+
+  /* Условные демонстрационные мысли: не игровые факты. */
+  var THOUGHTS = [
+    {
+      title: "Перекусить в пекарне",
+      text: "«Хочется тёплого хлеба, пока пекарня открыта»",
+      reason: "Голод 62/100 · пекарня рядом · открыта до 12:00",
+      ttl: 42,
+      base: "actual",
+      status: "актуальная · ещё 42 игровые минуты"
+    },
+    {
+      title: "Заглянуть в ратушу",
+      text: "«Надо уточнить расписание парома»",
+      reason: "Ратуша закрыта до 09:00 · действие сейчас недоступно",
+      ttl: 55,
+      base: "unavailable",
+      status: "недоступная · ратуша закрыта"
+    },
+    {
+      title: "Посидеть у причала",
+      text: "«Стоит выдохнуть у воды»",
+      reason: "Настроение 71/100 · причал рядом",
+      ttl: 30,
+      base: "deferred",
+      status: "отложенная · до 08:33"
+    }
+  ];
+
+  var STATE_LABEL = {
+    none: "нет желания",
+    actual: "актуальная мысль",
+    unavailable: "мысль недоступна",
+    deferred: "мысль отложена",
+    stale: "мысль устарела",
+    accepted: "принято, задача создана",
+    pending: "ожидание ответа",
+    refused: "отказ",
+    result: "результат",
+    llmOff: "LLM выключена",
+    lost: "связь потеряна",
+    away: "игрок не здесь"
+  };
+
+  var S = {
+    view: "both",
+    lod: "local",
+    state: "actual",
+    thought: 0,
+    panelOpen: true,
+    outcome: "ok",
+    cmdDraft: "",
+    flash: "",
+    flashKind: "status",
+    pendingTimer: null
+  };
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function fitFrames() {
+    var view = stage.getAttribute("data-view") || "both";
+    var available = Math.max(240, stage.clientWidth - 4) - (view === "both" ? 20 : 0);
+    var total = view === "desktop" ? 1440 : view === "mobile" ? 390 : 1440 + 390;
+    stage.style.setProperty("--scale", String(Math.max(0.2, Math.min(1, available / total))));
+  }
+
+  /* ---------- shell ---------- */
+
+  function navHtml() {
+    return NAV.map(function (item) {
+      var current = item[0] === "Мир";
+      return '<button type="button" data-nav="' + esc(item[0]) + '"' + (current ? ' aria-current="page"' : "") + ">" +
+        '<span class="ico" aria-hidden="true">' + item[1] + "</span><span>" + esc(item[0]) + "</span></button>";
+    }).join("");
+  }
+
+  function connChip() {
+    return S.state === "lost"
+      ? '<span class="hud bad">Связь: потеряна</span>'
+      : '<span class="hud">Связь: есть</span>';
+  }
+
+  function ctxHtml() {
+    return '<div class="ctx">' +
+        '<span class="avatar" aria-hidden="true">АМ</span>' +
+        '<span class="who"><b>Алиса Морозова</b><span>Фермер · Дом · День 17 · 08:03</span></span>' +
+      "</div>" +
+      '<div class="meta">' + connChip() +
+        "<span>HUD: +18°C · ясно</span><span>Мир · #/location/…</span><span>Рейнеке</span>" +
+      "</div>";
+  }
+
+  function headHtml(mobile) {
+    return '<header class="route-head"><div>' +
+        '<div class="eyebrow">Мир · Место · Главное поселение</div>' +
+        "<h2>Карта и мысли героя</h2>" +
+        "<p>Без переключателя режима: инициатива у игрока, герой живёт сам.</p>" +
+      "</div>" +
+      '<span class="badge">' + (mobile ? "390×844" : "1440×900") + " · условный кадр</span></header>";
+  }
+
+  /* ---------- map ---------- */
+
+  function lodRowHtml() {
+    var island = S.lod === "island";
+    function chip(label, on) { return '<span class="lod-chip' + (on ? " on" : "") + '">' + label + "</span>"; }
+    return '<div class="lod-row"><span class="lod-title">Масштаб:</span>' +
+      chip("Остров", island) + chip("Район", island) + chip("Поселение", !island) + chip("POI", !island) +
+      '<span class="lod-now">сейчас: <b>' + (island ? "остров/район · HUD-якорь" : "поселение/POI · пузырь у маркера") + "</b></span></div>";
+  }
+
+  function mapArt() {
+    var buildings = '<g fill="#D8C9AE" stroke="#BFAE8E" stroke-width="1">' +
+      '<rect x="180" y="250" width="42" height="30" rx="3"/><rect x="236" y="262" width="34" height="24" rx="3"/>' +
+      '<rect x="420" y="240" width="48" height="32" rx="3"/><rect x="486" y="256" width="30" height="22" rx="3"/>' +
+      '<rect x="250" y="352" width="44" height="30" rx="3"/><rect x="520" y="342" width="40" height="28" rx="3"/>' +
+      "</g>";
+    var trees = [[120, 240], [150, 268], [560, 230], [610, 260], [660, 340], [90, 380], [200, 430], [600, 420]]
+      .map(function (c) { return '<circle cx="' + c[0] + '" cy="' + c[1] + '" r="9"/>'; }).join("");
+    return '<svg class="map-art" viewBox="0 0 800 520" preserveAspectRatio="none" aria-hidden="true" focusable="false">' +
+      '<rect width="800" height="520" fill="#BFD3D2"/>' +
+      '<rect y="330" width="800" height="190" fill="#AEC3BE"/>' +
+      '<path d="M0 206 Q90 184 180 196 T360 188 T540 198 T800 186 L800 520 L0 520 Z" fill="#E9E0CC"/>' +
+      '<path d="M0 206 Q90 184 180 196 T360 188 T540 198 T800 186" fill="none" stroke="#D6C8AE" stroke-width="4"/>' +
+      '<path d="M60 300 Q220 270 380 300 T740 292" fill="none" stroke="#D8CBB2" stroke-width="14" stroke-linecap="round"/>' +
+      '<path d="M60 300 Q220 270 380 300 T740 292" fill="none" stroke="#C7B698" stroke-width="2" stroke-dasharray="6 8"/>' +
+      '<path d="M330 380 Q360 320 470 300" fill="none" stroke="#D8CBB2" stroke-width="10" stroke-linecap="round"/>' +
+      '<path d="M120 420 Q260 380 300 330" fill="none" stroke="#D8CBB2" stroke-width="8" stroke-linecap="round"/>' +
+      buildings +
+      '<g fill="#9FAE8E">' + trees + "</g>" +
+      '<path d="M700 300 L760 300 M720 300 L720 360" stroke="#B9A98B" stroke-width="6" stroke-linecap="round"/>' +
+      "</svg>";
+  }
+
+  function poiHtml() {
+    var POI = [["Магазин", 24, 56], ["Пекарня", 74, 44], ["Ратуша", 32, 74], ["Причал", 84, 82]];
+    return POI.map(function (p) {
+      return '<span class="poi" style="left:' + p[1] + "%;top:" + p[2] + '%"><span class="poi-dot" aria-hidden="true"></span>' + esc(p[0]) + "</span>";
+    }).join("");
+  }
+
+  function heroHtml() {
+    return '<span class="hero"><span class="hero-dot" aria-hidden="true">АМ</span><span class="hero-tag">Алиса · вы здесь</span></span>';
+  }
+
+  function hudAnchorHtml() {
+    return '<div class="hud-anchor" role="group" aria-label="Компактный якорь мыслей в HUD">' + ICON +
+      '<span class="ha-text"><b>Мысль</b> · ' + esc(THOUGHTS[0].title) + "</span>" +
+      '<span class="ha-count" aria-label="Доступно мыслей: 3">3</span>' +
+      '<button type="button" class="ha-btn" data-act="open-thoughts">Открыть</button></div>';
+  }
+
+  function mapHtml() {
+    return '<div class="map" role="group" aria-label="Условная карта поселения с маркером героя">' +
+      mapArt() + poiHtml() + heroHtml() +
+      (S.lod === "island" ? hudAnchorHtml() : bubbleHtml()) +
+      '<span class="map-cap">Условная карта · маркер героя на фактической позиции</span>' +
+      (S.lod === "island" ? '<span class="map-hint">Остров/район: якорь в HUD, не над вымышленной координатой</span>' : "") +
+      "</div>";
+  }
+
+  /* ---------- thought bubble ---------- */
+
+  function actions(accept) {
+    return '<div class="thought-actions">' +
+      (accept ? '<button type="button" class="btn primary" data-act="accept">Согласиться</button>' : "") +
+      '<button type="button" class="btn" data-act="defer">Не сейчас</button>' +
+      '<button type="button" class="btn ghost" data-act="focus-own">Своя команда →</button>' +
+      "</div>";
+  }
+
+  function bubbleHtml() {
+    if (S.state === "none" || S.state === "away") return "";
+    var t = THOUGHTS[S.thought] || THOUGHTS[0];
+    var ttl = "ещё " + t.ttl + " игровые минуты";
+    var tone = "";
+    var body = "";
+    switch (S.state) {
+      case "actual":
+        body = '<p class="thought-text">' + t.text + "</p>" +
+          '<p class="thought-reason"><b>Почему:</b> ' + t.reason + "</p>" +
+          actions(true) +
+          '<p class="bubble-note">Согласие не гарантирует выполнение: мир может ответить отказом.</p>';
+        break;
+      case "llmOff":
+        ttl = "LLM off · детерминированно";
+        body = '<p class="thought-text">' + t.text + "</p>" +
+          '<p class="thought-reason"><b>Почему:</b> ' + t.reason + "</p>" +
+          actions(true) +
+          '<p class="bubble-note">LLM выключена: это не случайная мысль, а детерминированный выбор по фактам.</p>';
+        break;
+      case "unavailable":
+        ttl = "недоступна";
+        tone = "warn";
+        body = '<p class="thought-text">' + t.text + "</p>" +
+          '<p class="thought-reason">' + t.reason + "</p>" +
+          '<p class="status pending">Сейчас недоступно: действие не будет запущено.</p>' +
+          '<div class="thought-actions"><button type="button" class="btn" data-act="next-thought">Другая мысль</button>' +
+          '<button type="button" class="btn" data-act="next-thought">Скрыть</button></div>';
+        break;
+      case "deferred":
+        ttl = "отложена";
+        tone = "warn";
+        body = '<p class="thought-text">' + t.text + "</p>" +
+          '<div class="thought-quiet">' + ICON + "<div><b>Отложено до 08:33</b><span>Тот же ключ не предлагается 30 игровых минут; потребность не отменена.</span></div></div>" +
+          '<div class="thought-actions"><button type="button" class="btn" data-act="next-thought">Другая мысль</button></div>' +
+          '<p class="bubble-note">Повторное «Не сейчас» не продлевает паузу.</p>';
+        break;
+      case "stale":
+        ttl = "устарела";
+        tone = "warn";
+        body = '<p class="thought-text">' + t.text + "</p>" +
+          '<p class="status pending">Мысль устарела: истёк TTL 60 игровых минут или изменились факты. Действие не запущено.</p>' +
+          '<div class="thought-actions"><button type="button" class="btn primary" data-act="refresh">Обновить мысль</button>' +
+          '<button type="button" class="btn" data-act="next-thought">Скрыть</button></div>';
+        break;
+      case "accepted":
+        ttl = "принято";
+        tone = "ok";
+        body = '<p class="thought-text">' + t.text + "</p>" +
+          '<p class="status ok" role="status">Принято · задача создана · ждём выполнения</p>' +
+          '<div class="thought-actions"><button type="button" class="btn" data-act="open-task">Смотреть задачу</button>' +
+          '<button type="button" class="btn" data-act="next-thought">Скрыть</button></div>' +
+          '<p class="bubble-note">Это не значит, что действие уже выполнено.</p>';
+        break;
+      case "pending":
+        ttl = "ожидание ответа";
+        tone = "warn";
+        body = '<p class="thought-text">' + t.text + "</p>" +
+          '<p class="status pending" role="status"><span class="spinner" aria-hidden="true"></span>Отправляем согласие…</p>' +
+          '<div class="thought-actions"><button type="button" class="btn primary" disabled>Согласиться</button>' +
+          '<button type="button" class="btn" disabled>Не сейчас</button></div>';
+        break;
+      case "refused":
+        ttl = "отказ";
+        tone = "bad";
+        body = '<p class="status bad" role="alert">Не удалось принять: герой занят (BUSY). Мысль не запущена, задача не создана.</p>' +
+          '<div class="thought-actions"><button type="button" class="btn" data-act="defer">Не сейчас</button>' +
+          '<button type="button" class="btn" data-act="refresh">Обновить</button></div>';
+        break;
+      case "result":
+        ttl = "результат";
+        tone = S.outcome === "ok" ? "ok" : "bad";
+        body = (S.outcome === "ok"
+            ? '<p class="status ok" role="status">Готово: поел в пекарне. Желание завершено.</p>'
+            : '<p class="status bad" role="alert">Не получилось: пекарня закрылась. Желание завершено с отказом.</p>') +
+          '<div class="thought-actions"><button type="button" class="btn" data-act="next-thought">Следующая мысль</button></div>';
+        break;
+      case "lost":
+        ttl = "связь потеряна";
+        tone = "bad";
+        body = '<p class="status bad" role="alert">Связь потеряна. Ответ мира неизвестен; не повторяйте согласие вслепую.</p>' +
+          '<div class="thought-actions"><button type="button" class="btn" data-act="retry">Проверить связь</button>' +
+          '<button type="button" class="btn" data-act="next-thought">Скрыть</button></div>';
+        break;
+      default:
+        return "";
+    }
+    return '<span class="thought-tail ' + tone + '" aria-hidden="true"></span>' +
+      '<section class="thought ' + tone + '" aria-label="Мысль героя">' +
+      '<div class="thought-head">' + ICON + "<b>Мысль</b><span class=\"ttl\">" + esc(ttl) + "</span></div>" + body + "</section>";
+  }
+
+  /* ---------- panel / own command / status ---------- */
+
+  function itemStatus(i) {
+    if (i === S.thought) {
+      switch (S.state) {
+        case "pending": return { tone: "warn", text: "ожидание ответа…" };
+        case "accepted": return { tone: "ok", text: "принята · задача создана" };
+        case "refused": return { tone: "bad", text: "отказ · герой занят" };
+        case "result": return { tone: S.outcome === "ok" ? "ok" : "bad", text: S.outcome === "ok" ? "результат · готово" : "результат · не вышло" };
+        case "stale": return { tone: "warn", text: "устарела · TTL истёк" };
+        case "lost": return { tone: "bad", text: "связь потеряна · ответ неизвестен" };
+        case "llmOff": return { tone: "warn", text: "актуальная · LLM off, детерминированно" };
+        default: break;
+      }
+    }
+    var t = THOUGHTS[i];
+    return { tone: t.base === "actual" ? "" : "warn", text: t.status };
+  }
+
+  function itemHtml(i) {
+    var t = THOUGHTS[i];
+    var st = itemStatus(i);
+    return '<li class="t-item' + (i === S.thought && S.state !== "none" ? " current" : "") + '">' +
+      '<span class="t-mark ' + st.tone + '" aria-hidden="true"></span>' +
+      '<span class="t-body"><b>' + esc(t.title) + "</b><span>" + esc(st.text) + "</span></span>" +
+      '<button type="button" class="t-open" data-act="focus-thought" data-index="' + i + '">Показать</button></li>';
+  }
+
+  function panelHtml() {
+    var count = (S.state === "none" || S.state === "away") ? 0 : 3;
+    var head = '<div class="panel-head"><h4>' + ICON + "Мысли · " + count + "</h4>" +
+      '<button type="button" class="mini-btn" data-act="toggle-panel" aria-expanded="' + S.panelOpen + '">' +
+      (S.panelOpen ? "Свернуть" : "Развернуть") + "</button></div>";
+    var body;
+    if (!S.panelOpen) {
+      body = '<p class="micro">Свёрнуто: карта свободна, мысли её не блокируют.</p>';
+    } else if (S.state === "none") {
+      body = '<div class="empty-line">Сейчас мыслей нет. Герой живёт сам; своя команда доступна отдельно.</div>';
+    } else if (S.state === "away") {
+      body = '<div class="empty-line">Игрок не здесь: пузырь скрыт, карта не заблокирована. Герой продолжает жизнь сам; старые заявки не повторятся после возврата.</div>';
+    } else {
+      body = '<ol class="t-list">' + THOUGHTS.map(function (t, i) { return itemHtml(i); }).join("") + "</ol>" +
+        '<p class="micro privacy">Только собственные доступные мысли героя; скрытое не раскрывается.</p>';
+    }
+    return '<section class="panel thoughts" aria-label="Компактная панель мыслей">' + head + body + "</section>";
+  }
+
+  function ownHtml() {
+    var disabled = S.state === "away";
+    return '<section class="panel own" aria-label="Своя команда герою"><h4>Своя команда герою</h4>' +
+      '<div class="own-row"><input type="text" data-own-input aria-label="Куда пойти или что сделать" placeholder="куда пойти или что сделать" value="' + esc(S.cmdDraft) + '"' + (disabled ? " disabled" : "") + ">" +
+      '<button type="button" class="btn primary" data-act="own"' + (disabled ? " disabled" : "") + ">Отправить</button></div>" +
+      '<p class="micro">Отдельно от мысли: команда идёт обычным путём арбитра и не принимает и не отменяет мысль. Занятость героя даёт честный отказ.</p></section>';
+  }
+
+  function defaultStatus() {
+    switch (S.state) {
+      case "none": return "Желаний нет: герой живёт сам, ничего не навязывается.";
+      case "actual": return "Одна мысль над маркером; карта, док и действия не перекрыты. Остальные — в панели.";
+      case "unavailable": return "Мысль недоступна: принять нельзя, причина видна.";
+      case "deferred": return "Отложено на 30 игровых минут по тому же ключу; потребность не отменена.";
+      case "stale": return "Мысль устарела: TTL истёк или факты изменились; принять нельзя.";
+      case "accepted": return "Принято: задача создана. Это не значит, что она уже выполнена.";
+      case "pending": return "Ожидание ответа мира: кнопки погашены, карта доступна.";
+      case "refused": return "Отказ: герой занят. Мысль не запущена, задача не создана.";
+      case "result": return S.outcome === "ok" ? "Результат: выполнено. Желание завершено." : "Результат: не получилось. Желание завершено с отказом.";
+      case "llmOff": return "LLM выключена: мысль выбрана детерминированно по фактам, не случайно.";
+      case "lost": return "Связь потеряна: ответ мира неизвестен; не повторяйте согласие вслепую.";
+      case "away": return "Игрок не здесь: пузырь скрыт, герой продолжает жизнь сам.";
+      default: return "";
+    }
+  }
+
+  function statusHtml() {
+    var text = S.flash || defaultStatus();
+    var cls = S.flash ? (S.flashKind === "alert" ? "bad" : S.flashKind === "ok" ? "ok" : "") : "";
+    var role = S.flash && S.flashKind === "alert" ? "alert" : "status";
+    return '<p class="status-line ' + cls + '" role="' + role + '" tabindex="-1">' + esc(text) + "</p>";
+  }
+
+  function legendHtml() {
+    return '<section class="panel legend" aria-label="Правила мысли"><h4>Правила</h4><ul>' +
+      "<li><b>Маркер:</b> пузырь только у фактической позиции; остров/район — якорь в HUD.</li>" +
+      "<li><b>Согласие</b> решает намерение, но не гарантирует выполнение.</li>" +
+      "<li><b>«Не сейчас»</b> — 30 игровых минут по тому же ключу; TTL 60.</li>" +
+      "<li><b>Своя команда</b> никогда не блокируется мыслью.</li>" +
+      "<li><b>Без переключателя режима:</b> игрок решает, герой живёт сам.</li>" +
+      "</ul></section>";
+  }
+
+  function screenHtml(mobile) {
+    return headHtml(mobile) +
+      '<div class="world-grid"><div class="map-col">' + lodRowHtml() + mapHtml() + "</div>" +
+      '<div class="side">' + panelHtml() + ownHtml() + statusHtml() + (mobile ? "" : legendHtml()) + "</div></div>";
+  }
+
+  function shellHtml(mobile) {
+    return '<div class="app ' + (mobile ? "m" : "d") + '" role="group" aria-label="Макет мыслей персонажа, ' + (mobile ? "mobile 390×844" : "desktop 1440×900") + '">' +
+      '<div class="brand"><b>ВЛ1: Рейнеке</b><span>Северный остров · Тёплый вечер</span></div>' +
+      '<header class="top">' + ctxHtml() + "</header>" +
+      '<nav class="rail" aria-label="Разделы">' + navHtml() + "</nav>" +
+      '<main class="main">' + screenHtml(mobile) + "</main>" +
+      '<nav class="dock" aria-label="Разделы">' + navHtml() + "</nav>" +
+      "</div>";
+  }
+
+  /* ---------- render / state ---------- */
+
+  function render() {
+    var ae = document.activeElement;
+    var focusAct = ae && ae.getAttribute ? ae.getAttribute("data-act") : null;
+    var d = document.querySelector('[data-frame="desktop"]');
+    var m = document.querySelector('[data-frame="mobile"]');
+    if (d) d.innerHTML = shellHtml(false);
+    if (m) m.innerHTML = shellHtml(true);
+    if (announcer) announcer.textContent = "Состояние: " + STATE_LABEL[S.state] + ".";
+    if (focusAct) {
+      var next = document.querySelector('[data-frame] [data-act="' + focusAct + '"]:not([disabled])');
+      if (!next) next = document.querySelector('[data-frame="desktop"] [role="status"], [data-frame="desktop"] [role="alert"]');
+      if (next && next.focus) next.focus({ preventScroll: true });
+    }
+  }
+
+  function syncToolbar() {
+    viewButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-view") === S.view ? "true" : "false"); });
+    lodButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-lod") === S.lod ? "true" : "false"); });
+    stateButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-state") === S.state ? "true" : "false"); });
+    var current = S.state === "away" ? "return"
+      : S.state === "pending" || S.state === "accepted" || S.state === "lost" ? "pending"
+      : S.state === "refused" || S.state === "result" || S.state === "stale" || S.state === "unavailable" ? "answer"
+      : S.state === "deferred" ? "decide"
+      : "appear";
+    slice(document.querySelectorAll(".flow-step")).forEach(function (li) {
+      if (li.getAttribute("data-step") === current) li.setAttribute("aria-current", "step");
+      else li.removeAttribute("aria-current");
+    });
+  }
+
+  function setView(view) {
+    S.view = view;
+    stage.setAttribute("data-view", view);
+    syncToolbar();
+    fitFrames();
+  }
+
+  function setLod(lod) {
+    S.lod = lod;
+    syncToolbar();
+    render();
+  }
+
+  function setState(state, opts) {
+    opts = opts || {};
+    if (S.pendingTimer) { window.clearTimeout(S.pendingTimer); S.pendingTimer = null; }
+    var wasAway = S.state === "away";
+    S.state = state;
+    S.flash = opts.flash || "";
+    S.flashKind = opts.flashKind || "status";
+    if (opts.outcome) S.outcome = opts.outcome;
+    if (opts.thought != null) S.thought = opts.thought;
+    else if (state === "unavailable") S.thought = 1;
+    else if (state === "deferred") S.thought = 2;
+    else S.thought = 0;
+    if (state === "away") S.panelOpen = false;
+    else if (wasAway) S.panelOpen = true;
+    syncToolbar();
+    render();
+  }
+
+  function flash(text, kind) {
+    S.flash = text;
+    S.flashKind = kind || "status";
+    render();
+  }
+
+  function accept() {
+    if (S.state !== "actual" && S.state !== "llmOff") {
+      flash("Согласиться нельзя: мысль недоступна, отложена или уже решена.", "alert");
+      return;
+    }
+    setState("pending");
+    S.pendingTimer = window.setTimeout(function () {
+      if (S.state === "pending") setState("accepted");
+    }, 1100);
+  }
+
+  function focusThought(i) {
+    var base = THOUGHTS[i].base;
+    if (base === "actual") setState(S.state === "llmOff" ? "llmOff" : "actual", { thought: i });
+    else setState(base, { thought: i });
+  }
+
+  function visibleFrame() {
+    var d = document.querySelector(".frame-desktop");
+    return d && d.offsetParent !== null ? "desktop" : "mobile";
+  }
+
+  function focusOwn() {
+    var input = document.querySelector('[data-frame="' + visibleFrame() + '"] [data-own-input]');
+    if (input) { input.focus(); input.scrollIntoView({ block: "nearest" }); }
+  }
+
+  function submitOwn(button) {
+    if (S.state === "away") { flash("Пока игрок не здесь, команда не отправляется.", "alert"); return; }
+    var row = button.closest ? button.closest(".own-row") : null;
+    var input = row ? row.querySelector("input") : null;
+    var value = (input ? input.value : S.cmdDraft).trim();
+    if (!value) { flash("Введите команду: куда пойти или что сделать.", "alert"); return; }
+    S.cmdDraft = value;
+    flash("Команда отправлена отдельно от мысли: «" + value + "» · обычный путь арбитра. Мысль не принята и не отменена.", "ok");
+  }
+
+  /* ---------- events ---------- */
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-act]") : null;
+    if (!el) return;
+    var act = el.getAttribute("data-act");
+    if (act === "accept") accept();
+    else if (act === "defer") setState("deferred");
+    else if (act === "next-thought") setState("actual");
+    else if (act === "refresh") setState("actual", { flash: "Мысль обновлена по свежим фактам.", flashKind: "ok" });
+    else if (act === "open-task") flash("Экран задачи в этот фрагмент не входит; задача создана миром.", "status");
+    else if (act === "retry") setState("actual", { flash: "Связь восстановлена (имитация).", flashKind: "ok" });
+    else if (act === "focus-own") focusOwn();
+    else if (act === "toggle-panel") { S.panelOpen = !S.panelOpen; render(); }
+    else if (act === "focus-thought") focusThought(parseInt(el.getAttribute("data-index"), 10));
+    else if (act === "open-thoughts") { S.panelOpen = true; flash("Мысли открыты в панели; карта остаётся доступной.", "status"); }
+    else if (act === "own") submitOwn(el);
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-nav]") : null;
+    if (!el) return;
+    var name = el.getAttribute("data-nav");
+    flash(name === "Мир" ? "Вы уже в контексте Мира: карта и мысли героя." : "Раздел «" + name + "» в этот фрагмент не входит; макет не меняет маршрут.", "status");
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-flow]") : null;
+    if (!el) return;
+    var f = el.getAttribute("data-flow");
+    if (f === "actual") setState("actual");
+    else if (f === "none") setState("none");
+    else if (f === "llmOff") setState("llmOff");
+    else if (f === "accept") accept();
+    else if (f === "defer") setState("deferred");
+    else if (f === "own") focusOwn();
+    else if (f === "pending") setState("pending");
+    else if (f === "accepted") setState("accepted");
+    else if (f === "lost") setState("lost");
+    else if (f === "refused") setState("refused");
+    else if (f === "resultOk") setState("result", { outcome: "ok" });
+    else if (f === "resultFail") setState("result", { outcome: "fail" });
+    else if (f === "stale") setState("stale");
+    else if (f === "unavailable") setState("unavailable");
+    else if (f === "away") setState("away");
+    else if (f === "back") setState("actual");
+  });
+
+  document.addEventListener("input", function (ev) {
+    var el = ev.target;
+    if (el && el.hasAttribute && el.hasAttribute("data-own-input")) S.cmdDraft = el.value;
+  });
+
+  viewButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+  });
+  lodButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setLod(b.getAttribute("data-lod")); });
+  });
+  stateButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setState(b.getAttribute("data-state")); });
+  });
+
+  document.getElementById("thoughts-reset").addEventListener("click", function () {
+    S.view = "both";
+    S.lod = "local";
+    S.state = "actual";
+    S.thought = 0;
+    S.panelOpen = true;
+    S.outcome = "ok";
+    S.cmdDraft = "";
+    S.flash = "";
+    S.flashKind = "status";
+    if (S.pendingTimer) { window.clearTimeout(S.pendingTimer); S.pendingTimer = null; }
+    stage.setAttribute("data-view", "both");
+    syncToolbar();
+    fitFrames();
+    render();
+  });
+
+  fitFrames();
+  window.addEventListener("resize", fitFrames);
+  syncToolbar();
+  render();
+})();
+</script>
+</body>
+</html>
