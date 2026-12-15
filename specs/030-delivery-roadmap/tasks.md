@@ -88,13 +88,13 @@
 
 ## Волна 3 — initiative UX + реализация
 
-**Статус волны:** `pending`. Требует отдельного конкретного scope + `commit approved`.
+**Статус волны:** `in-progress` (design): design batch 3 delivered in PR #438 (branch `design/wave3-402-403-376-377`) — four interactive handoffs `402-thoughts.html`, `403-return.html`, `376-tasks.html`, `377-goal.html` (+ concept boards `402-thoughts.svg`, `403-return.svg`; v1 `376-tasks.svg`/`377-goal.svg` untouched); rolling admission волн 2–6 — #396 comment 7468051203; implementation directions remain separate bounded issues.
 
 | Order | Issue | Зависимость | Done condition |
 |---|---|---|---|
-| 1 | #402 — дизайн мыслей над персонажем | семантика #397/#400 | принят один bubble, до 3 предложений, без режимов |
-| 1 | #403 — дизайн возвращения и сводки | семантика #397/#399 | принят snapshot + cursor interval, честный downtime |
-| 1→2 | #376 → #377 — Дела → Цель (дизайн) | после #400 | приняты дела/цели без обязательных квестов |
+| 1 | #402 — дизайн мыслей над персонажем | семантика #397/#400 | `done` (design, PR #438): один bubble, до 3 предложений, 12 состояний, атлас #390, без режимов |
+| 1 | #403 — дизайн возвращения и сводки | семантика #397/#399 | `done` (design, PR #438): немодальная сводка, 3–5 подтверждённых событий, честный downtime, 6 состояний |
+| 1→2 | #376 → #377 — Дела → Цель (дизайн) | после #400 | `done` (design, PR #438): `376-tasks.html` и `377-goal.html`; дела/цели без обязательных квестов, ноль целей — нормально |
 | 3 | новые bounded UI issues: editor/profile | после #398 и принятых #378/#385 | редактор/профиль реализованы, browser evidence |
 | 3 | новые bounded UI issues: thoughts/return | после #402/#403 и #399 | мысли/возвращение реализованы, browser evidence |
 | 3 | новые bounded UI issues: goals | после #400/#401 и #377 | цели/желания реализованы, browser evidence |
