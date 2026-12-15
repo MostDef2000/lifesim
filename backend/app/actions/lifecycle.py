@@ -960,6 +960,58 @@ def _owner_present(
     return expires_at is not None and float(expires_at) > arbiter.utc_now(None)
 
 
+def _propose_present_warning(
+    session: Session, world_id: str, char: Character,
+    now: int, settings: Settings
+) -> None:
+    """#401 W2-C (M04): online proposal from the SAME Tier-0 ranker.
+
+    While the owner holds the live PRESENT lease the tick never takes work
+    over: the ranker may only surface a warning as a wish PROPOSAL -- no
+    task is enqueued and no active work is cancelled. Only a critical top
+    candidate is worth interrupting the owner with, and the wish service
+    deduplicates repeats by the ranker's semantic dedup key.
+    """
+    from app.actions.ranker import rank_candidates
+
+    ranked = rank_candidates(session, world_id, char, now, settings)
+    if not ranked or not ranked[0].critical:
+        return
+    state = lease.get_state(session, char.id)
+    epoch = state.get("epoch")
+    generation = state.get("session_generation")
+    if (
+        state.get("state") != lease.STATE_PRESENT
+        or epoch is None
+        or generation is None
+    ):
+        return
+    top = ranked[0]
+    try:
+        propose_wish(
+            session,
+            world_id,
+            char,
+            action_type=top.action_type,
+            params=top.params,
+            source_text=top.reason,
+            reason=top.reason,
+            dedup_key=top.dedup_key,
+            # The proposal is valid for the ranker ruleset that produced
+            # it: a later weights version supersedes it instead of silently
+            # accepting a stale candidate.
+            context_revision=top.weights_version,
+            authority_epoch=int(epoch),
+            session_generation=generation,
+            game_timestamp=now,
+            settings=settings,
+        )
+    except lease.PresenceError:
+        # A warning never breaks the tick: a lease that expired between the
+        # presence check and the proposal is simply not warned about.
+        return
+
+
 def _advance_character(
     session: Session, world_id: str, char: Character,
     now: int, settings: Settings
@@ -1119,6 +1171,10 @@ def _advance_character(
         if present:
             # #399 PR4 A3b (C3/A01/A06): fence unstarted AI work and new AI
             # decisions while the owner holds the live PRESENT lease.
+            # #401 W2-C (M04): the SAME Tier-0 ranker feeds online
+            # proposals/warnings -- warning only, never an enqueue or a
+            # cancellation of active work.
+            _propose_present_warning(session, world_id, char, now, settings)
             return
 
         # Nothing planned: M5 player control gates first (SPEC §104/R1/R4)

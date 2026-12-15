@@ -3,10 +3,23 @@
 Fixed daily order (spec R4): interactive/critical drain -> memory capture +
 consolidation -> background drain. All failures stay inside the worker;
 the world keeps its deterministic path (constitution П2).
+
+#401 W2-D: ``run_planning_phase`` is the OFF-LOOP planning consumer. It is
+never called from the tick loop; it runs with its own session, scans
+committed pending planning rows on startup (a lost wakeup loses nothing),
+claims one row at a time with an opaque ``claim_token``, performs inference
+with NO open database transaction, and finalizes through a conditional
+update fenced on (request id, ``status == "claimed"``, exact token) inside a
+fresh serialized transaction. A late worker whose claim was reclaimed is a
+silent no-op, never an error that stops the sweep.
 """
 import json
-from typing import Dict, List, Optional
+import logging
+import threading
+import uuid
+from typing import Dict, List, Optional, Tuple
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.ai import gateway as ai_gateway
@@ -15,6 +28,19 @@ from app.ai.schemas import validate_response
 from app.ai.transports import LlmTransport, build_transport
 from app.db.models import AiRequest, Character, CharacterTask, DialogueTurn
 from app.events.events import EventType, log_event
+
+logger = logging.getLogger("vl1.worker")
+
+# #401 W2-D: post-commit wakeup for the off-loop planning consumer. The
+# gateway hook only SETS it; the consumer never blocks on it (it scans
+# committed pending rows), so a lost signal loses nothing.
+PLANNING_WAKE = threading.Event()
+
+
+def _is_planning(req: AiRequest) -> bool:
+    """A planning row is a ``decide`` row carrying the persisted marker;
+    every other row stays on the legacy drain."""
+    return bool((req.context or {}).get("planning"))
 
 
 def _counts_today(session: Session, world_id: str, day_start: int) -> Dict:
@@ -205,6 +231,9 @@ def _drain(session: Session, world_id: str, settings, transport: LlmTransport,
         .all()
     )
     for req in rows:
+        # #401 W2-D: planning rows belong to run_planning_phase only.
+        if _is_planning(req):
+            continue
         _process_request(session, world_id, settings, req, transport,
                          day_start, counts)
 
@@ -235,6 +264,370 @@ def run_ai_phase(session: Session, world_id: str, settings,
     # 3. background
     _drain(session, world_id, settings, transport, ["background"],
            day_start, counts)
+
+
+# ---------- #401 W2-D: off-loop planning consumer ----------
+
+# #401 W2-D (M01-R1): bounded claim window in game minutes. A claim older
+# than this belongs to a worker that died mid-inference, so the sweep returns
+# it to ``pending``. One planning cap window (6 game hours) is far above any
+# bounded inference (timeout_sec * (retry + 1) = 60 s real) and below a game
+# day, so a lost claim never strands a request for long.
+PLANNING_CLAIM_WINDOW_MINUTES = 360
+
+
+def _claim_age_anchor(req: AiRequest) -> int:
+    """Game-minute anchor of the current claim.
+
+    New claims persist their stamp in ``context["claim"]["claimed_at"]``;
+    rows claimed without a stamp (pre-existing/seeded rows) fall back to the
+    request's own game timestamp.
+    """
+    claim = (req.context or {}).get("claim")
+    if isinstance(claim, dict) and isinstance(claim.get("claimed_at"), int):
+        return claim["claimed_at"]
+    return int(req.game_timestamp)
+
+
+def _reap_stale_claims(session: Session, world_id: str,
+                       game_timestamp: int) -> int:
+    """Return abandoned planning claims to ``pending`` (M01-R1).
+
+    A claim is abandoned when its age exceeds the bounded window; a claim
+    inside the window is never stolen. The release is a conditional UPDATE
+    on the exact (id, claimed status, token) triple, so a racing owner that
+    re-claimed in between keeps its row. Committed before any new claim.
+    """
+    rows = (
+        session.query(AiRequest)
+        .filter(
+            AiRequest.world_id == world_id,
+            AiRequest.status == "claimed",
+            AiRequest.task == "decide",
+        )
+        .all()
+    )
+    reaped = 0
+    for row in rows:
+        if not _is_planning(row):
+            continue
+        age = game_timestamp - _claim_age_anchor(row)
+        if age <= PLANNING_CLAIM_WINDOW_MINUTES:
+            continue
+        released = session.execute(
+            update(AiRequest)
+            .where(
+                AiRequest.id == row.id,
+                AiRequest.status == "claimed",
+                AiRequest.claim_token == row.claim_token,
+            )
+            .values(status="pending", claim_token=None)
+        )
+        reaped += released.rowcount
+    if reaped:
+        session.commit()
+        logger.info("released %d stale planning claim(s)", reaped)
+    return reaped
+
+
+def _claim_planning_request(
+    session: Session, world_id: str, game_timestamp: int
+) -> Optional[Tuple[int, str, Optional[int]]]:
+    """Claim the oldest pending planning row with a fresh opaque token.
+
+    The claim is one short transaction: a conditional UPDATE gated on the
+    row still being pending, committed before any inference. The authority
+    epoch is snapshotted in the same transaction so finalization can
+    revalidate it. A racing consumer that lost the race simply retries the
+    next row.
+    """
+    from app.db.models import CharacterPresence
+
+    while True:
+        rows = (
+            session.query(AiRequest)
+            .filter(
+                AiRequest.world_id == world_id,
+                AiRequest.status == "pending",
+                AiRequest.task == "decide",
+            )
+            .order_by(AiRequest.id)
+            .all()
+        )
+        candidate = next((r for r in rows if _is_planning(r)), None)
+        if candidate is None:
+            return None
+        token = uuid.uuid4().hex
+        claimed = session.execute(
+            update(AiRequest)
+            .where(
+                AiRequest.id == candidate.id,
+                AiRequest.status == "pending",
+            )
+            .values(
+                status="claimed",
+                claim_token=token,
+                # Claim-age stamp read by the stale-claim reaper.
+                context={
+                    **(candidate.context or {}),
+                    "claim": {"claimed_at": game_timestamp},
+                },
+            )
+        )
+        if claimed.rowcount == 1:
+            presence = (
+                session.query(CharacterPresence)
+                .filter_by(character_id=candidate.character_id)
+                .first()
+            )
+            epoch_snapshot = (
+                None if presence is None else int(presence.epoch)
+            )
+            session.commit()
+            # The identity map may hold pre-claim values (expire_on_commit
+            # can be off); the consumer always re-reads after the claim.
+            session.expire_all()
+            return candidate.id, token, epoch_snapshot
+        session.rollback()
+
+
+def _tier0_decision(session: Session, world_id: str, settings,
+                    req: AiRequest, game_timestamp: int) -> Optional[Dict]:
+    """#401 W2-D Tier 0: a routine request whose top ranked candidate is a
+    critical (survival) action is unambiguous — resolve it with the pure
+    ranker and ZERO transport calls."""
+    if req.task != "decide":
+        return None
+    character = session.query(Character).filter_by(
+        world_id=world_id, id=req.character_id).first()
+    if character is None:
+        return None
+    from app.actions.ranker import rank_candidates
+
+    ranked = rank_candidates(session, world_id, character, game_timestamp,
+                             settings)
+    if not ranked or not ranked[0].critical:
+        return None
+    top = ranked[0]
+    params = top.params or {}
+    return {
+        "decision": top.action_type,
+        "target_character_id": params.get("target_id"),
+        "confidence": 1.0,
+        "reason": top.reason,
+    }
+
+
+def _infer_planning(session: Session, world_id: str, settings,
+                    req: AiRequest, transport: LlmTransport,
+                    game_timestamp: int) -> Tuple[Optional[Dict], str]:
+    """Resolve one claimed request. NO database transaction stays open
+    across the transport call (the claim was committed, prompt reads are
+    rolled back before inference)."""
+    data = _tier0_decision(session, world_id, settings, req, game_timestamp)
+    if data is not None:
+        return data, ""
+
+    prompt_bundle = _build_prompt(session, world_id, settings, req)
+    prompt = prompt_bundle["prompt"]
+    schema_hint = _SCHEMA_HINTS["decide"]
+    # End the read transaction before the blocking transport call.
+    session.rollback()
+
+    data, error = None, ""
+    for _ in range(settings.llm.retry + 1):
+        try:
+            raw = transport.complete(prompt, schema_hint)
+        except Exception as exc:  # transport failure -> retry -> failed
+            error = f"transport error: {exc}"
+            continue
+        ok, data, error = validate_response(
+            "decide", raw, prompt_bundle, settings.llm.min_confidence)
+        if ok:
+            break
+        data = None
+    return data, error
+
+
+def _finalize_planning(
+    session: Session,
+    world_id: str,
+    settings,
+    request_id: int,
+    token: str,
+    epoch_snapshot: Optional[int],
+    game_timestamp: int,
+    data: Optional[Dict],
+    error: str,
+) -> None:
+    """Fenced finalization in a fresh serialized transaction.
+
+    The write is conditional on the exact claim (request id, claimed
+    status, own token): a late worker whose claim was reclaimed matches no
+    row and is a silent no-op. The authority epoch snapshotted at claim
+    time is revalidated before any result is applied.
+    """
+    from app.db.models import CharacterPresence
+    from app.presence import lease as presence_lease
+
+    if session.in_transaction():
+        session.rollback()
+    with presence_lease.serialized(session):
+        req = (
+            session.query(AiRequest)
+            .populate_existing()
+            .filter_by(id=request_id)
+            .one_or_none()
+        )
+        # No early return inside serialized(): the BEGIN IMMEDIATE block
+        # must exit normally so the single commit below always runs.
+        if req is not None:
+            presence = (
+                session.query(CharacterPresence)
+                .filter_by(character_id=req.character_id)
+                .first()
+            )
+            current_epoch = None if presence is None else int(presence.epoch)
+            stale_epoch = current_epoch != epoch_snapshot
+            values: Dict = {"processed_at": game_timestamp}
+            if stale_epoch:
+                values.update(status="failed", error="stale authority epoch")
+            elif data is not None:
+                values.update(status="done", result=data, error=None)
+            else:
+                values.update(
+                    status="failed", error=error or "unknown failure")
+            finalized = session.execute(
+                update(AiRequest)
+                .where(
+                    AiRequest.id == request_id,
+                    AiRequest.status == "claimed",
+                    AiRequest.claim_token == token,
+                )
+                .values(**values)
+            )
+            if finalized.rowcount == 1 and not stale_epoch and data is not None:
+                req = (
+                    session.query(AiRequest)
+                    .populate_existing()
+                    .filter_by(id=request_id)
+                    .one()
+                )
+                applied = _apply_decision(session, world_id, req, settings)
+                req.result = {**data, "applied": bool(applied)}
+    session.commit()
+
+
+def run_planning_phase(
+    session: Session,
+    world_id: str,
+    settings,
+    game_timestamp: int,
+    transport: Optional[LlmTransport] = None,
+) -> None:
+    """#401 W2-D off-loop planning consumer (R8/R11).
+
+    Scans committed pending planning rows on startup, claims one at a time,
+    infers with no open transaction, and finalizes under the claim fence.
+    """
+    if not settings.llm.enabled:
+        return
+    if not settings.world.presence_authority_enabled:
+        return
+    if transport is None:
+        transport = build_transport(settings.llm)
+
+    # Startup sweep (M01-R1): an abandoned claim is released before the
+    # claim loop; a fresh claim is never stolen.
+    _reap_stale_claims(session, world_id, game_timestamp)
+
+    while True:
+        claimed = _claim_planning_request(session, world_id, game_timestamp)
+        if claimed is None:
+            return
+        request_id, token, epoch_snapshot = claimed
+        req = session.get(AiRequest, request_id)
+        if req is None:
+            continue
+        data, error = _infer_planning(
+            session, world_id, settings, req, transport, game_timestamp)
+        _finalize_planning(
+            session, world_id, settings, request_id, token, epoch_snapshot,
+            game_timestamp, data, error)
+
+
+# Seconds the consumer waits between sweeps: the wake event is the fast
+# path, this timeout is the recovery path for a signal lost mid-run.
+PLANNING_CONSUMER_POLL_SECONDS = 5.0
+
+
+class PlanningConsumer:
+    """#401 W2-D bounded off-loop planning consumer (lifespan-owned).
+
+    One daemon thread waits on ``PLANNING_WAKE`` and runs
+    ``run_planning_phase`` with its OWN sessions — the tick loop never runs
+    planning inference. The first sweep runs before the first wait (startup
+    scan of committed pending rows), so a wakeup lost before boot cannot
+    strand work. ``stop`` is idempotent and joins the thread so lifespan
+    shutdown leaks nothing.
+    """
+
+    def __init__(self, settings, session_factory):
+        self._settings = settings
+        self._session_factory = session_factory
+        self._world_id = settings.world.world_id
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, name="vl1-planning-consumer", daemon=True,
+        )
+
+    def start(self) -> "PlanningConsumer":
+        self._thread.start()
+        return self
+
+    def stop(self, timeout: float = 10.0) -> None:
+        self._stop.set()
+        # Unblock the bounded wait; a stray set only causes one extra
+        # (empty) sweep, it never strands a row.
+        PLANNING_WAKE.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout)
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            # Clear BEFORE the sweep: a wake raised during the sweep stays
+            # set and re-arms the next wait; the startup sweep covers a
+            # wake lost before boot.
+            PLANNING_WAKE.clear()
+            self._sweep()
+            PLANNING_WAKE.wait(timeout=PLANNING_CONSUMER_POLL_SECONDS)
+
+    def _sweep(self) -> None:
+        """One planning sweep on its own session; a failure never kills the
+        consumer (the world keeps its deterministic path, П2)."""
+        try:
+            with self._session_factory() as session:
+                from app.db.models import WorldClock
+
+                clock = (
+                    session.query(WorldClock)
+                    .filter_by(world_id=self._world_id)
+                    .first()
+                )
+                game_timestamp = (
+                    int(clock.game_timestamp) if clock is not None else 0
+                )
+                run_planning_phase(
+                    session, self._world_id, self._settings, game_timestamp,
+                )
+                session.commit()
+        except Exception:  # the bounded consumer must survive any sweep
+            logger.exception("planning consumer sweep failed; continuing")
+
+
+def start_planning_consumer(settings, session_factory) -> PlanningConsumer:
+    """Spawn the bounded off-loop planning consumer (lifespan startup)."""
+    return PlanningConsumer(settings, session_factory).start()
 
 
 def process_dialogue(session: Session, world_id: str, settings,

@@ -67,6 +67,42 @@ def _live_presence_holds(session) -> bool:
 
 
 
+def _ensure_character_health(session, world_id: str) -> None:
+    """Data-integrity self-heal before the tick's health phase.
+
+    ``apply_health_decay`` requires the 1:1 ``character_health`` row for
+    every alive character; a world with a character created outside the
+    population generator/player factory (imports, fixtures, hand-built
+    worlds) would otherwise abort the whole tick body on every beat and
+    never advance the clock. Additive only: existing rows are never
+    touched; a complete world costs one indexed LEFT JOIN.
+    """
+    from app.db.models import Character, CharacterHealth
+
+    missing = (
+        session.query(Character.id)
+        .outerjoin(
+            CharacterHealth, CharacterHealth.character_id == Character.id
+        )
+        .filter(
+            Character.world_id == world_id,
+            Character.alive.is_(True),
+            CharacterHealth.character_id.is_(None),
+        )
+        .all()
+    )
+    if not missing:
+        return
+    for (character_id,) in missing:
+        session.add(CharacterHealth(
+            character_id=character_id,
+            health=100.0,
+            body_temperature=36.6,
+            stress=0.0,
+        ))
+    session.flush()
+
+
 def step_world_live_in_session(session, settings, carry: float) -> float:
     """Run one live tick body on a caller-owned session; return the carry.
 
@@ -104,6 +140,7 @@ def step_world_live_in_session(session, settings, carry: float) -> float:
     minutes = int(due)
     if minutes < 1:
         return due
+    _ensure_character_health(session, world_id)
     clock = WorldClock(initial_timestamp=int(row.game_timestamp))
     engine = Engine(clock, TickScheduler())
     # Exactly the batch-mode step (clock persist + weather/fire/external/

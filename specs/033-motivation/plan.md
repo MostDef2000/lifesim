@@ -43,7 +43,7 @@
 ### W2-E — full gate, review, merge
 
 - **Paths:** без новых изменений, кроме исправлений по review.
-- **Содержание:** focused-прогоны `tests/m400`, полный гейт `bash scripts/check.sh`, `git diff --check`, независимый peer review, validator, CI, merge по отдельному допуску. Evidence с командой и observed output записывается в `tasks.md`.
+- **Содержание:** focused-прогоны `tests/m400`, `tests/m401`, полный гейт `bash scripts/check.sh`, `git diff --check`, независимый peer review, validator, CI, merge по отдельному допуску. Evidence с командой и observed output записывается в `tasks.md`.
 
 ## 3. Change Map
 
@@ -74,7 +74,7 @@
 
 ## 5. Test Design
 
-- **Focused:** `tests/m400` — lifecycle/acceptance receipt, сериализация и race (same-key, different-key, accept-vs-defer), TTL/cooldown, stale epoch/revision, BUSY, reconciliation, death terminal state, ranker determinism/weights version, cap-тесты, claim reclaim, blocked transport.
+- **Focused:** `tests/m400`, `tests/m401` — lifecycle/acceptance receipt, сериализация и race (same-key, different-key, accept-vs-defer), TTL/cooldown, stale epoch/revision, BUSY, reconciliation, death terminal state, ranker determinism/weights version, cap-тесты, claim reclaim, blocked transport.
 - **Integration:** tick + planning request + worker decision + wish proposal в одном сценарии; PRESENT/ABSENT различие; один scheduler.
 - **Regression:** полный `bash scripts/check.sh`; существующие тесты goals/desires/presence/worker не ослабляются и не переписываются.
 - **Runtime evidence:** API-level приёмка после W2-D; UI-приёмка исключена (волна 3). Evidence фиксируется в `tasks.md` только наблюдаемым выводом.

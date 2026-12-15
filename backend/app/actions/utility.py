@@ -2,9 +2,32 @@ from typing import Any, Dict, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
+from app.actions import arbiter
 from app.actions.validators import validate
 from app.config.config import Settings
 from app.db.models import Character, CharacterNeeds
+
+
+def _choose_ranked_action(
+    session: Session,
+    world_id: str,
+    character: Character,
+    timestamp: int,
+    settings: Settings,
+) -> Tuple[str, Dict[str, Any], Optional[int]]:
+    """#401 W2-C: thin adapter over the shared Tier-0 ranker.
+
+    The ranker is the ONE decision core for offline decisions and online
+    proposals; this adapter keeps the legacy ``choose_action`` tuple shape.
+    """
+    from app.actions.ranker import rank_candidates
+
+    ranked = rank_candidates(session, world_id, character, timestamp, settings)
+    if not ranked:
+        # Nothing feasible: the legacy chooser's default.
+        return "IDLE", {}, None
+    top = ranked[0]
+    return top.action_type, top.params, top.needs_move_location_id
 
 
 def choose_action(
@@ -18,7 +41,16 @@ def choose_action(
     Utility AI: chooses the best action based on needs.
     Tie-break by registry order.
     Returns: (action_type, params, target_location_id)
+
+    #401 W2-C: with ``world.presence_authority_enabled`` ON this is the thin
+    adapter over ``app.actions.ranker``; flag OFF keeps the legacy
+    need-weighted chooser byte-for-byte.
     """
+    if arbiter.flag_enabled(settings):
+        return _choose_ranked_action(
+            session, world_id, character, timestamp, settings
+        )
+
     from app.actions.registry import ACTION_REGISTRY
 
     best_action = "IDLE"

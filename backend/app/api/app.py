@@ -179,6 +179,11 @@ def create_app(
         from app.db.models import ensure_dialogue_source_column
 
         ensure_dialogue_source_column(session_factory.kw["bind"])
+        # #401 W2-D: same seam for the new ai_requests.claim_token column
+        # (planning claim fence) — nullable ADD COLUMN, no row rewrites.
+        from app.db.models import ensure_ai_request_claim_token_column
+
+        ensure_ai_request_claim_token_column(session_factory.kw["bind"])
         tick_task = None
         if settings.world.live_tick_enabled:
             from app.api.ticker import start_tick_driver
@@ -187,9 +192,24 @@ def create_app(
             # process holds the single-writer tick lock — this process then
             # simply doesn't tick (multi-worker/multi-server safe).
             tick_task = start_tick_driver(settings, session_factory)
+        # #401 W2-D: bounded off-loop planning consumer. Only the planning
+        # world (presence authority ON) with the LLM enabled gets one; flag
+        # OFF keeps the legacy wiring byte-for-byte. It runs with its own
+        # sessions and never from the tick loop.
+        planning_consumer = None
+        if (
+            settings.world.presence_authority_enabled
+            and settings.llm.enabled
+        ):
+            from app.ai.worker import start_planning_consumer
+
+            planning_consumer = start_planning_consumer(
+                settings, session_factory)
         try:
             yield
         finally:
+            if planning_consumer is not None:
+                planning_consumer.stop()
             if tick_task is not None:
                 tick_task.cancel()
                 # Graceful cancel: wait for the loop to unwind; a driver

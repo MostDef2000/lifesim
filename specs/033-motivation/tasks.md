@@ -49,7 +49,7 @@
 
 | ID | Задача | Статус | Acceptance |
 |---|---|---|---|
-| W2E-01 | Focused-прогон `tests/m400` и смежных регрессов на final head | `pending` | M01–M04 |
+| W2E-01 | Focused-прогон `tests/m400`, `tests/m401` и смежных регрессов на final head | `pending` | M01–M04 |
 | W2E-02 | Полный гейт `bash scripts/check.sh` на final head | `pending` | Регресс |
 | W2E-03 | `git diff --check`, lint/typecheck по проектным правилам | `pending` | Регресс |
 | W2E-04 | Независимый peer review + validator; закрытие всех material findings | `pending` | M01–M04 |
@@ -59,7 +59,7 @@
 
 ```bash
 cd lifesim
-python -m pytest tests/m400 -q
+python -m pytest tests/m400 tests/m401 -q
 bash scripts/check.sh
 git diff --check
 ```
