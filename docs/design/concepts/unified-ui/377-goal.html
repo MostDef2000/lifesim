@@ -1,0 +1,1468 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#377 · Цель — намерение, интерпретация и подтверждение — интерактивный handoff</title>
+<style>
+  :root {
+    --bg: #F3ECDF;
+    --panel: #FFF9EF;
+    --ink: #30271F;
+    --dim: #69594C;
+    --accent: #86551E;
+    --accent-hover: #6E4519;
+    --success: #42613E;
+    --warning: #805316;
+    --critical: #A13D32;
+    --border: rgba(48, 39, 31, 0.14);
+    --line: rgba(48, 39, 31, 0.12);
+    --focus: rgba(134, 85, 30, 0.45);
+    --warm: rgba(134, 85, 30, 0.12);
+    --shadow-panel: 0 12px 32px rgba(48, 39, 31, 0.16), 0 2px 8px rgba(48, 39, 31, 0.10);
+    --shadow-soft: 0 2px 8px rgba(48, 39, 31, 0.14);
+    --r-panel: 12px;
+    --r-control: 8px;
+    --s1: 4px;
+    --s2: 8px;
+    --s3: 12px;
+    --s4: 20px;
+    --s5: 28px;
+    --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: Georgia, "Times New Roman", serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font-body); }
+  h1, h2, h3, h4 { margin: 0; font-family: var(--font-head); font-weight: 400; line-height: 1.18; }
+  h1 { font-size: clamp(30px, 4vw, 44px); }
+  h2 { font-size: 30px; }
+  h3 { font-size: 22px; }
+  h4 { font-size: 17px; font-family: var(--font-body); font-weight: 700; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--warm); font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button, select, input[type="text"] {
+    min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: inherit; cursor: pointer;
+  }
+  input[type="text"] { cursor: text; }
+  button:hover { border-color: var(--accent); background: var(--warm); }
+  button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--focus); outline-offset: 2px;
+  }
+  button:disabled, input:disabled { opacity: 0.55; cursor: default; }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button[aria-pressed="true"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .concept-flag {
+    position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; gap: 8px 12px;
+    align-items: center; justify-content: center; padding: 8px 16px;
+    border-bottom: 1px solid rgba(161, 61, 50, 0.32); background: #F8E8DC; color: #6B2A22;
+    font-size: 13px; line-height: 1.35; text-align: center;
+  }
+  .concept-flag strong { letter-spacing: 0.02em; }
+
+  .sheet { width: min(1320px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+  .sheet-header { display: grid; gap: 20px; padding: 28px 0 24px; border-bottom: 1px solid var(--line); }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+  .lede { max-width: 84ch; color: var(--dim); font-size: 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 13px; }
+  .pill strong { color: var(--ink); font-weight: 600; }
+  .note { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 14px; }
+  .note strong { color: var(--ink); }
+  .note-critical { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .note-success { border-left-color: var(--success); background: rgba(66, 97, 62, 0.08); }
+  .note-warning { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+  .note a { color: var(--accent); }
+
+  .toolbar {
+    position: sticky; top: 44px; z-index: 40; display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; justify-content: space-between; margin: 20px 0; padding: 12px 16px;
+    border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .toolbar-label { color: var(--dim); font-size: 13px; }
+  .toolbar button { padding: 8px 14px; font-size: 14px; }
+
+  .section { display: grid; gap: 12px; margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .section-head { display: grid; gap: 8px; max-width: 88ch; }
+  .section-head p { color: var(--dim); }
+  .section h3 { margin-top: 8px; }
+
+  .viewport-stage { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; width: 100%; overflow: auto; padding: 4px 0 8px; --scale: 1; }
+  .viewport-stage[data-view="desktop"] .frame-mobile,
+  .viewport-stage[data-view="mobile"] .frame-desktop { display: none; }
+  .viewport-stage[data-view="mobile"] { justify-content: center; }
+  .frame-wrap {
+    position: relative; flex: 0 0 auto; width: calc(var(--fw) * var(--scale)); height: calc(var(--fh) * var(--scale) + 22px);
+    overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--bg); box-shadow: var(--shadow-panel);
+  }
+  .frame-wrap.frame-desktop { --fw: 1440px; --fh: 900px; }
+  .frame-wrap.frame-mobile { --fw: 390px; --fh: 844px; }
+  .frame { width: var(--fw); height: var(--fh); overflow: hidden; transform: scale(var(--scale)); transform-origin: top left; background: var(--bg); }
+  .frame-slot { width: 100%; height: 100%; }
+  .frame-label { position: static; display: block; height: 22px; line-height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; pointer-events: none; }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .rule-card { display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .rule-card h3 { font-size: 20px; }
+  .rule-card ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; }
+  .rule-card .mini { color: var(--dim); font-size: 13px; }
+  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border); color: var(--dim); background: var(--bg); }
+  .tag-ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.1); }
+  .tag-bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .tag-warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; background: var(--panel); border-radius: var(--r-panel); overflow: hidden; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+  th { font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+  td code { white-space: normal; }
+
+  .flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .flow-step { display: grid; grid-template-columns: 32px 1fr; gap: 10px; align-content: start; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .flow-step[aria-current="step"] { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(134, 85, 30, 0.18); }
+  .flow-num { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--warm); color: var(--accent); font-weight: 700; }
+  .flow-body { display: grid; gap: 4px; }
+  .flow-body b { font-size: 15px; }
+  .flow-body > span { color: var(--dim); font-size: 13px; }
+  .flow-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .flow-actions button { min-height: 44px; padding: 6px 12px; font-size: 13px; }
+
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .footer { display: grid; gap: 6px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+  .footer strong { color: var(--ink); }
+
+  /* =====================================================================
+     Simulated game shell inside the fixed frames (#364 semantics).
+     Desktop: brand + 9-item rail; mobile: context header + 9-item dock.
+     ===================================================================== */
+  .app { width: 100%; height: 100%; display: grid; grid-template-columns: 270px minmax(0, 1fr); grid-template-rows: 88px minmax(0, 1fr); background: var(--bg); color: var(--ink); overflow: hidden; }
+  .app a { color: var(--accent); }
+  .app .brand { grid-column: 1; grid-row: 1; display: grid; align-content: center; gap: 2px; padding: 0 20px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .brand b { font-family: var(--font-head); font-size: 24px; font-weight: 400; }
+  .app .brand span { color: var(--dim); font-size: 11px; }
+  .app .top { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .ctx { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .app .avatar { display: grid; place-items: center; flex: 0 0 auto; width: 44px; height: 44px; border-radius: 50%; background: var(--warm); color: var(--accent); font-size: 13px; font-weight: 700; }
+  .app .who { display: grid; line-height: 1.25; min-width: 0; }
+  .app .who b { font-size: 15px; }
+  .app .who span { color: var(--dim); font-size: 12px; }
+  .app .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; justify-content: flex-end; }
+  .app .meta span { padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; color: var(--dim); background: var(--bg); white-space: nowrap; }
+  .app .meta .hud { color: var(--accent); border-color: rgba(134, 85, 30, 0.35); background: var(--warm); }
+  .app .meta .hud.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.08); }
+  .app .meta .hud.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.08); }
+  .app .rail { grid-column: 1; grid-row: 2; display: grid; align-content: start; gap: 2px; padding: 10px; border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
+  .app .rail button { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--dim); font: inherit; font-size: 14px; text-align: left; }
+  .app .rail button:hover { background: var(--warm); }
+  .app .rail button[aria-current="page"] { background: var(--warm); color: var(--accent); font-weight: 700; box-shadow: inset 3px 0 0 var(--accent); }
+  .app .rail .ico { width: 22px; text-align: center; font-size: 16px; }
+  .app .main { grid-column: 2; grid-row: 2; min-width: 0; overflow: auto; display: grid; gap: 12px; align-content: start; padding: 16px 24px 24px; scrollbar-width: thin; scrollbar-color: rgba(48, 39, 31, 0.28) transparent; }
+  .app .main::-webkit-scrollbar { width: 8px; }
+  .app .main::-webkit-scrollbar-thumb { background: rgba(48, 39, 31, 0.24); border-radius: 999px; }
+  .app .dock { display: none; }
+  .app button { min-height: 44px; }
+
+  .app.m { grid-template-columns: 1fr; grid-template-rows: 84px minmax(0, 1fr) 96px; }
+  .app.m .brand, .app.m .rail { display: none; }
+  .app.m .top { grid-column: 1; grid-row: 1; padding: 8px 14px; border-right: 0; }
+  .app.m .avatar { width: 38px; height: 38px; font-size: 12px; }
+  .app.m .who b { font-size: 14px; }
+  .app.m .who span { font-size: 11px; }
+  .app.m .meta { display: none; }
+  .app.m .main { grid-column: 1; grid-row: 2; padding: 10px 12px 14px; gap: 8px; }
+  .app.m .dock { grid-column: 1; grid-row: 3; display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); align-items: center; padding: 4px 6px; border-top: 1px solid var(--line); background: var(--panel); }
+  .app.m .dock button { grid-column: span 2; display: grid; justify-items: center; gap: 2px; min-height: 44px; padding: 2px; border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 11px; line-height: 1.05; text-align: center; white-space: nowrap; hyphens: none; }
+  .app.m .dock button:nth-child(6) { grid-column: 2 / span 2; }
+  .app.m .dock button span:last-child { white-space: nowrap; hyphens: none; }
+  .app.m .dock button:hover { background: var(--warm); }
+  .app.m .dock button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+  .app.m .dock .ico { font-size: 15px; }
+
+  /* Narrow-frame containment: grid children shrink, long labels wrap. */
+  .app .goal-grid > *, .app .col > *, .app .panel > * { min-width: 0; }
+  .app .chip, .app .badge, .app .quote, .app .opp b, .app .opp span, .app .hist li,
+  .app .status-line, .app .state-line, .app .kv dd, .app .micro, .app .hint-box, .app .goal-title { overflow-wrap: anywhere; }
+
+  /* ---------- route head / HUD ---------- */
+  .app .route-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 4px 12px; }
+  .app .route-head h2 { font-size: 30px; }
+  .app .route-head p { color: var(--dim); font-size: 12px; }
+  .app .route-head .badge { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 11px; white-space: nowrap; }
+  .app .eyebrow { font-size: 11px; letter-spacing: 0.08em; }
+
+  .app .hud-row { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; color: var(--dim); font-size: 11px; }
+  .app .hud-row .hchip { padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); white-space: nowrap; }
+  .app .hud-row .hchip b { color: var(--ink); font-weight: 600; }
+  .app .hud-row .hchip.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); }
+  .app .hud-row .hchip.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); }
+
+  /* ---------- layout ---------- */
+  .app .goal-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 12px; align-items: start; }
+  .app .col { display: grid; gap: 10px; align-content: start; min-width: 0; }
+  .app.m .goal-grid { grid-template-columns: 1fr; }
+  .app .panel h3 { font-size: 20px; }
+
+  .app .panel { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); box-shadow: var(--shadow-soft); }
+  .app .panel > h4 { margin: 0 0 8px; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+  .app .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+  .app .panel-head h4 { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+  .app .mini-btn { min-height: 44px; padding: 4px 10px; font-size: 11px; }
+
+  /* ---------- goal card ---------- */
+  .app .goal-title { margin: 0; font-family: var(--font-head); font-size: 18px; font-weight: 600; line-height: 1.3; }
+  .app .quote { margin: 6px 0 0; padding: 8px 10px; border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; background: var(--warm); font-size: 12px; line-height: 1.45; }
+  .app .interp-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; margin-top: 6px; font-size: 12px; }
+  .app .interp-row span { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+  .app .interp-row b { font-size: 12px; }
+
+  .app .src-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--dim); font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .app .src-chip::before { content: ""; flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .app .src-chip.offline { border-style: dashed; }
+  .app .src-chip.offline::before { background: var(--dim); }
+  .app .quiet-chip { padding: 2px 8px; border: 1px dashed var(--border); border-radius: 999px; color: var(--dim); font-size: 11px; white-space: nowrap; }
+
+  .app .state-line { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 12px; font-weight: 600; line-height: 1.4; }
+  .app .state-line .dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .app .state-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .state-line.warn { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); color: var(--warning); }
+  .app .state-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+
+  .app .scale { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin-top: 8px; }
+  .app .scale span { padding: 4px 6px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--dim); font-size: 11px; text-align: center; }
+  .app .scale span.done { border-color: rgba(66, 97, 62, 0.3); color: var(--success); }
+  .app .scale span.on { border-color: var(--accent); background: var(--warm); color: var(--accent); font-weight: 700; }
+
+  .app .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; margin: 8px 0 0; font-size: 11px; }
+  .app .kv dt { color: var(--dim); }
+  .app .kv dd { margin: 0; }
+
+  .app .link-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .app .link-row .btn { flex: 1 1 auto; }
+  .app .linkbtn { min-height: 44px; padding: 4px 8px; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 12px; text-decoration: underline; text-underline-offset: 2px; text-align: left; white-space: normal; }
+  .app .linkbtn:hover { background: var(--warm); border-radius: 6px; }
+
+  /* ---------- editor ---------- */
+  .app .field-label { display: grid; gap: 6px; color: var(--dim); font-size: 11px; font-weight: 600; }
+  .app textarea { width: 100%; min-height: 84px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: 12px; line-height: 1.45; resize: vertical; }
+  .app textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .app .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; min-width: 0; }
+  .app .chip { min-height: 44px; max-width: 100%; padding: 4px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--dim); font: inherit; font-size: 11px; white-space: normal; overflow-wrap: anywhere; }
+  .app .chip:hover { border-color: var(--accent); background: var(--warm); color: var(--accent); }
+
+  /* ---------- lists ---------- */
+  .app .opp-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .app .opp { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+  .app .opp b { display: block; font-size: 12px; }
+  .app .opp span { display: block; color: var(--dim); font-size: 11px; line-height: 1.35; }
+  .app .opp .t-open { white-space: nowrap; }
+  .app .t-open { min-height: 44px; padding: 4px 8px; font-size: 11px; }
+
+  .app .hist { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .app .hist li { display: grid; grid-template-columns: 8px minmax(0, 1fr); gap: 8px; align-items: baseline; color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .hist b { color: var(--ink); font-weight: 600; }
+  .app .hist .h-mark { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
+  .app .hist .h-mark.warn { background: var(--warning); }
+  .app .hist .h-mark.bad { background: var(--critical); }
+  .app .hist .h-mark.mute { background: var(--dim); }
+
+  .app .empty-line { padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .empty-line b { color: var(--ink); }
+
+  .app .rel-row { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 6px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); }
+  .app .rel-row:last-of-type { border-bottom: 0; }
+  .app .rel-row > span { color: var(--dim); font-size: 11px; }
+  .app .rel-row .linkbtn { padding-left: 0; }
+
+  .app .mini-list { margin: 6px 0 0; padding-left: 16px; display: grid; gap: 4px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .mini-list b { color: var(--ink); }
+
+  .app .needs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
+  .app .need { padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 11px; }
+  .app .need b { display: block; color: var(--dim); font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+  .app .need span { font-size: 14px; font-variant-numeric: tabular-nums; }
+  .app .need .bar { height: 4px; margin-top: 4px; border-radius: 999px; background: rgba(48, 39, 31, 0.12); overflow: hidden; }
+  .app .need .bar i { display: block; height: 100%; border-radius: 999px; background: var(--success); }
+  .app .need.warn .bar i { background: var(--warning); }
+  .app .need.bad .bar i { background: var(--critical); }
+
+  .app .detail, .app .dest { max-width: 760px; }
+  .app .hint-box { margin-top: 8px; padding: 8px 10px; border: 1px dashed rgba(128, 83, 22, 0.5); border-radius: 8px; color: var(--warning); font-size: 11px; line-height: 1.45; }
+
+  .app .status-line { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .status-line:empty { display: none; }
+  .app .status-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .status-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+  .app .status-line.warn { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); color: var(--warning); }
+
+  .app .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; text-align: center; }
+  .app .btn:hover { border-color: var(--accent); background: var(--warm); }
+  .app .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
+  .app .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .app .btn.ghost { border-style: dashed; color: var(--accent); }
+
+  .app .micro { margin: 8px 0 0; color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .micro strong { color: var(--ink); }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+  @media (max-width: 720px) {
+    table, thead, tbody, tr, th, td { display: block; width: 100%; }
+    thead { display: none; }
+    tr { margin-bottom: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
+    td { border-bottom: 0; padding: 4px 6px; }
+    td::before { content: attr(data-label) ": "; color: var(--dim); font-weight: 700; }
+  }
+</style>
+</head>
+<body>
+<div class="concept-flag" role="note">
+  <strong>ДИЗАЙН-МАКЕТ · #377 · НЕ PRODUCTION-КОД И НЕ ИГРОВОЙ ФАКТ</strong>
+  <span>ПРЕДВАРИТЕЛЬНЫЙ КОНЦЕПТ, НЕ УТВЕРЖДЁННЫЙ PRODUCTION-АССЕТ · §18/§27/§27.1 · приёмка владельцем отдельно</span>
+</div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div class="eyebrow">#377 · Цель · волна 3 · внутри игровой оболочки</div>
+    <h1>Намерение отдельно от действия: свободный текст, честная интерпретация, явное подтверждение</h1>
+    <p class="lede">
+      Экран <code>#/desire</code> в общей оболочке «Тёплый вечер»: игрок формулирует жизненную цель
+      свободным текстом, видит честную интерпретацию и подтверждённые возможности, отличает намерение
+      от принятия, прогресса и результата. Это личная история и намерения, а не технический планировщик;
+      текущее действие визуально отделено. Ноль целей — нормальное состояние, переключателя режима
+      нет (#396/#400).
+    </p>
+    <div class="meta-row">
+      <span class="pill"><strong>Канон:</strong> §18, §27, §27.1</span>
+      <span class="pill"><strong>Компоненты:</strong> #363</span>
+      <span class="pill"><strong>Навигация:</strong> #364</span>
+      <span class="pill"><strong>Семантика:</strong> #400</span>
+      <span class="pill"><strong>Механика:</strong> #396</span>
+      <span class="pill"><strong>Атлас:</strong> #390</span>
+      <span class="pill"><strong>Борд v1:</strong> 377-goal.svg · не изменяется</span>
+    </div>
+    <div class="note">
+      <strong>Граница артефакта.</strong> Это design handoff, не production-код и не игровой факт.
+      Макет не меняет симуляцию, API, БД, экономику, роли, auth или другие экраны и не закрывает #377.
+      Имена, значения, темы и причины условны. Раздел #396 имеет приоритет над старыми формулировками:
+      переключателя режимов AUTONOMOUS / GUIDED / DIRECT нет; цель игрока необязательна и отдельна
+      от собственных желаний героя. Концепт-борд v1 <code>377-goal.svg</code> остаётся бордом,
+      не редактируется и не заменяется этим файлом.
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Управление просмотром макета">
+    <div class="toolbar-group" data-group="view">
+      <span class="toolbar-label">Композиция:</span>
+      <button type="button" data-view="desktop" aria-pressed="false">Desktop 1440×900</button>
+      <button type="button" data-view="mobile" aria-pressed="false">Mobile 390×844</button>
+      <button type="button" data-view="both" aria-pressed="true">Оба рядом</button>
+    </div>
+    <div class="toolbar-group" data-group="state">
+      <span class="toolbar-label">Состояние цели:</span>
+      <button type="button" data-state="empty" aria-pressed="true">Нет цели</button>
+      <button type="button" data-state="draft" aria-pressed="false">Черновик</button>
+      <button type="button" data-state="interpret" aria-pressed="false">Интерпретация</button>
+      <button type="button" data-state="accepted" aria-pressed="false">Принято</button>
+      <button type="button" data-state="active" aria-pressed="false">Активно</button>
+      <button type="button" data-state="completed" aria-pressed="false">Завершено</button>
+      <button type="button" data-state="refused" aria-pressed="false">Отказ</button>
+      <button type="button" data-state="llm" aria-pressed="false">LLM недоступна</button>
+      <button type="button" data-state="error" aria-pressed="false">Ошибка загрузки</button>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" id="goal-reset">Сбросить демо</button>
+    </div>
+  </div>
+
+  <p class="sr-only" aria-live="polite" data-announcer></p>
+
+  <section class="section" id="screen">
+    <div class="section-head">
+      <h2>Экран</h2>
+      <p>
+        Desktop 1440×900 и mobile 390×844 в одном листе, внутри оболочки #364: девять пунктов
+        навигации, «Цель» активен как <code>#/desire</code>, контекст героя и HUD мира в шапке.
+        Тулбар переключает все восемь состояний §7 и честную ошибку загрузки; поле цели остаётся
+        настоящим редактируемым полем, а кнопки внутри макета имитируют ответ мира: сеть, LLM
+        и Flux не вызываются.
+      </p>
+    </div>
+    <div class="viewport-stage" data-view="both" id="viewport-stage">
+      <div class="frame-wrap frame-desktop">
+        <span class="frame-label">DESKTOP · 1440×900 · логический размер</span>
+        <div class="frame"><div class="frame-slot" data-frame="desktop"></div></div>
+      </div>
+      <div class="frame-wrap frame-mobile">
+        <span class="frame-label">MOBILE · 390×844</span>
+        <div class="frame"><div class="frame-slot" data-frame="mobile"></div></div>
+      </div>
+    </div>
+    <div class="note note-critical">
+      <strong>Главное правило.</strong> Интерпретация ≠ цель ≠ прогресс ≠ результат: понятая тема
+      становится целью только после явного подтверждения, а прогресс и результат приходят из мира,
+      не из текста. Ноль целей — нормальное состояние, не обязательный квест. В активной сессии цель
+      не запускает задачу сама и не меняет характер героя (#396). Ссылки на дела и место только
+      открывают контекст.
+    </div>
+  </section>
+
+  <section class="section" id="atlas">
+    <div class="section-head">
+      <h2>Кликабельный фрагмент для атласа #390</h2>
+      <p>
+        Открыть цель → ввод → интерпретация → подтверждение / правка / отмена → прогресс или назад →
+        возврат к исходному контексту. Клик по шагу переводит макет в соответствующее состояние:
+        это узлы фрагмента для общего атласа, а не настоящий сервер и не выполнение действий.
+      </p>
+    </div>
+    <ol class="flow" aria-label="Сценарий экрана «Цель»">
+      <li class="flow-step" data-step="open">
+        <span class="flow-num" aria-hidden="true">1</span>
+        <div class="flow-body">
+          <b>Открыть цель</b>
+          <span>Экран «Цель» в оболочке; «Цель» текущая. Ноль целей — нормально.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="open">Показать экран</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="input">
+        <span class="flow-num" aria-hidden="true">2</span>
+        <div class="flow-body">
+          <b>Ввод свободного текста</b>
+          <span>Текст сохранён в поле; ничего не отправлено и не создано.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="input">Ввести пример</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="interpret">
+        <span class="flow-num" aria-hidden="true">3</span>
+        <div class="flow-body">
+          <b>Интерпретация и решение</b>
+          <span>«Как система поняла» — тема каталога. Подтверждение создаёт цель; правка возвращает текст; отмена ничего не создаёт.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="interpret">Разобрать</button>
+            <button type="button" data-flow="confirm">Подтвердить</button>
+            <button type="button" data-flow="edit">Изменить</button>
+            <button type="button" data-flow="cancel">Отказаться</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="progress">
+        <span class="flow-num" aria-hidden="true">4</span>
+        <div class="flow-body">
+          <b>Прогресс или назад</b>
+          <span>Активная цель и возможности из мира или возврат к интерпретации без потери контекста.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="progress">Показать прогресс</button>
+            <button type="button" data-flow="back">Назад</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="return">
+        <span class="flow-num" aria-hidden="true">5</span>
+        <div class="flow-body">
+          <b>Возврат к исходному контексту</b>
+          <span>Та же формулировка и интерпретация; ничего не подтверждено и не исполнено.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="return">Вернуться</button>
+          </div>
+        </div>
+      </li>
+    </ol>
+    <div class="note note-warning">
+      <strong>Граница фрагмента.</strong> Фрагмент не меняет мир, не двигает героя и не выполняет
+      действий: переход только открывает контекст. Полный контекст:
+      <a href="364-navigation.html">#364 навигация</a> ·
+      <a href="376-tasks.html">#376 дела</a> ·
+      <a href="378-profile.html">#378 профиль</a> ·
+      <a href="402-thoughts.html">#402 мысли</a> ·
+      статический борд <a href="377-goal.svg">377-goal.svg</a>.
+    </div>
+  </section>
+
+  <section class="section" id="matrix">
+    <div class="section-head">
+      <h2>Матрица состояний</h2>
+      <p>Восемь состояний §7 issue #377, честная ошибка загрузки (§18) и ответы макета. Статусы берутся из серверного read model, а не вычисляются клиентом.</p>
+    </div>
+    <table>
+      <thead><tr><th>Состояние</th><th>Что видит игрок</th><th>Что можно</th><th>Честный выход</th></tr></thead>
+      <tbody>
+        <tr>
+          <td data-label="Состояние">Нет цели (<code>empty</code>)</td>
+          <td data-label="Что видит игрок">«Цели пока нет», «Ноль целей — нормально», поле свободного текста, примеры-подсказки</td>
+          <td data-label="Что можно">написать своими словами, разобрать, перейти к делам</td>
+          <td data-label="Выход">→ цель появится только после подтверждения</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Черновик (<code>draft</code>)</td>
+          <td data-label="Что видит игрок">«Черновик · ещё не цель», сохранённый текст, кнопки «Разобрать» / «Отказаться»</td>
+          <td data-label="Что можно">править текст, разобрать формулировку</td>
+          <td data-label="Выход">→ ничего не отправлено до нажатия; текст не теряется</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Интерпретация (<code>interpret</code>)</td>
+          <td data-label="Что видит игрок">«Как система поняла», тема каталога, пояснение совпадений, плашка «это интерпретация, не факт»</td>
+          <td data-label="Что можно">подтвердить, изменить формулировку, отказаться</td>
+          <td data-label="Выход">→ подтверждение создаёт цель; правка возвращает текст; отмена ничего не создаёт</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Принято (<code>accepted</code>)</td>
+          <td data-label="Что видит игрок">шкала на «Принято», «сохранено, ещё не в движении», тема, время, статус сервера</td>
+          <td data-label="Что можно">заменить цель, отказаться, открыть связанное</td>
+          <td data-label="Выход">→ активно или отказ; принятие не результат</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Активно (<code>active</code>)</td>
+          <td data-label="Что видит игрок">шкала на «Активно», качественный прогресс, возможности из существующих систем</td>
+          <td data-label="Что можно">открыть возможность, перейти к делам/месту, заменить или отказаться</td>
+          <td data-label="Выход">→ завершено или отказ; число прогресса не выдумывается</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Завершено (<code>completed</code>)</td>
+          <td data-label="Что видит игрок">шкала заполнена, «результат подтверждён», терминальная подпись</td>
+          <td data-label="Что можно">прочитать историю, перейти к делам/месту</td>
+          <td data-label="Выход">→ терминальное: новых шагов нет; условный кадр семантики #400</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Отказ (<code>refused</code>)</td>
+          <td data-label="Что видит игрок">«Цель не распознана» + уточнение + список тем каталога; текст сохранён</td>
+          <td data-label="Что можно">изменить формулировку, отказаться</td>
+          <td data-label="Выход">→ ничего не создано; причина показана как есть, это не ошибка</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">LLM недоступна (<code>llm</code>)</td>
+          <td data-label="Что видит игрок">чип «LLM недоступна», разбор по каталогу, тема и пояснение</td>
+          <td data-label="Что можно">подтвердить, изменить, отказаться</td>
+          <td data-label="Выход">→ поддерживаемый путь не заблокирован: каталог отвечает детерминированно</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Ошибка загрузки (<code>error</code>)</td>
+          <td data-label="Что видит игрок">«Не удалось загрузить цель»; вымышленные данные не подставляются</td>
+          <td data-label="Что можно">явная кнопка «Повторить загрузку»</td>
+          <td data-label="Выход">→ повторная загрузка или честная ошибка снова</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Переключатель режима</td>
+          <td data-label="Что видит игрок"><span class="tag tag-bad">отсутствует</span> никакой кнопки AUTONOMOUS / GUIDED / DIRECT</td>
+          <td data-label="Что можно">источник действия показан подписью, а не режимом</td>
+          <td data-label="Выход">снят решением #396/#397</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Подтверждённые статусы и причины</h3>
+    <table>
+      <thead><tr><th>Состояние §7</th><th>Подтверждённый статус / источник</th><th>Примечание</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Состояние">Нет цели</td><td data-label="Статус"><code>GET /characters/{cid}/desire</code> → <code>{"desire": null}</code></td><td data-label="Примечание">пустое состояние честное, не ошибка; ноль целей допустим</td></tr>
+        <tr><td data-label="Состояние">Черновик</td><td data-label="Статус">только клиент: запрос не отправлен</td><td data-label="Примечание">свободный текст сохраняется в поле</td></tr>
+        <tr><td data-label="Состояние">Интерпретация</td><td data-label="Статус"><code>POST …/desire/interpret</code> → 200 <code>{catalog_key, interpretation}</code></td><td data-label="Примечание">без мутации: строки нет, планировщик не вызван</td></tr>
+        <tr><td data-label="Состояние">Принято</td><td data-label="Статус"><code>POST …/desire</code> → 201, строка <code>status: active</code></td><td data-label="Примечание">«принято» на шкале — момент подтверждения; отдельного серверного статуса нет</td></tr>
+        <tr><td data-label="Состояние">Активно</td><td data-label="Статус"><code>GET …/desire/opportunities</code> → desire <code>active</code> + ≤ 5 возможностей</td><td data-label="Примечание">возможности из существующих систем, read-only</td></tr>
+        <tr><td data-label="Состояние">Завершено</td><td data-label="Статус">design input #400; сегодня read model отдаёт <code>active</code> / <code>replaced</code> / <code>abandoned</code></td><td data-label="Примечание">завершение цели не выдумывается этим макетом</td></tr>
+        <tr><td data-label="Состояние">Отказ</td><td data-label="Статус">200 <code>catalog_key: null</code> + <code>clarification</code> (строки нет) или <code>DELETE …/desire</code> → <code>abandoned</code></td><td data-label="Примечание">причина как данные (#87), не HTTP-ошибка</td></tr>
+        <tr><td data-label="Состояние">LLM недоступна</td><td data-label="Статус"><code>llm_interpret_desire</code> → <code>None</code> → <code>interpret_desire</code></td><td data-label="Примечание">каталог — обязательный детерминированный fallback</td></tr>
+        <tr><td data-label="Состояние">Ошибка загрузки</td><td data-label="Статус">загрузка не удалась</td><td data-label="Примечание">явный retry вместо мёртвого «Загрузка…»</td></tr>
+        <tr><td data-label="Состояние">Одна активная цель</td><td data-label="Статус">создание новой помечает прошлую <code>replaced</code> с <code>replaced_by</code></td><td data-label="Примечание">терминальные строки остаются историей</td></tr>
+        <tr><td data-label="Состояние">#396 / #400</td><td data-label="Статус">цели игрока необязательны и отдельны от желаний героя; 0 допустимо</td><td data-label="Примечание">нет смены темперамента и автономной задачи в активной сессии</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Границы честности</h3>
+    <table>
+      <thead><tr><th>Правило</th><th>Как показано в макете</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Правило">Интерпретация ≠ факт</td><td data-label="Как показано">тема подписана «интерпретация», подтверждение отдельной кнопкой; без подтверждения цель не меняется</td></tr>
+        <tr><td data-label="Правило">Принятие ≠ результат</td><td data-label="Как показано">шкала «принято → активно → завершено»; прогресс качественный, без процентов и таймера</td></tr>
+        <tr><td data-label="Правило">Ноль целей = норма</td><td data-label="Как показано">пустое состояние без «квеста» и давления; герой живёт сам</td></tr>
+        <tr><td data-label="Правило">Ссылка не исполняет</td><td data-label="Как показано">«К делам» / «К месту» открывают контекст; дело не запускается, герой не перемещается</td></tr>
+        <tr><td data-label="Правило">Прогресс только из мира</td><td data-label="Как показано">возможности read-only, никаких числовых полос и обратного отсчёта</td></tr>
+        <tr><td data-label="Правило">LLM недоступна ≠ отказ</td><td data-label="Как показано">предупреждение + каталог; путь продолжается</td></tr>
+        <tr><td data-label="Правило">Нет данных = нет данных</td><td data-label="Как показано">ошибка и недоступность без вымышленных строк</td></tr>
+        <tr><td data-label="Правило">Цель не меняет героя</td><td data-label="Как показано">характер, темперамент и роли не меняются целью (#396)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="components">
+    <div class="section-head">
+      <h2>Использование компонентов #363</h2>
+      <p>Каждый элемент опирается на токены и правила из <code>363-design-tokens.md</code>, без новой палитры.</p>
+    </div>
+    <table>
+      <thead><tr><th>Компонент</th><th>Где в макете</th><th>Токены и правила #363</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Компонент">Оболочка игры</td><td data-label="Где">рейл из девяти пунктов (desktop), dock (mobile), шапка контекста и HUD</td><td data-label="Токены"><code>--game-bg</code>, <code>--game-panel</code>, <code>--game-border</code>; активный пункт <code>--game-warm</code> + <code>--game-accent</code>; цель ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Свободное поле цели</td><td data-label="Где">основной контрол экрана: textarea до 500 символов</td><td data-label="Токены"><code>--game-bg</code> поля, <code>--game-border</code>, радиус 8, <code>:focus-visible</code>; текст не заменяется интерпретацией</td></tr>
+        <tr><td data-label="Компонент">Чипы-примеры</td><td data-label="Где">под полем цели</td><td data-label="Токены">настоящие кнопки ≥ 44px, <code>--game-border</code>; примеры не ограничения</td></tr>
+        <tr><td data-label="Компонент">Карточка цели</td><td data-label="Где">первая и главная карточка колонки намерения</td><td data-label="Токены"><code>--game-panel</code>, радиус 12, soft-тень; один primary-объект</td></tr>
+        <tr><td data-label="Компонент">Панель интерпретации</td><td data-label="Где">«Как понято · интерпретация»</td><td data-label="Токены"><code>--game-warm</code> + левая линия <code>--game-accent</code>; явная подпись «не факт»</td></tr>
+        <tr><td data-label="Компонент">Строка состояния цели</td><td data-label="Где">интерпретация / принято / активно / завершено / отказ / LLM / ошибка</td><td data-label="Токены"><code>--game-success</code> / <code>--game-warning</code> / <code>--game-critical</code> + заливка 7%; <code>role="status"</code> / <code>role="alert"</code></td></tr>
+        <tr><td data-label="Компонент">Шкала цели</td><td data-label="Где">принято → активно → завершено</td><td data-label="Токены">шаг «сейчас» <code>--game-warm</code> + <code>--game-accent</code>, пройденный <code>--game-success</code>; подписи текстом</td></tr>
+        <tr><td data-label="Компонент">Возможность</td><td data-label="Где">список подтверждённых возможностей</td><td data-label="Токены"><code>--game-bg</code> строка, <code>--game-border</code>, радиус 8; ссылка <code>--game-accent</code>; ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Связанное: дела / место / профиль</td><td data-label="Где">правая колонка</td><td data-label="Токены"><code>--game-accent</code>, подчёркивание, 44px; навигация, не исполнение</td></tr>
+        <tr><td data-label="Компонент">Короткая история</td><td data-label="Где">вторичный блок внизу колонки намерения</td><td data-label="Токены">11px, <code>--game-dim</code>; маркеры <code>--game-success</code> / <code>--game-warning</code> / <code>--game-critical</code>; не лента событий</td></tr>
+        <tr><td data-label="Компонент">Пустое / уточнение / LLM-недоступна</td><td data-label="Где">карточки состояний</td><td data-label="Токены">пунктир <code>--game-border</code> для пустого; <code>--game-warning</code> для LLM и уточнения; без вымышленных данных</td></tr>
+        <tr><td data-label="Компонент">HUD героя</td><td data-label="Где">правая колонка «Сейчас»: текущее действие и потребности</td><td data-label="Токены">плитки <code>--game-bg</code>, числа tabular-nums, полоса <code>--game-success</code> / <code>--game-warning</code> / <code>--game-critical</code></td></tr>
+        <tr><td data-label="Компонент">Focus ring</td><td data-label="Где">все кнопки, ссылки и поле тулбара и кадра</td><td data-label="Токены"><code>:focus-visible</code>, 2px <code>--game-focus</code>, offset 2</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      <strong>Только существующий язык.</strong> Палитра, типографика, радиусы и цели взяты из
+      §27/§27.1 и #363; новых цветов и «геймифицированных» бейджей нет. Значения, имена и причины
+      в кадре условны и подписаны как данные.
+    </div>
+  </section>
+
+  <section class="section" id="capabilities">
+    <div class="section-head">
+      <h2>Существующие возможности и границы</h2>
+      <p>Только то, что уже есть в механике и оболочке, и то, что макет намеренно не делает.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Существует <span class="tag tag-ok">real</span></h3>
+        <ul>
+          <li>экран <code>#/desire</code> в оболочке #364;</li>
+          <li>свободный текст 1–500 символов и предварительный разбор <code>POST …/desire/interpret</code> без мутации;</li>
+          <li>подтверждение <code>POST …/desire</code> создаёт единственную активную цель; новая формулировка заменяет прошлую (<code>replaced</code>);</li>
+          <li>отказ <code>DELETE …/desire</code> → <code>abandoned</code>; терминальные строки остаются историей;</li>
+          <li>возможности <code>GET …/desire/opportunities</code>: ≤ 5 read-only описателей из существующих систем (люди рядом, роли/организации, работа/рынок, дом) со ссылками <code>#/chat</code>, <code>#/profile</code>, <code>#/world</code>, <code>#/inventory</code>;</li>
+          <li>фиксированный каталог из четырёх тем; LLM опционален, при недоступности — детерминированный каталог;</li>
+          <li>уточнение вместо результата при нераспознанном, неоднозначном или коротком тексте;</li>
+          <li>блок желания в профиле и ссылки из «Дел».</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Предлагает макет <span class="tag tag-warn">design</span></h3>
+        <ul>
+          <li>двухколоночную композицию: намерение слева, текущее действие справа;</li>
+          <li>явную подпись «интерпретация · не факт» и отдельные действия подтвердить / изменить / отказаться;</li>
+          <li>шкалу «принято → активно → завершено» как качественную семантику (#400);</li>
+          <li>формулировку «ноль целей — нормально» и пустое состояние без квеста;</li>
+          <li>чип «LLM недоступна» с продолжающимся путём;</li>
+          <li>связь «К делам» и «К месту» как навигацию с возвратом;</li>
+          <li>кликабельный фрагмент атласа, матрицу состояний и таблицу #363.</li>
+          <li class="mini">Production уже имеет экран: новые блоки реализуются отдельно после приёмки.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не добавляется <span class="tag tag-bad">boundary</span></h3>
+        <ul>
+          <li>никакого переключателя режима управления (#396);</li>
+          <li>никаких новых действий, экономики, географии, ролей или API;</li>
+          <li>интерпретация не показывается фактом или результатом;</li>
+          <li>нулевая цель не превращается в обязательный квест;</li>
+          <li>цель не меняет темперамент и не запускает автономную задачу в активной сессии;</li>
+          <li>LLM и Flux не вызываются этим макетом; отсутствие Flux не блокирует путь;</li>
+          <li>никакой правки <code>377-goal.svg</code>, <code>376-*</code>, <code>402-*</code>, <code>403-*</code>, README и других файлов.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Семантика #396/#400 <span class="tag">design input</span></h3>
+        <ul>
+          <li>цели игрока необязательны и отдельны от собственных желаний героя (Wish — отдельная сущность);</li>
+          <li>ноль целей допустим: герой живёт без намерения игрока;</li>
+          <li>создание, правка и отмена — свободным текстом с честным уточнением LLM;</li>
+          <li>цель не меняет темперамент и не запускает автономную задачу в активной сессии;</li>
+          <li>один активный долгосрочный desire; краткосрочная очередь CharacterGoal — отдельно;</li>
+          <li>Wish и CharacterGoal — разные сущности (#397).</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-success">
+      <strong>Пример приёмки (Gherkin, условный).</strong> Дано: в поле цели введён текст.
+      Когда игрок нажимает «Сформулировать цель», тогда показана интерпретация с темой каталога
+      и действиями «Подтвердить / Изменить / Отказаться», и ничего не создано.
+      Дано: интерпретация показана. Когда игрок не подтверждает, тогда цель не меняется,
+      а свободный текст остаётся в поле. Дано: LLM недоступна. Когда игрок разбирает цель,
+      тогда отвечает фиксированный каталог, а экран честно предупреждает и не блокирует путь.
+      Дано: цель активна. Когда игрок открывает «К делам», тогда открывается контекст дел,
+      а цель и дело не меняются. Дано: ноль целей. Когда открыт экран «Цель», тогда это
+      нормальное состояние без обязательного квеста.
+    </div>
+  </section>
+
+  <section class="section" id="handoff">
+    <div class="section-head">
+      <h2>Design handoff: что фиксирует макет и что реализует production</h2>
+      <p>Утверждение дизайна не равно приёмке реализации и не закрывает issue.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Этот handoff фиксирует <span class="tag tag-ok">design</span></h3>
+        <ul>
+          <li>композицию desktop 1440×900 и mobile 390×844 в оболочке #364 с «Цель» текущей;</li>
+          <li>иерархию: свободный текст → интерпретация → подтверждение → прогресс, и отдельную колонку «Сейчас»;</li>
+          <li>явную маркировку интерпретации и четыре различия: намерение, принятие, прогресс, результат;</li>
+          <li>все восемь состояний §7 и честную ошибку загрузки;</li>
+          <li>пустое «ноль целей», уточнение и LLM-недоступность;</li>
+          <li>переходы к делам и месту с возвратом без исполнения;</li>
+          <li>границы: 44×44, видимый focus, 11px-пол, reduced motion.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Production реализует отдельно <span class="tag tag-warn">impl</span></h3>
+        <ul>
+          <li>read model цели и возможностей из существующих ручек (<code>GET …/desire</code>, <code>GET …/desire/opportunities</code>);</li>
+          <li>предварительный разбор и подтверждение поверх <code>POST …/desire/interpret</code> и <code>POST …/desire</code>;</li>
+          <li>отказ и замену через <code>DELETE …/desire</code> и replace-семантику;</li>
+          <li>честные подписи темы и источника поверх каталога и <code>interpreted_by</code>;</li>
+          <li>отображение LLM-недоступности без блокировки пути;</li>
+          <li>сохранение свободного текста между состояниями и stale-guard ответов;</li>
+          <li>маршруты к делам и месту с сохранением контекста возврата;</li>
+          <li>тесты, keyboard/focus и a11y-проверку в браузере на реальных данных;</li>
+          <li>семантику #400, если она изменит статусы цели.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не в этом артефакте <span class="tag tag-bad">scope</span></h3>
+        <ul>
+          <li>production-код, тесты, specs и другие борды;</li>
+          <li>backend, симуляция, новые действия, экономика, география;</li>
+          <li>изменение механики #396/#400 или их контрактов;</li>
+          <li>переключатель режимов и любые его состояния;</li>
+          <li>правка <code>377-goal.svg</code>, <code>376-*</code>, <code>402-*</code>, <code>403-*</code> или README каталога;</li>
+          <li>визуальная приёмка владельцем и закрытие #377.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Доступность <span class="tag">a11y</span></h3>
+        <ul>
+          <li>все действия и ссылки семантические, ≥ 44×44;</li>
+          <li>видимый <code>:focus-visible</code> на кнопках, ссылках и textarea тулбара и кадра;</li>
+          <li>статусы через <code>role="status"</code> / <code>role="alert"</code>; состояние не только цветом;</li>
+          <li>не меньше 11px для подписей, включая dock и чипы;</li>
+          <li>клавиатурный путь: тулбар → поле цели → «Сформулировать» → «Подтвердить / Изменить / Отказаться» → «К делам» → возврат; без модального слоя и Esc-ловушек;</li>
+          <li><code>prefers-reduced-motion</code> отключает переходы; mobile-док не перекрывает контент;</li>
+          <li>горизонтальной прокрутки нет ни на странице, ни внутри кадров.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span><strong>#377 · Цель.</strong> Интерактивный design handoff, не production-ассет и не игровой факт. Приёмка владельцем и реализация — отдельные шаги.</span>
+    <span>Источники: docs/VISUAL-BIBLE.md §18, §19, §27, §27.1; #363 токены и компоненты; #364 навигация и слои; #366 эталон; #390 атлас; issue #377; #396/#400 механика и семантика; specs/033-motivation/spec.md; backend/app/api/app.py (desire endpoints); backend/app/desire/desire.py; backend/app/desire/llm_interpret.py; backend/app/web/app.js (viewDesire); 377-goal.svg; README каталога.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  function slice(list) { return Array.prototype.slice.call(list); }
+
+  var stage = document.getElementById("viewport-stage");
+  var viewButtons = slice(document.querySelectorAll("button[data-view]"));
+  var stateButtons = slice(document.querySelectorAll("button[data-state]"));
+  var announcer = document.querySelector("[data-announcer]");
+
+  var NAV = [
+    ["Мир", "◎"], ["Чат", "✉"], ["Люди", "☺"], ["Инвентарь", "▣"], ["Рынок", "◇"],
+    ["Дела", "✎"], ["Цель", "⚑"], ["Профиль", "☰"], ["Образ", "◧"]
+  ];
+
+  var EXAMPLE = "Хочу найти подходящее занятие и стать частью жизни острова.";
+  var GOAL = {
+    theme: "Дело и достаток",
+    note: "совпадения: занят, дело",
+    created: "День 17 · 08:05"
+  };
+  var CHIPS = ["Найти друзей", "Открыть своё дело", "Стать частью общины", "Спокойная жизнь у моря"];
+  var OPPS = [
+    { title: "Поговорить с Мартой", reason: "Марта сейчас рядом (Дом)", source: "локация", dest: "chat", label: "Чат" },
+    { title: "Изучить публичную роль", reason: "организация «Артель» действует на острове", source: "организация", dest: "profile", label: "Профиль" },
+    { title: "Отнести хлеб в пекарню", reason: "короткое дело рядом с целью", source: "работа", dest: "tasks", label: "Дела" }
+  ];
+  var RELATED = [
+    ["Дела", "Отнести хлеб в пекарню", "tasks"],
+    ["Место", "Пекарня", "place"],
+    ["Профиль", "Публичная роль", "profile"]
+  ];
+  var NEEDS = [
+    { label: "Сытость", value: 62 },
+    { label: "Вода", value: 74 },
+    { label: "Энергия", value: 58 },
+    { label: "Общение", value: 41 }
+  ];
+  var DEST = {
+    tasks: {
+      title: "Дела · связанные с целью",
+      lead: "Короткий слой «Дела» отдельно от долгой цели.",
+      body: '<ul class="opp-list"><li class="opp"><span><b>Отнести хлеб в пекарню</b><span>активна · место: Пекарня</span></span></li></ul>',
+      note: "Связь контекстная: цель не создала это дело. Wish и краткосрочная CharacterGoal — разные сущности (#397)."
+    },
+    place: {
+      title: "Место · Пекарня",
+      lead: "Открыт контекст места из связанного дела.",
+      body: '<p class="micro">Пекарня на Северном острове · условное место.</p>',
+      note: "Герой не перемещён: перемещение выполняет отдельная команда MOVE в мире, не этот экран."
+    },
+    chat: {
+      title: "Чат · разговор с Мартой",
+      lead: "Открыт контекст собеседника.",
+      body: '<p class="micro">Марта · Дом · рядом с героем.</p>',
+      note: "Возможность не запускает разговор сама: диалог — отдельная механика."
+    },
+    profile: {
+      title: "Профиль · публичная роль",
+      lead: "Производная роль от организаций, не от цели.",
+      body: '<p class="micro">Организация «Артель» · публичная роль условна.</p>',
+      note: "Цель не меняет роли и характер героя (#396)."
+    }
+  };
+  var STATE_LABEL = {
+    empty: "нет цели",
+    draft: "черновик",
+    interpret: "интерпретация",
+    accepted: "принято",
+    active: "активно",
+    completed: "завершено",
+    refused: "отказ",
+    llm: "LLM недоступна",
+    error: "ошибка загрузки"
+  };
+  var FLOW_FOR_STATE = {
+    empty: "open", draft: "input", interpret: "interpret", accepted: "interpret",
+    active: "progress", completed: "progress", refused: "interpret", llm: "interpret", error: "open"
+  };
+
+  var S = {
+    view: "both",
+    state: "empty",
+    route: "list",
+    flowStep: "open",
+    text: "",
+    destKind: "tasks",
+    flash: "",
+    flashKind: "status",
+    lastGood: "empty",
+    abandoned: false
+  };
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function goalText() { return S.text || EXAMPLE; }
+
+  function fitFrames() {
+    var view = stage.getAttribute("data-view") || "both";
+    var available = Math.max(240, stage.clientWidth - 4) - (view === "both" ? 20 : 0);
+    var total = view === "desktop" ? 1440 : view === "mobile" ? 390 : 1440 + 390;
+    stage.style.setProperty("--scale", String(Math.max(0.2, Math.min(1, available / total))));
+  }
+
+  /* ---------- shell ---------- */
+
+  function navHtml() {
+    return NAV.map(function (item) {
+      var current = item[0] === "Цель";
+      return '<button type="button" data-act="nav" data-nav="' + esc(item[0]) + '"' +
+        (current ? ' aria-current="page"' : "") + ">" +
+        '<span class="ico" aria-hidden="true">' + item[1] + "</span><span>" + esc(item[0]) + "</span></button>";
+    }).join("");
+  }
+
+  function connChip() {
+    if (S.state === "error") return '<span class="hud bad">Связь: ошибка</span>';
+    if (S.state === "llm") return '<span class="hud warn">LLM: недоступна</span>';
+    return '<span class="hud">Связь: есть</span>';
+  }
+
+  function ctxHtml() {
+    return '<div class="ctx">' +
+        '<span class="avatar" aria-hidden="true">АМ</span>' +
+        '<span class="who"><b>Алиса Морозова</b><span>Фермер · Дом · День 17 · 08:03</span></span>' +
+      "</div>" +
+      '<div class="meta">' + connChip() +
+        "<span>HUD: +18°C · ясно</span><span>Цель · #/desire</span><span>Рейнеке</span>" +
+      "</div>";
+  }
+
+  function headHtml(mobile) {
+    return '<header class="route-head"><div>' +
+        '<div class="eyebrow">Цель · #/desire</div>' +
+        "<h2>Цель</h2>" +
+        "<p>Долгосрочное намерение · отдельно от текущего действия</p>" +
+      "</div>" +
+      '<span class="badge">' + (mobile ? "390×844" : "1440×900") + " · условный кадр</span></header>";
+  }
+
+  function hudRowHtml() {
+    var chips = '<span class="hchip">День 17 · 08:03</span>' +
+      '<span class="hchip">+18°C · ясно</span>' +
+      '<span class="hchip">Дом</span>';
+    if (S.state === "llm") chips += '<span class="hchip warn">LLM недоступна</span>';
+    if (S.state === "error") chips += '<span class="hchip bad">Данные не загружены</span>';
+    return '<div class="hud-row" aria-label="HUD мира">' + chips + "</div>";
+  }
+
+  /* ---------- goal card ---------- */
+
+  function quoteHtml(text, fallback) {
+    return '<div class="quote" data-quote data-fallback="' + esc(fallback || "«…»") + '">' +
+      (text ? "«" + esc(text) + "»" : esc(fallback || "«…»")) + "</div>";
+  }
+
+  function interpRow(label, value) {
+    return '<div class="interp-row"><span>' + esc(label) + "</span><b>" + esc(value) + "</b></div>";
+  }
+
+  function scaleHtml() {
+    var open = '<div class="scale" aria-label="Шкала цели: принято, активно, завершено">';
+    if (S.state === "accepted") return open + '<span class="on">Принято</span><span>Активно</span><span>Завершено</span></div>';
+    if (S.state === "active") return open + '<span class="done">Принято</span><span class="on">Активно</span><span>Завершено</span></div>';
+    if (S.state === "completed") return open + '<span class="done">Принято</span><span class="done">Активно</span><span class="on">Завершено</span></div>';
+    return "";
+  }
+
+  function goalActions() {
+    return '<div class="link-row">' +
+      '<button type="button" class="btn" data-act="replace">Заменить цель</button>' +
+      '<button type="button" class="btn ghost" data-act="abandon">Отказаться от цели</button>' +
+      "</div>";
+  }
+
+  function goalCardHtml() {
+    var head, body;
+    switch (S.state) {
+      case "empty":
+        head = '<div class="panel-head"><h4>Цель</h4><span class="quiet-chip">ноль целей</span></div>';
+        body = '<h3 class="goal-title">Цели пока нет</h3>' +
+          '<div class="empty-line"><b>Ноль целей — нормально.</b> Цель не обязательный квест: герой живёт и без неё. Это ваше необязательное намерение, отдельное от собственных желаний героя.</div>' +
+          '<div class="link-row"><button type="button" class="btn primary" data-act="start" data-route-focus>Сформулировать цель</button>' +
+          '<button type="button" class="btn" data-act="go-tasks">К делам</button></div>' +
+          '<p class="micro">Жизнь героя идёт своим ходом: без цели ничего не блокируется.</p>';
+        break;
+      case "draft":
+        head = '<div class="panel-head"><h4>Черновик</h4><span class="quiet-chip">ещё не цель</span></div>';
+        body = '<h3 class="goal-title">Черновик формулировки</h3>' +
+          quoteHtml(S.text, "Напишите цель своими словами в поле ниже.") +
+          '<div class="state-line"><span class="dot"></span>Черновик · ничего не создано и не отправлено</div>' +
+          '<div class="link-row"><button type="button" class="btn primary" data-act="submit">Разобрать формулировку</button>' +
+          '<button type="button" class="btn ghost" data-act="cancel">Отказаться</button></div>' +
+          '<p class="micro">Текст принадлежит вам: интерпретация не заменит формулировку.</p>';
+        break;
+      case "interpret":
+        head = '<div class="panel-head"><h4>Интерпретация</h4><span class="src-chip">каталог · 4 темы</span></div>';
+        body = '<h3 class="goal-title">Как система поняла</h3>' +
+          quoteHtml(S.text, EXAMPLE) +
+          interpRow("Тема", GOAL.theme) +
+          '<div class="micro">' + esc(GOAL.note) + ' · источник: фиксированный каталог</div>' +
+          '<div class="state-line"><span class="dot"></span>Это интерпретация · не цель, не факт и не результат</div>' +
+          '<div class="link-row"><button type="button" class="btn primary" data-act="confirm" data-route-focus>Подтвердить</button>' +
+          '<button type="button" class="btn" data-act="edit">Изменить формулировку</button>' +
+          '<button type="button" class="btn ghost" data-act="cancel">Отказаться</button></div>' +
+          '<p class="micro">Цель станет вашей только после подтверждения. Ничего не создано.</p>';
+        break;
+      case "accepted":
+        head = '<div class="panel-head"><h4>Цель</h4><span class="src-chip">подтверждена</span></div>';
+        body = '<h3 class="goal-title">«' + esc(goalText()) + '»</h3>' +
+          '<div class="state-line ok"><span class="dot"></span>Принято · сохранено, ещё не в движении</div>' +
+          scaleHtml() +
+          '<dl class="kv"><dt>Тема</dt><dd>' + esc(GOAL.theme) + '</dd><dt>Задано</dt><dd>' + esc(GOAL.created) + '</dd><dt>Статус сервера</dt><dd><code>active</code> · один активный долгосрочный</dd></dl>' +
+          goalActions() +
+          '<p class="micro">Принятие = ваше подтверждение. Прогресс и результат приходят только из мира и показываются отдельно.</p>';
+        break;
+      case "active":
+        head = '<div class="panel-head"><h4>Цель</h4><span class="src-chip">активна</span></div>';
+        body = '<h3 class="goal-title">«' + esc(goalText()) + '»</h3>' +
+          '<div class="state-line ok"><span class="dot"></span>Активно · мир подбирает возможности</div>' +
+          scaleHtml() +
+          '<p class="micro">Прогресс качественный: read model не отдаёт числовой процент. Возможности обновляются из существующих систем острова.</p>' +
+          goalActions();
+        break;
+      case "completed":
+        head = '<div class="panel-head"><h4>Цель</h4><span class="src-chip">терминальная</span></div>';
+        body = '<h3 class="goal-title">«' + esc(goalText()) + '»</h3>' +
+          '<div class="state-line ok"><span class="dot"></span>Завершено · результат подтверждён</div>' +
+          scaleHtml() +
+          '<p class="micro">Терминальное состояние: новых шагов нет. Условный кадр: сегодня read model отдаёт active / replaced / abandoned; «завершено» — целевая семантика #400.</p>' +
+          '<div class="link-row"><button type="button" class="btn" data-act="go-tasks">К делам</button>' +
+          '<button type="button" class="btn" data-act="go-place">К месту: Пекарня</button></div>';
+        break;
+      case "refused":
+        head = '<div class="panel-head"><h4>Уточнение</h4><span class="quiet-chip">не интерпретация</span></div>';
+        body = '<h3 class="goal-title">Цель не распознана</h3>' +
+          quoteHtml(S.text, EXAMPLE) +
+          '<div class="state-line warn"><span class="dot"></span>Отказ · цель не создана</div>' +
+          '<p class="micro">Ответ сервера (условный): «Желание не распознано. Каталог alpha поддерживает: Отношения (отношени, дружб, друз…); Публичная роль (признани, уважен, известн…); Дело и достаток (бизнес, дело, деньг…); Спокойная жизнь (покой, спокойн, тих…).»</p>' +
+          '<p class="micro">Это не ошибка: причина показана как есть. Свободный текст сохранён — переформулируйте его в поле ниже.</p>' +
+          '<div class="link-row"><button type="button" class="btn primary" data-act="edit" data-route-focus>Изменить формулировку</button>' +
+          '<button type="button" class="btn ghost" data-act="cancel">Отказаться</button></div>';
+        break;
+      case "llm":
+        head = '<div class="panel-head"><h4>Разбор</h4><span class="src-chip offline">LLM недоступна</span></div>';
+        body = '<div class="state-line warn"><span class="dot"></span>LLM недоступна · отвечает каталог</div>' +
+          '<h3 class="goal-title">Как система поняла (каталог)</h3>' +
+          quoteHtml(S.text, EXAMPLE) +
+          interpRow("Тема", GOAL.theme) +
+          '<div class="micro">детерминированный разбор по ключевым словам · 4 фиксированные темы</div>' +
+          '<p class="micro">Поддерживаемый путь не заблокирован: каталог отвечает без LLM. Ничего не создано до подтверждения.</p>' +
+          '<div class="link-row"><button type="button" class="btn primary" data-act="confirm" data-route-focus>Подтвердить</button>' +
+          '<button type="button" class="btn" data-act="edit">Изменить</button>' +
+          '<button type="button" class="btn ghost" data-act="cancel">Отказаться</button></div>';
+        break;
+      case "error":
+      default:
+        head = '<div class="panel-head"><h4>Цель</h4><span class="quiet-chip">нет данных</span></div>';
+        body = '<div class="state-line bad"><span class="dot"></span>Ошибка · не удалось загрузить цель</div>' +
+          '<p class="micro">Экран не подставляет вымышленные данные и не показывает вечное «Загрузка…».</p>' +
+          '<div class="link-row"><button type="button" class="btn primary" data-act="retry" data-route-focus>Повторить загрузку</button></div>';
+        break;
+    }
+    return '<section class="panel current" aria-label="Цель">' + head + body + "</section>";
+  }
+
+  /* ---------- editor ---------- */
+
+  function editorHtml() {
+    if (["empty", "draft", "interpret", "refused", "llm"].indexOf(S.state) < 0) return "";
+    return '<section class="panel" aria-label="Свободный запрос цели">' +
+      '<div class="panel-head"><h4>Свободный запрос</h4><span class="quiet-chip">до 500 символов</span></div>' +
+      '<label class="field-label">Чего вы хотите для героя? Опишите своими словами.' +
+        '<textarea data-input rows="3" maxlength="500" placeholder="Например: найти друзей, открыть своё дело, спокойно жить у моря">' + esc(S.text) + "</textarea>" +
+      "</label>" +
+      '<div class="link-row"><button type="button" class="btn primary" data-act="submit">Сформулировать цель</button>' +
+        (S.text ? '<button type="button" class="btn" data-act="clear">Очистить поле</button>' : "") +
+      "</div>" +
+      '<div class="chips" aria-label="Примеры формулировок">' +
+        CHIPS.map(function (c) { return '<button type="button" class="chip" data-chip="' + esc(c) + '">' + esc(c) + "</button>"; }).join("") +
+      "</div>" +
+      '<p class="micro">Примеры — подсказки, не ограничения. Свободный текст остаётся вашим: интерпретация его не заменяет.</p>' +
+      "</section>";
+  }
+
+  /* ---------- interpretation (secondary) ---------- */
+
+  function interpHtml() {
+    if (S.state === "interpret" || S.state === "llm") return "";
+    var inner;
+    if (S.state === "accepted" || S.state === "active" || S.state === "completed") {
+      inner = '<div class="panel-head"><h4>Как понято · интерпретация</h4><span class="quiet-chip">не факт</span></div>' +
+        interpRow("Тема", GOAL.theme) +
+        '<div class="micro">' + esc(GOAL.note) + ' · источник: фиксированный каталог</div>' +
+        '<p class="micro">Интерпретация объясняет, как система поняла текст. Она не меняет цель и не является результатом.</p>';
+    } else if (S.state === "refused") {
+      inner = '<div class="panel-head"><h4>Интерпретация</h4><span class="quiet-chip">нет</span></div>' +
+        '<div class="empty-line">Интерпретации нет: сервер попросил уточнить. Это не результат и не ошибка.</div>';
+    } else if (S.state === "error") {
+      inner = '<div class="panel-head"><h4>Интерпретация</h4></div>' +
+        '<div class="empty-line">Недоступна: данные не загружены.</div>';
+    } else {
+      inner = '<div class="panel-head"><h4>Интерпретация</h4><span class="quiet-chip">ещё нет</span></div>' +
+        '<div class="empty-line">Появится после вашей формулировки. Это объяснение, а не факт.</div>';
+    }
+    return '<section class="panel" aria-label="Интерпретация цели">' + inner + "</section>";
+  }
+
+  /* ---------- opportunities ---------- */
+
+  function oppsHtml() {
+    var head = '<div class="panel-head"><h4>Возможности</h4>' +
+      ((S.state === "active" || S.state === "accepted") ? '<span class="quiet-chip">≤ 5 · read-only</span>' : "") + "</div>";
+    var body;
+    if (S.state === "empty" || S.state === "refused") {
+      body = '<div class="empty-line">' +
+        (S.state === "empty" ? "Пока нет цели — возможностей нет: мир не выдумывает основания." : "Нет активной цели — нет возможностей.") +
+        "</div>";
+    } else if (S.state === "draft" || S.state === "interpret" || S.state === "llm") {
+      body = '<div class="empty-line">Возможности подбираются по активной цели, не по черновику. Сначала подтверждение.</div>';
+    } else if (S.state === "error") {
+      body = '<div class="empty-line">Недоступно: экран не загружен.</div>';
+    } else if (S.state === "completed") {
+      body = '<div class="empty-line">Цель завершена: новые возможности не подбираются.</div>';
+    } else {
+      body = '<ul class="opp-list">' + OPPS.map(function (o) {
+          return '<li class="opp"><span><b>' + esc(o.title) + "</b><span>" + esc(o.reason) + " · источник: " + esc(o.source) + "</span></span>" +
+            '<button type="button" class="t-open" data-act="go-dest" data-dest="' + esc(o.dest) + '">' + esc(o.label) + "</button></li>";
+        }).join("") + "</ul>" +
+        '<p class="micro">' + (S.state === "accepted"
+          ? "Возможности подобраны по активной цели. Подтверждение не запускает действие."
+          : "Возможность не создаёт дело сама: это предложение из существующих систем.") + "</p>";
+    }
+    return '<section class="panel" aria-label="Подтверждённые возможности">' + head + body + "</section>";
+  }
+
+  /* ---------- history ---------- */
+
+  function historyHtml() {
+    var rows = [];
+    if (S.abandoned) {
+      rows.push('<li><span class="h-mark bad" aria-hidden="true"></span><span><b>' + esc(goalText()) + '</b> · отказ от цели · <code>abandoned</code> · День 17 · 08:20</span></li>');
+    }
+    if (S.state === "completed") {
+      rows.push('<li><span class="h-mark" aria-hidden="true"></span><span><b>' + esc(goalText()) + "</b> · завершена · День 17 · 09:10</span></li>");
+    }
+    if (S.state === "error") {
+      rows.push('<li><span class="h-mark mute" aria-hidden="true"></span><span>История недоступна: данные не загружены.</span></li>');
+    } else if (S.state === "empty" && !S.abandoned) {
+      rows.push('<li><span class="h-mark mute" aria-hidden="true"></span><span>История пуста.</span></li>');
+    } else if (S.state === "draft" || S.state === "interpret" || S.state === "llm" || S.state === "refused") {
+      rows.push('<li><span class="h-mark mute" aria-hidden="true"></span><span>Пока нечего показывать: цель не подтверждена.</span></li>');
+    } else {
+      rows.push('<li><span class="h-mark warn" aria-hidden="true"></span><span><b>Найти друзей</b> · заменена · День 16</span></li>');
+      rows.push('<li><span class="h-mark bad" aria-hidden="true"></span><span><b>Спокойная жизнь у моря</b> · отказ · День 14</span></li>');
+    }
+    return '<section class="panel" aria-label="Короткая история цели">' +
+      '<div class="panel-head"><h4>История · коротко</h4><span class="quiet-chip">не лента событий</span></div>' +
+      '<ul class="hist">' + rows.join("") + "</ul>" +
+      '<p class="micro">Терминальные записи: заменена или отказ. Полная лента событий — отдельный «Журнал событий».</p></section>';
+  }
+
+  /* ---------- right column ---------- */
+
+  function nowHtml() {
+    return '<section class="panel" aria-label="Текущее действие и HUD">' +
+      '<div class="panel-head"><h4>Сейчас</h4><span class="quiet-chip">текущее действие</span></div>' +
+      '<div class="state-line ok"><span class="dot"></span>Персонаж свободен · ничего не выполняет</div>' +
+      '<p class="micro">Текущее действие отдельно от долгой цели: в активной сессии цель не запускает автономную задачу (#396).</p>' +
+      '<div class="needs">' + NEEDS.map(function (n) {
+        var tone = n.value >= 50 ? "" : n.value >= 30 ? "warn" : "bad";
+        return '<div class="need ' + tone + '"><b>' + esc(n.label) + "</b><span>" + n.value + "</span>" +
+          '<div class="bar" aria-hidden="true"><i style="width:' + n.value + '%"></i></div></div>';
+      }).join("") + "</div></section>";
+  }
+
+  function howHtml() {
+    return '<section class="panel"><h4>Как это работает</h4>' +
+      '<p class="micro">Цель — личная история и намерение, а не технический планировщик. Вы пишете своими словами, система честно показывает, как поняла, и ждёт подтверждения.</p>' +
+      '<ul class="mini-list">' +
+        "<li><b>Намерение</b> — ваш свободный текст.</li>" +
+        "<li><b>Принятие</b> — явное подтверждение.</li>" +
+        "<li><b>Прогресс</b> — качественный, из мира.</li>" +
+        "<li><b>Результат</b> — только подтверждение мира.</li>" +
+      "</ul>" +
+      '<p class="micro">Возможности подбираются из существующих систем острова и ничего не исполняют.</p></section>';
+  }
+
+  function relatedHtml() {
+    var body;
+    if (S.state === "error") {
+      body = '<div class="empty-line">Недоступно: данные не загружены.</div>';
+    } else {
+      body = RELATED.map(function (r) {
+        return '<div class="rel-row"><span>' + esc(r[0]) + '</span><button type="button" class="linkbtn" data-act="go-dest" data-dest="' + esc(r[2]) + '">' + esc(r[1]) + " →</button></div>";
+      }).join("") + '<p class="micro">Ссылки открывают контекст. Они не запускают и не завершают дело.</p>';
+    }
+    return '<section class="panel" aria-label="Связанные дела и место"><h4>Связанное</h4>' + body + "</section>";
+  }
+
+  /* ---------- status ---------- */
+
+  function defaultStatus() {
+    switch (S.state) {
+      case "empty": return "Нет цели: это нормальное состояние. Цель не обязательный квест.";
+      case "draft": return "Черновик: текст сохранён, ничего не отправлено.";
+      case "interpret": return "Интерпретация: тема из каталога. Цель не создана до подтверждения.";
+      case "accepted": return "Принято: цель сохранена. Это намерение, не результат.";
+      case "active": return "Активно: мир подбирает возможности. Прогресс качественный.";
+      case "completed": return "Завершено: терминальное состояние §7. Новых шагов нет.";
+      case "refused": return "Отказ: разбор не распознал цель. Цель не создана, текст сохранён.";
+      case "llm": return "LLM недоступна: разбор идёт по фиксированному каталогу. Путь не заблокирован.";
+      case "error": return "Ошибка загрузки: данные не подставлены. Есть явная кнопка повтора.";
+      default: return "";
+    }
+  }
+
+  function statusHtml() {
+    var text = S.flash || defaultStatus();
+    var cls = S.flash ? (S.flashKind === "alert" ? "bad" : S.flashKind === "ok" ? "ok" : S.flashKind === "warn" ? "warn" : "") : "";
+    var role = S.flash && S.flashKind === "alert" ? "alert" : "status";
+    return '<p class="status-line ' + cls + '" role="' + role + '" tabindex="-1" data-status-line>' + esc(text) + "</p>";
+  }
+
+  /* ---------- views ---------- */
+
+  function listHtml() {
+    return '<div class="goal-grid">' +
+      '<div class="col">' + goalCardHtml() + editorHtml() + interpHtml() + oppsHtml() + historyHtml() + "</div>" +
+      '<div class="col">' + nowHtml() + howHtml() + relatedHtml() + "</div>" +
+      "</div>";
+  }
+
+  function destHtml() {
+    var d = DEST[S.destKind] || DEST.tasks;
+    return '<section class="panel dest" aria-label="Переход по ссылке">' +
+      '<div class="panel-head"><h4>Переход по ссылке</h4><span class="quiet-chip">не действие</span></div>' +
+      '<h3 class="goal-title">' + esc(d.title) + "</h3>" +
+      '<p class="micro">' + esc(d.lead) + "</p>" + d.body +
+      '<div class="hint-box">' + esc(d.note) + "</div>" +
+      '<div class="link-row"><button type="button" class="btn" data-act="back-goal" data-route-focus>Назад к цели</button></div>' +
+      '<p class="micro">Контекст сохранён: состояние «' + esc(STATE_LABEL[S.state]) + "» и текст цели не изменены.</p>" +
+      "</section>";
+  }
+
+  function mainView() {
+    return S.route === "dest" ? destHtml() : listHtml();
+  }
+
+  function screenHtml(mobile) {
+    return headHtml(mobile) + hudRowHtml() + statusHtml() + mainView();
+  }
+
+  function shellHtml(mobile) {
+    return '<div class="app ' + (mobile ? "m" : "d") + '" role="group" aria-label="Макет экрана «Цель», ' + (mobile ? "mobile 390×844" : "desktop 1440×900") + '">' +
+      '<div class="brand"><b>ВЛ1: Рейнеке</b><span>Северный остров · Тёплый вечер</span></div>' +
+      '<header class="top">' + ctxHtml() + "</header>" +
+      '<nav class="rail" aria-label="Разделы">' + navHtml() + "</nav>" +
+      '<main class="main">' + screenHtml(mobile) + "</main>" +
+      '<nav class="dock" aria-label="Разделы">' + navHtml() + "</nav>" +
+      "</div>";
+  }
+
+  /* ---------- render / state ---------- */
+
+  function render() {
+    var ae = document.activeElement;
+    var attr = null;
+    var key = "";
+    var frameName = null;
+    if (ae && ae.getAttribute) {
+      if (ae.hasAttribute("data-act")) { attr = "data-act"; key = ae.getAttribute("data-act"); }
+      else if (ae.hasAttribute("data-chip")) { attr = "data-chip"; key = ae.getAttribute("data-chip"); }
+      else if (ae.hasAttribute("data-nav")) { attr = "data-nav"; key = ae.getAttribute("data-nav"); }
+      else if (ae.hasAttribute("data-input")) { attr = "data-input"; key = ""; }
+      var frame = ae.closest ? ae.closest("[data-frame]") : null;
+      frameName = frame ? frame.getAttribute("data-frame") : null;
+    }
+
+    var d = document.querySelector('[data-frame="desktop"]');
+    var m = document.querySelector('[data-frame="mobile"]');
+    if (d) d.innerHTML = shellHtml(false);
+    if (m) m.innerHTML = shellHtml(true);
+    if (announcer) announcer.textContent = "Состояние: " + STATE_LABEL[S.state] + "; маршрут: " + S.route + ".";
+
+    if (frameName && attr) {
+      var sel = '[data-frame="' + frameName + '"] [' + attr + (key ? '="' + key + '"' : "") + "]";
+      var next = document.querySelector(sel);
+      if (!next) next = document.querySelector('[data-frame="' + frameName + '"] [data-status-line]');
+      if (next && next.focus) {
+        next.focus({ preventScroll: true });
+        if (next.tagName === "TEXTAREA" && next.setSelectionRange) {
+          var len = next.value.length;
+          next.setSelectionRange(len, len);
+        }
+      }
+    }
+  }
+
+  function syncToolbar() {
+    viewButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-view") === S.view ? "true" : "false"); });
+    stateButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-state") === S.state ? "true" : "false"); });
+    slice(document.querySelectorAll(".flow-step")).forEach(function (li) {
+      if (li.getAttribute("data-step") === S.flowStep) li.setAttribute("aria-current", "step");
+      else li.removeAttribute("aria-current");
+    });
+  }
+
+  function setView(view) {
+    S.view = view;
+    stage.setAttribute("data-view", view);
+    syncToolbar();
+    fitFrames();
+  }
+
+  function setState(state, opts) {
+    opts = opts || {};
+    S.state = state;
+    if (state !== "error") S.lastGood = state;
+    S.route = "list";
+    S.flowStep = opts.flowStep || FLOW_FOR_STATE[state] || "open";
+    if (["draft", "interpret", "refused", "llm"].indexOf(state) >= 0 && !S.text) S.text = EXAMPLE;
+    S.flash = opts.flash || "";
+    S.flashKind = opts.flashKind || "status";
+    syncToolbar();
+    render();
+  }
+
+  function flashState(text, kind) {
+    S.flash = text;
+    S.flashKind = kind || "status";
+    syncToolbar();
+    render();
+  }
+
+  function submit() {
+    if (!S.text.trim()) { flashState("Напишите цель своими словами: поле свободного текста главное.", "warn"); return; }
+    if (S.state === "llm") { flashState("Разобрано каталогом: LLM недоступна, путь продолжается.", "warn"); return; }
+    setState("interpret", { flowStep: "interpret", flash: "Интерпретация готова: подтвердите, измените или откажитесь." });
+  }
+
+  function confirmGoal() {
+    if (S.state !== "interpret" && S.state !== "llm") return;
+    setState("accepted", { flowStep: "interpret", flash: "Цель сохранена. Это намерение, не результат.", flashKind: "ok" });
+  }
+
+  function editGoal() {
+    setState("draft", { flowStep: "interpret", flash: "Формулировка возвращена в поле: правьте текст." });
+  }
+
+  function cancelGoal() {
+    setState("empty", { flowStep: "interpret", flash: "Отменено: цель не создана, текст остался в поле.", flashKind: "warn" });
+  }
+
+  function replaceGoal() {
+    S.text = goalText();
+    setState("draft", { flowStep: "input", flash: "Формулировка перенесена в поле: правьте и подтвердите заново." });
+  }
+
+  function abandonGoal() {
+    S.abandoned = true;
+    setState("empty", { flowStep: "open", flash: "Цель больше не активна (abandoned). История сохранила запись.", flashKind: "warn" });
+  }
+
+  function retry() {
+    setState(S.lastGood, { flash: "Экран перезагружен (имитация повтора).", flashKind: "ok" });
+  }
+
+  function clearText() {
+    S.text = "";
+    setState(S.state === "empty" ? "empty" : "draft", { flash: "Поле очищено: черновик сохранён." });
+  }
+
+  function goDest(kind) {
+    S.route = "dest";
+    S.destKind = kind || "tasks";
+    S.flash = "";
+    syncToolbar();
+    render();
+  }
+
+  function backGoal() {
+    S.route = "list";
+    S.flash = "Назад к цели: контекст сохранён.";
+    S.flashKind = "ok";
+    syncToolbar();
+    render();
+  }
+
+  function navClick(name) {
+    flashState(name === "Цель"
+      ? "Вы уже в разделе «Цель»."
+      : "Раздел «" + name + "» в этот фрагмент не входит; макет не меняет маршрут.");
+  }
+
+  function runFlow(step) {
+    if (step === "open") {
+      setState("empty", { flowStep: "open", flash: "Экран «Цель» открыт: ноль целей — нормально." });
+    } else if (step === "input") {
+      if (!S.text) S.text = EXAMPLE;
+      setState("draft", { flowStep: "input", flash: "Свободный текст введён: ничего не отправлено." });
+    } else if (step === "interpret") {
+      if (!S.text.trim()) S.text = EXAMPLE;
+      setState("interpret", { flowStep: "interpret", flash: "Интерпретация: тема каталога, не факт." });
+    } else if (step === "confirm") {
+      setState("accepted", { flowStep: "interpret", flash: "Подтверждено: цель сохранена. Это намерение, не результат.", flashKind: "ok" });
+    } else if (step === "edit") {
+      setState("draft", { flowStep: "interpret", flash: "Формулировка возвращена в поле: правьте текст." });
+    } else if (step === "cancel") {
+      setState("empty", { flowStep: "interpret", flash: "Отменено: цель не создана, текст остался в поле.", flashKind: "warn" });
+    } else if (step === "progress") {
+      setState("active", { flowStep: "progress", flash: "Прогресс: возможности из мира, шкала качественная." });
+    } else if (step === "back") {
+      setState("interpret", { flowStep: "interpret", flash: "Назад: та же формулировка и интерпретация; ничего не подтверждено." });
+    } else if (step === "return") {
+      setState("interpret", { flowStep: "return", flash: "Возврат к исходному контексту: текст и интерпретация сохранены; ничего не создано." });
+    }
+  }
+
+  /* ---------- events ---------- */
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-act]") : null;
+    if (!el) return;
+    var act = el.getAttribute("data-act");
+    if (act === "nav") navClick(el.getAttribute("data-nav"));
+    else if (act === "start") setState("draft", { flowStep: "input", flash: "Черновик открыт: напишите цель своими словами." });
+    else if (act === "submit") submit();
+    else if (act === "confirm") confirmGoal();
+    else if (act === "edit") editGoal();
+    else if (act === "cancel") cancelGoal();
+    else if (act === "replace") replaceGoal();
+    else if (act === "abandon") abandonGoal();
+    else if (act === "retry") retry();
+    else if (act === "clear") clearText();
+    else if (act === "go-dest") goDest(el.getAttribute("data-dest"));
+    else if (act === "go-tasks") goDest("tasks");
+    else if (act === "go-place") goDest("place");
+    else if (act === "back-goal") backGoal();
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-flow]") : null;
+    if (el) runFlow(el.getAttribute("data-flow"));
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-chip]") : null;
+    if (!el) return;
+    S.text = el.getAttribute("data-chip");
+    syncToolbar();
+    render();
+    var ta = document.querySelector('[data-frame="desktop"] [data-input]') || document.querySelector("[data-input]");
+    if (ta) {
+      ta.focus();
+      if (ta.setSelectionRange) ta.setSelectionRange(ta.value.length, ta.value.length);
+    }
+  });
+
+  document.addEventListener("input", function (ev) {
+    var t = ev.target;
+    if (!t || !t.hasAttribute || !t.hasAttribute("data-input")) return;
+    S.text = t.value;
+    slice(document.querySelectorAll("[data-input]")).forEach(function (x) {
+      if (x !== t) x.value = S.text;
+    });
+    slice(document.querySelectorAll("[data-quote]")).forEach(function (q) {
+      q.textContent = S.text ? "«" + S.text + "»" : (q.getAttribute("data-fallback") || "«…»");
+    });
+  });
+
+  viewButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+  });
+  stateButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setState(b.getAttribute("data-state")); });
+  });
+
+  document.getElementById("goal-reset").addEventListener("click", function () {
+    S.view = "both";
+    S.state = "empty";
+    S.route = "list";
+    S.flowStep = "open";
+    S.text = "";
+    S.destKind = "tasks";
+    S.flash = "";
+    S.flashKind = "status";
+    S.lastGood = "empty";
+    S.abandoned = false;
+    stage.setAttribute("data-view", "both");
+    syncToolbar();
+    fitFrames();
+    render();
+  });
+
+  fitFrames();
+  window.addEventListener("resize", fitFrames);
+  syncToolbar();
+  render();
+})();
+</script>
+</body>
+</html>

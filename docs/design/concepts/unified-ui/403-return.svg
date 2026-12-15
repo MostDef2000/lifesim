@@ -1,0 +1,254 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1110" viewBox="0 0 1920 1110" role="img" font-family="Arial,sans-serif">
+  <title>Возвращение в живой мир — эскиз #403</title>
+  <rect x="0" y="0" width="1920" height="1110" fill="#F3ECDF" stroke="none"/>
+  <rect x="0" y="0" width="1920" height="7" fill="#86551E" stroke="none"/>
+  <text x="30" y="31" font-family="Arial,sans-serif" font-size="16" fill="#86551E" font-weight="700">ВЛ1 / РЕЙНЕКЕ · UI CONCEPT V1 · #403</text>
+  <text x="30" y="72" font-family="Georgia,serif" font-size="38" fill="#30271F" font-weight="600">Возвращение</text>
+  <text x="30" y="99" font-family="Arial,sans-serif" font-size="18" fill="#69594C">Короткая сводка после отсутствия · мир первичен</text>
+  <text x="32" y="128" font-family="Arial,sans-serif" font-size="15" fill="#86551E" font-weight="700">DESKTOP 1440 × 900</text>
+  <text x="1490" y="128" font-family="Arial,sans-serif" font-size="15" fill="#86551E" font-weight="700">MOBILE 390 × 844</text>
+
+  <!-- ================= DESKTOP 1440×900 ================= -->
+  <rect x="28" y="138" width="1448" height="908" rx="8" fill="#CBBEAB" stroke="none"/>
+  <g transform="translate(32 142)">
+    <rect x="0" y="0" width="1440" height="900" fill="#F3ECDF" stroke="none"/>
+
+    <!-- app header -->
+    <rect x="0" y="0" width="1440" height="88" fill="#FFF9EF" stroke="none"/>
+    <text x="28" y="38" font-family="Georgia,serif" font-size="26" fill="#30271F">ВЛ1: Рейнеке</text>
+    <text x="28" y="64" font-family="Arial,sans-serif" font-size="14" fill="#69594C">Северный остров · Тёплый вечер</text>
+    <text x="1412" y="32" font-family="Arial,sans-serif" font-size="12" fill="#86551E" font-weight="700" text-anchor="end">ДИЗАЙН · УСЛОВНЫЕ ДАННЫЕ</text>
+    <text x="1412" y="60" font-family="Arial,sans-serif" font-size="15" fill="#69594C" text-anchor="end">День 17 · 08:03 · +18°C · ясно</text>
+
+    <!-- rail -->
+    <rect x="24" y="106" width="270" height="692" rx="12" fill="#FFF9EF" stroke="#D6C8B5"/>
+    <rect x="38" y="126" width="38" height="38" rx="19" fill="#EADCC5" stroke="none"/>
+    <text x="57" y="150" font-family="Arial,sans-serif" font-size="12" fill="#86551E" font-weight="700" text-anchor="middle">АМ</text>
+    <text x="86" y="142" font-family="Arial,sans-serif" font-size="14" fill="#30271F" font-weight="700">Алиса Морозова</text>
+    <text x="86" y="160" font-family="Arial,sans-serif" font-size="11" fill="#69594C">Фермер · Дом · День 17</text>
+    <path d="M42 186H276" stroke="#E2D7C5" stroke-width="1" fill="none"/>
+    <rect x="38" y="200" width="242" height="38" rx="8" fill="#EADCC5" stroke="none"/>
+    <rect x="38" y="200" width="4" height="38" fill="#86551E" stroke="none"/>
+    <text x="58" y="224" font-family="Arial,sans-serif" font-size="14" fill="#86551E">◎</text>
+    <text x="74" y="224" font-family="Arial,sans-serif" font-size="12" fill="#86551E" font-weight="700">Мир</text>
+    <text x="58" y="264" font-family="Arial,sans-serif" font-size="14" fill="#69594C">✉</text>
+    <text x="74" y="264" font-family="Arial,sans-serif" font-size="12" fill="#69594C">Чат</text>
+    <text x="58" y="304" font-family="Arial,sans-serif" font-size="14" fill="#69594C">☺</text>
+    <text x="74" y="304" font-family="Arial,sans-serif" font-size="12" fill="#69594C">Люди</text>
+    <text x="58" y="344" font-family="Arial,sans-serif" font-size="14" fill="#69594C">▣</text>
+    <text x="74" y="344" font-family="Arial,sans-serif" font-size="12" fill="#69594C">Инвентарь</text>
+    <text x="58" y="384" font-family="Arial,sans-serif" font-size="14" fill="#69594C">◇</text>
+    <text x="74" y="384" font-family="Arial,sans-serif" font-size="12" fill="#69594C">Рынок</text>
+    <text x="58" y="424" font-family="Arial,sans-serif" font-size="14" fill="#69594C">✎</text>
+    <text x="74" y="424" font-family="Arial,sans-serif" font-size="12" fill="#69594C">Дела</text>
+    <text x="58" y="464" font-family="Arial,sans-serif" font-size="14" fill="#69594C">⚑</text>
+    <text x="74" y="464" font-family="Arial,sans-serif" font-size="12" fill="#69594C">Цель</text>
+    <text x="58" y="504" font-family="Arial,sans-serif" font-size="14" fill="#69594C">☰</text>
+    <text x="74" y="504" font-family="Arial,sans-serif" font-size="12" fill="#69594C">Профиль</text>
+    <text x="58" y="544" font-family="Arial,sans-serif" font-size="14" fill="#69594C">◧</text>
+    <text x="74" y="544" font-family="Arial,sans-serif" font-size="12" fill="#69594C">Образ</text>
+    <path d="M42 572H276" stroke="#E2D7C5" stroke-width="1" fill="none"/>
+    <text x="42" y="596" font-family="Arial,sans-serif" font-size="9" fill="#86551E" font-weight="700" letter-spacing="1">СЕЙЧАС</text>
+    <text x="42" y="616" font-family="Arial,sans-serif" font-size="14" fill="#30271F" font-weight="700">Дом · у печи</text>
+    <text x="42" y="636" font-family="Arial,sans-serif" font-size="11" fill="#69594C">День 17 · 08:03 · свободен</text>
+    <text x="42" y="654" font-family="Arial,sans-serif" font-size="11" fill="#69594C">+18°C · ясно · Рейнеке</text>
+    <text x="42" y="672" font-family="Arial,sans-serif" font-size="11" fill="#69594C">Баланс · 1 000 ₽</text>
+    <path d="M42 690H276" stroke="#E2D7C5" stroke-width="1" fill="none"/>
+    <text x="42" y="714" font-family="Arial,sans-serif" font-size="12" fill="#86551E">Открыть журнал →</text>
+    <text x="42" y="736" font-family="Arial,sans-serif" font-size="10" fill="#69594C">Сводка открыта · не модальная</text>
+
+    <!-- place view -->
+    <rect x="310" y="106" width="1110" height="692" rx="12" fill="#FFF9EF" stroke="#D6C8B5"/>
+    <text x="342" y="138" font-family="Arial,sans-serif" font-size="10" fill="#86551E" font-weight="700" letter-spacing="1.2">МИР · МЕСТО · #394</text>
+    <text x="342" y="172" font-family="Georgia,serif" font-size="26" fill="#30271F">Дом · двор</text>
+    <rect x="468" y="150" width="76" height="22" rx="11" fill="#F3ECDF" stroke="#E2D7C5"/>
+    <text x="506" y="165" font-family="Arial,sans-serif" font-size="10" fill="#69594C" text-anchor="middle">#/world</text>
+    <text x="342" y="196" font-family="Arial,sans-serif" font-size="12" fill="#69594C">Вы сейчас здесь. Мир идёт; сводка ничего не запускает.</text>
+
+    <rect x="326" y="210" width="1078" height="36" rx="8" fill="#F3ECDF" stroke="#E2D7C5"/>
+    <circle cx="344" cy="228" r="4" fill="#86551E" stroke="none"/>
+    <text x="356" y="233" font-family="Arial,sans-serif" font-size="11" fill="#69594C">Вы сейчас: <tspan font-weight="700" fill="#30271F">Дом · у печи</tspan>  ·  День 17 · 08:03  ·  +18°C · ясно</text>
+    <text x="1390" y="233" font-family="Arial,sans-serif" font-size="11" fill="#86551E" font-weight="700" text-anchor="end">Мир доступен · действий: 0</text>
+
+    <!-- scene illustration -->
+    <svg x="326" y="256" width="704" height="330" viewBox="0 0 640 300">
+      <rect width="640" height="300" fill="#E7D8BE"/>
+      <circle cx="552" cy="52" r="20" fill="#E9C98F"/>
+      <path d="M0 150Q110 128 230 144T480 138T640 146V300H0Z" fill="#839984"/>
+      <path d="M0 190Q120 168 240 184T480 178T640 186V300H0Z" fill="#C3B89F"/>
+      <path d="M0 236Q160 214 320 228T640 224V300H0Z" fill="#B7AA94"/>
+      <rect x="180" y="120" width="230" height="110" fill="#AC6251" stroke="#514D42" stroke-width="2"/>
+      <path d="M160 122L295 58L430 122Z" fill="#4C626B" stroke="#485254" stroke-width="2"/>
+      <rect x="360" y="66" width="18" height="34" fill="#755044" stroke="#514D42"/>
+      <rect x="212" y="146" width="48" height="44" fill="#EFE1C9" stroke="#665B50"/>
+      <path d="M236 146V190M212 168H260" stroke="#8DA6AD" stroke-width="2"/>
+      <rect x="330" y="150" width="44" height="80" fill="#8B5347" stroke="#514D42"/>
+      <circle cx="364" cy="192" r="2.5" fill="#D9B879"/>
+      <ellipse cx="236" cy="212" rx="72" ry="14" fill="#E9C98F" opacity="0.35"/>
+      <path d="M96 300V210M60 300V240" stroke="#766A54" stroke-width="4"/>
+      <path d="M96 190L60 236H132Z" fill="#71846A"/>
+      <path d="M96 214L52 268H140Z" fill="#506B54"/>
+      <path d="M470 250H600M470 270H600" stroke="#8B7861" stroke-width="4"/>
+      <path d="M470 250V230M600 250V230" stroke="#8B7861" stroke-width="4"/>
+      <path d="M300 300L320 232H330L346 300Z" fill="#D1C2A7"/>
+    </svg>
+    <rect x="334" y="554" width="206" height="24" rx="6" fill="#FFF9EF" stroke="#D6C8B5" opacity="0.92"/>
+    <text x="344" y="570" font-family="Arial,sans-serif" font-size="10" fill="#69594C">Сцена наблюдения · 08:03</text>
+    <text x="326" y="608" font-family="Arial,sans-serif" font-size="11" fill="#69594C">Люди рядом: нет подтверждённых. Иллюстрация не подтверждает действие.</text>
+    <rect x="326" y="626" width="176" height="44" rx="8" fill="#86551E" stroke="none"/>
+    <text x="414" y="653" font-family="Arial,sans-serif" font-size="12" fill="#FFF9EF" font-weight="700" text-anchor="middle">Осмотреть место</text>
+    <rect x="514" y="626" width="122" height="44" rx="8" fill="#FFF9EF" stroke="#D6C8B5"/>
+    <text x="575" y="653" font-family="Arial,sans-serif" font-size="12" fill="#30271F" text-anchor="middle">К карте</text>
+    <text x="326" y="700" font-family="Arial,sans-serif" font-size="11" fill="#69594C">Действий в мире: 0 · Событий в сводке: 4 · Сводка: открыта</text>
+
+    <!-- non-modal note under the panel -->
+    <text x="1050" y="676" font-family="Arial,sans-serif" font-size="10" fill="#86551E" font-weight="700" letter-spacing="1">СВОДКА НЕ МОДАЛЬНАЯ</text>
+    <text x="1050" y="698" font-family="Arial,sans-serif" font-size="11" fill="#69594C">Фокус не перехватывается: мир принимает</text>
+    <text x="1050" y="714" font-family="Arial,sans-serif" font-size="11" fill="#69594C">действия при открытой сводке; Esc закрывает.</text>
+    <text x="1050" y="742" font-family="Arial,sans-serif" font-size="12" fill="#86551E">Журнал событий →</text>
+    <text x="1050" y="764" font-family="Arial,sans-serif" font-size="10" fill="#69594C">Только подтверждённые события · контракт #397.</text>
+
+    <!-- return summary: non-modal edge panel -->
+    <rect x="1020" y="112" width="400" height="460" rx="12" fill="#30271F" opacity="0.07" stroke="none"/>
+    <rect x="1020" y="106" width="400" height="460" rx="12" fill="#FFF9EF" stroke="#D6C8B5"/>
+    <text x="1034" y="130" font-family="Arial,sans-serif" font-size="9" fill="#86551E" font-weight="700" letter-spacing="1">ВОЗВРАЩЕНИЕ · СВОДКА</text>
+    <text x="1034" y="158" font-family="Georgia,serif" font-size="21" fill="#30271F">С возвращением</text>
+    <rect x="1362" y="118" width="44" height="44" rx="8" fill="#FFF9EF" stroke="#E2D7C5"/>
+    <text x="1384" y="146" font-family="Arial,sans-serif" font-size="13" fill="#69594C" text-anchor="middle">✕</text>
+    <text x="1034" y="182" font-family="Arial,sans-serif" font-size="10" fill="#69594C">Вас не было: <tspan font-weight="700" fill="#30271F">День 12, 18:40 → День 17, 08:03</tspan></text>
+    <text x="1034" y="198" font-family="Arial,sans-serif" font-size="10" fill="#69594C">4 дня 13 ч · мир шёл без вас</text>
+    <rect x="1034" y="212" width="372" height="54" rx="8" fill="#F3ECDF" stroke="#E2D7C5"/>
+    <text x="1046" y="228" font-family="Arial,sans-serif" font-size="9" fill="#86551E" font-weight="700" letter-spacing="1">СЕЙЧАС</text>
+    <text x="1046" y="246" font-family="Arial,sans-serif" font-size="12" fill="#30271F" font-weight="700">Дом · у печи</text>
+    <text x="1046" y="260" font-family="Arial,sans-serif" font-size="10" fill="#69594C">День 17 · 08:03 · свободен</text>
+    <text x="1034" y="286" font-family="Arial,sans-serif" font-size="9" fill="#69594C" font-weight="700" letter-spacing="1">ЗНАЧИМЫЕ СОБЫТИЯ · 4</text>
+    <text x="1034" y="304" font-family="Arial,sans-serif" font-size="9" fill="#86551E" font-weight="700">День 13 · 09:12</text>
+    <text x="1146" y="304" font-family="Arial,sans-serif" font-size="11" fill="#30271F" font-weight="700">Урожай картофеля продан на рынке</text>
+    <text x="1146" y="317" font-family="Arial,sans-serif" font-size="9" fill="#69594C">+240 ₽ · подтверждено</text>
+    <path d="M1034 326H1406" stroke="#E2D7C5" stroke-width="1" fill="none"/>
+    <text x="1034" y="344" font-family="Arial,sans-serif" font-size="9" fill="#86551E" font-weight="700">День 14 · 17:30</text>
+    <text x="1146" y="344" font-family="Arial,sans-serif" font-size="11" fill="#30271F" font-weight="700">Борис закончил ремонт крыльца</text>
+    <text x="1146" y="357" font-family="Arial,sans-serif" font-size="9" fill="#69594C">изменение подтверждено</text>
+    <path d="M1034 366H1406" stroke="#E2D7C5" stroke-width="1" fill="none"/>
+    <text x="1034" y="384" font-family="Arial,sans-serif" font-size="9" fill="#86551E" font-weight="700">День 15 · 11:05</text>
+    <text x="1146" y="384" font-family="Arial,sans-serif" font-size="11" fill="#30271F" font-weight="700">Лавка Миры снова открыта</text>
+    <text x="1146" y="397" font-family="Arial,sans-serif" font-size="9" fill="#69594C">подтверждено</text>
+    <path d="M1034 406H1406" stroke="#E2D7C5" stroke-width="1" fill="none"/>
+    <text x="1034" y="424" font-family="Arial,sans-serif" font-size="9" fill="#86551E" font-weight="700">День 16 · 20:15</text>
+    <text x="1146" y="424" font-family="Arial,sans-serif" font-size="11" fill="#30271F" font-weight="700">Соседка принесла ужин</text>
+    <text x="1146" y="437" font-family="Arial,sans-serif" font-size="9" fill="#69594C">отношения · подтверждено</text>
+    <text x="1034" y="458" font-family="Arial,sans-serif" font-size="9" fill="#69594C">Только подтверждённые события; даты и значения условны.</text>
+    <text x="1034" y="472" font-family="Arial,sans-serif" font-size="9" fill="#69594C">Полный журнал #381 открывается отдельно.</text>
+    <rect x="1034" y="486" width="182" height="44" rx="8" fill="#86551E" stroke="none"/>
+    <text x="1125" y="513" font-family="Arial,sans-serif" font-size="12" fill="#FFF9EF" font-weight="700" text-anchor="middle">К миру</text>
+    <rect x="1224" y="486" width="182" height="44" rx="8" fill="#FFF9EF" stroke="#D6C8B5"/>
+    <text x="1315" y="513" font-family="Arial,sans-serif" font-size="12" fill="#30271F" text-anchor="middle">Журнал событий</text>
+
+    <!-- status strip -->
+    <rect x="24" y="814" width="1392" height="64" rx="12" fill="#FFF9EF" stroke="#D6C8B5"/>
+    <text x="44" y="846" font-family="Arial,sans-serif" font-size="12" fill="#69594C">Рейнеке · День 17 · 08:03 · +18°C · ясно</text>
+    <text x="44" y="862" font-family="Arial,sans-serif" font-size="11" fill="#69594C">Мир доступен · действий: 0</text>
+    <text x="1412" y="846" font-family="Arial,sans-serif" font-size="12" fill="#86551E" text-anchor="end">Сводка: открыта · не модальная</text>
+    <text x="1412" y="862" font-family="Arial,sans-serif" font-size="11" fill="#69594C" text-anchor="end">Только подтверждённые события · #397 cursor</text>
+  </g>
+
+  <!-- ================= MOBILE 390×844 ================= -->
+  <rect x="1486" y="138" width="398" height="852" rx="8" fill="#CBBEAB" stroke="none"/>
+  <g transform="translate(1490 142)">
+    <rect x="0" y="0" width="390" height="844" fill="#F3ECDF" stroke="none"/>
+
+    <!-- mobile header -->
+    <rect x="0" y="0" width="390" height="84" fill="#FFF9EF" stroke="none"/>
+    <rect x="14" y="23" width="38" height="38" rx="19" fill="#EADCC5" stroke="none"/>
+    <text x="33" y="47" font-family="Arial,sans-serif" font-size="11" fill="#86551E" font-weight="700" text-anchor="middle">АМ</text>
+    <text x="62" y="40" font-family="Arial,sans-serif" font-size="13" fill="#30271F" font-weight="700">Алиса Морозова</text>
+    <text x="62" y="58" font-family="Arial,sans-serif" font-size="10" fill="#69594C">Фермер · Дом · День 17</text>
+    <text x="376" y="40" font-family="Arial,sans-serif" font-size="10" fill="#69594C" text-anchor="end">08:03</text>
+    <text x="376" y="58" font-family="Arial,sans-serif" font-size="10" fill="#69594C" text-anchor="end">+18°C · ясно</text>
+
+    <!-- mobile world -->
+    <text x="14" y="106" font-family="Arial,sans-serif" font-size="9" fill="#86551E" font-weight="700" letter-spacing="1">МИР · МЕСТО · #394</text>
+    <text x="14" y="134" font-family="Georgia,serif" font-size="22" fill="#30271F">Дом · двор</text>
+    <text x="14" y="154" font-family="Arial,sans-serif" font-size="10" fill="#69594C">Вы сейчас здесь. Мир идёт; сводка ничего не запускает.</text>
+    <rect x="14" y="166" width="362" height="30" rx="8" fill="#FFF9EF" stroke="#E2D7C5"/>
+    <text x="24" y="185" font-family="Arial,sans-serif" font-size="9" fill="#69594C">Вы сейчас: <tspan font-weight="700" fill="#30271F">Дом · у печи</tspan> · День 17 · 08:03</text>
+    <text x="26" y="220" font-family="Arial,sans-serif" font-size="9" fill="#69594C" font-weight="700" letter-spacing="1">СЦЕНА · ДОМ</text>
+    <rect x="14" y="228" width="170" height="44" rx="8" fill="#86551E" stroke="none"/>
+    <text x="99" y="255" font-family="Arial,sans-serif" font-size="11" fill="#FFF9EF" font-weight="700" text-anchor="middle">Осмотреть место</text>
+    <rect x="192" y="228" width="120" height="44" rx="8" fill="#FFF9EF" stroke="#D6C8B5"/>
+    <text x="252" y="255" font-family="Arial,sans-serif" font-size="11" fill="#30271F" text-anchor="middle">К карте</text>
+    <svg x="14" y="282" width="362" height="170" viewBox="0 0 640 300">
+      <rect width="640" height="300" fill="#E7D8BE"/>
+      <circle cx="552" cy="52" r="20" fill="#E9C98F"/>
+      <path d="M0 150Q110 128 230 144T480 138T640 146V300H0Z" fill="#839984"/>
+      <path d="M0 190Q120 168 240 184T480 178T640 186V300H0Z" fill="#C3B89F"/>
+      <path d="M0 236Q160 214 320 228T640 224V300H0Z" fill="#B7AA94"/>
+      <rect x="180" y="120" width="230" height="110" fill="#AC6251" stroke="#514D42" stroke-width="2"/>
+      <path d="M160 122L295 58L430 122Z" fill="#4C626B" stroke="#485254" stroke-width="2"/>
+      <rect x="360" y="66" width="18" height="34" fill="#755044" stroke="#514D42"/>
+      <rect x="212" y="146" width="48" height="44" fill="#EFE1C9" stroke="#665B50"/>
+      <path d="M236 146V190M212 168H260" stroke="#8DA6AD" stroke-width="2"/>
+      <rect x="330" y="150" width="44" height="80" fill="#8B5347" stroke="#514D42"/>
+      <circle cx="364" cy="192" r="2.5" fill="#D9B879"/>
+      <ellipse cx="236" cy="212" rx="72" ry="14" fill="#E9C98F" opacity="0.35"/>
+      <path d="M96 300V210M60 300V240" stroke="#766A54" stroke-width="4"/>
+      <path d="M96 190L60 236H132Z" fill="#71846A"/>
+      <path d="M96 214L52 268H140Z" fill="#506B54"/>
+      <path d="M470 250H600M470 270H600" stroke="#8B7861" stroke-width="4"/>
+      <path d="M470 250V230M600 250V230" stroke="#8B7861" stroke-width="4"/>
+      <path d="M300 300L320 232H330L346 300Z" fill="#D1C2A7"/>
+    </svg>
+
+    <!-- mobile return sheet: downtime / incomplete history -->
+    <rect x="10" y="390" width="370" height="360" rx="12" fill="#30271F" opacity="0.07" stroke="none"/>
+    <rect x="10" y="384" width="370" height="360" rx="12" fill="#FFF9EF" stroke="#D6C8B5"/>
+    <text x="22" y="404" font-family="Arial,sans-serif" font-size="8" fill="#86551E" font-weight="700" letter-spacing="0.8">ВОЗВРАЩЕНИЕ · НЕПОЛНАЯ ИСТОРИЯ</text>
+    <text x="22" y="428" font-family="Georgia,serif" font-size="18" fill="#30271F">С возвращением</text>
+    <rect x="324" y="392" width="44" height="44" rx="8" fill="#FFF9EF" stroke="#E2D7C5"/>
+    <text x="346" y="419" font-family="Arial,sans-serif" font-size="12" fill="#69594C" text-anchor="middle">✕</text>
+    <text x="22" y="450" font-family="Arial,sans-serif" font-size="9" fill="#69594C">Вас не было: <tspan font-weight="700" fill="#30271F">День 12, 18:40 → День 17, 08:03</tspan></text>
+    <text x="22" y="464" font-family="Arial,sans-serif" font-size="9" fill="#69594C">4 дня 13 ч · часть периода сервер не работал</text>
+    <rect x="22" y="474" width="346" height="50" rx="8" fill="#F3ECDF" stroke="#E2D7C5"/>
+    <text x="32" y="490" font-family="Arial,sans-serif" font-size="8" fill="#86551E" font-weight="700" letter-spacing="1">СЕЙЧАС</text>
+    <text x="32" y="506" font-family="Arial,sans-serif" font-size="12" fill="#30271F" font-weight="700">Дом · у печи</text>
+    <text x="32" y="518" font-family="Arial,sans-serif" font-size="9" fill="#69594C">День 17 · 08:03 · свободен</text>
+    <text x="22" y="542" font-family="Arial,sans-serif" font-size="8" fill="#69594C" font-weight="700" letter-spacing="1">ЗНАЧИМЫЕ СОБЫТИЯ · 2 + РАЗРЫВ</text>
+    <rect x="22" y="548" width="346" height="44" rx="8" fill="#F0E3CD" stroke="#86551E" stroke-dasharray="4 3"/>
+    <text x="32" y="562" font-family="Arial,sans-serif" font-size="8" fill="#86551E" font-weight="700">День 13, 22:10 → День 15, 09:00</text>
+    <text x="32" y="576" font-family="Arial,sans-serif" font-size="10" fill="#30271F" font-weight="700">Сервер был выключен · данных нет</text>
+    <text x="32" y="588" font-family="Arial,sans-serif" font-size="8" fill="#69594C">часть истории отсутствует · офлайн-симуляции нет</text>
+    <path d="M22 600H368" stroke="#E2D7C5" stroke-width="1" fill="none"/>
+    <text x="22" y="614" font-family="Arial,sans-serif" font-size="8" fill="#86551E" font-weight="700">День 12 · 20:40</text>
+    <text x="118" y="614" font-family="Arial,sans-serif" font-size="9" fill="#30271F">Ужин в общей кухне · подтверждено</text>
+    <path d="M22 626H368" stroke="#E2D7C5" stroke-width="1" fill="none"/>
+    <text x="22" y="640" font-family="Arial,sans-serif" font-size="8" fill="#86551E" font-weight="700">День 16 · 09:40</text>
+    <text x="118" y="640" font-family="Arial,sans-serif" font-size="9" fill="#30271F">Полив грядок завершён · подтверждено</text>
+    <text x="22" y="658" font-family="Arial,sans-serif" font-size="8" fill="#69594C">Мир не продвигался, пока сервер был выключен.</text>
+    <text x="22" y="670" font-family="Arial,sans-serif" font-size="8" fill="#69594C">События датированы по обе стороны разрыва.</text>
+    <rect x="22" y="684" width="169" height="44" rx="8" fill="#86551E" stroke="none"/>
+    <text x="106" y="711" font-family="Arial,sans-serif" font-size="11" fill="#FFF9EF" font-weight="700" text-anchor="middle">К миру</text>
+    <rect x="199" y="684" width="169" height="44" rx="8" fill="#FFF9EF" stroke="#D6C8B5"/>
+    <text x="283" y="711" font-family="Arial,sans-serif" font-size="11" fill="#30271F" text-anchor="middle">Журнал событий</text>
+
+    <!-- mobile dock -->
+    <rect x="0" y="748" width="390" height="96" fill="#FFF9EF" stroke="none"/>
+    <path d="M0 748H390" stroke="#E2D7C5" stroke-width="1" fill="none"/>
+    <text x="39" y="784" font-family="Arial,sans-serif" font-size="14" fill="#86551E" text-anchor="middle">◎</text>
+    <text x="39" y="806" font-family="Arial,sans-serif" font-size="9" fill="#86551E" font-weight="700" text-anchor="middle">Мир</text>
+    <text x="117" y="784" font-family="Arial,sans-serif" font-size="14" fill="#69594C" text-anchor="middle">✉</text>
+    <text x="117" y="806" font-family="Arial,sans-serif" font-size="9" fill="#69594C" text-anchor="middle">Чат</text>
+    <text x="195" y="784" font-family="Arial,sans-serif" font-size="14" fill="#69594C" text-anchor="middle">☺</text>
+    <text x="195" y="806" font-family="Arial,sans-serif" font-size="9" fill="#69594C" text-anchor="middle">Люди</text>
+    <text x="273" y="784" font-family="Arial,sans-serif" font-size="14" fill="#69594C" text-anchor="middle">✎</text>
+    <text x="273" y="806" font-family="Arial,sans-serif" font-size="9" fill="#69594C" text-anchor="middle">Дела</text>
+    <text x="351" y="784" font-family="Arial,sans-serif" font-size="14" fill="#69594C" text-anchor="middle">☰</text>
+    <text x="351" y="806" font-family="Arial,sans-serif" font-size="9" fill="#69594C" text-anchor="middle">Профиль</text>
+  </g>
+
+  <!-- board footer -->
+  <text x="1490" y="1014" font-family="Arial,sans-serif" font-size="13" fill="#86551E">ПРЕДВАРИТЕЛЬНЫЙ МАКЕТ</text>
+  <text x="1490" y="1037" font-family="Arial,sans-serif" font-size="13" fill="#69594C">условные данные</text>
+  <text x="1490" y="1058" font-family="Arial,sans-serif" font-size="13" fill="#69594C">сводка не модальная</text>
+  <text x="1490" y="1079" font-family="Arial,sans-serif" font-size="13" fill="#69594C">разрыв подписан честно</text>
+  <text x="32" y="1085" font-family="Arial,sans-serif" font-size="17" fill="#69594C">СЕВЕРНЫЙ ОСТРОВ / ТЁПЛЫЙ ВЕЧЕР · Условный дизайн-кадр, не игровой факт · #403 · сводка возвращения</text>
+</svg>
