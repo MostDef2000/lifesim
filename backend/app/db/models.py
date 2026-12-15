@@ -462,6 +462,12 @@ class AiRequest(Base):
     context = Column(JSON, nullable=False, default=dict)
     priority = Column(String, nullable=False)
     status = Column(String, nullable=False, default="pending")
+    # #401 W2-D: opaque claim-owner fence token. A consumer that finalizes
+    # must present the exact token its claim wrote; a reclaimed request has
+    # a different token, so the late worker's conditional write matches no
+    # row. Additive column (ensure_ai_request_claim_token_column heals
+    # pre-existing DBs; no row rewrites).
+    claim_token = Column(String, nullable=True)
     result = Column(JSON, nullable=True)
     error = Column(Text, nullable=True)
     created_at = Column(Integer, nullable=False)
@@ -641,6 +647,39 @@ class CharacterDesire(Base):
     created_at = Column(Integer, nullable=False)
     updated_at = Column(Integer, nullable=False)
     replaced_by = Column(Integer, nullable=True)  # CharacterDesire.id
+
+# #400 W2-A (026 §6): short-lived wish/intention layer between motivation and
+# execution. A wish is a PROPOSAL with grounded action/params, a verifiable
+# reason and a semantic dedup key; only an explicit owner command turns it into
+# a CharacterTask (W2-B service). Additive only: create_all creates the table;
+# no ALTER of existing rows. All game boundaries are integer game minutes.
+# status: proposed|accepted|running|completed|failed|cancelled|deferred|expired|
+#         superseded|unavailable (accepted = task exists but has NOT started;
+#         running is set only on activation).
+class CharacterWish(Base):
+    __tablename__ = "character_wishes"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    world_id = Column(String, ForeignKey("worlds.id"), nullable=False)
+    character_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    status = Column(String, nullable=False, default="proposed")
+    source_text = Column(Text, nullable=False)
+    action_type = Column(String, nullable=False)
+    params = Column(JSON, nullable=False, default=dict)
+    reason = Column(Text, nullable=False)
+    dedup_key = Column(String, nullable=False)
+    context_revision = Column(Integer, nullable=False)
+    authority_epoch = Column(Integer, nullable=False)
+    created_game = Column(Integer, nullable=False)
+    valid_until_game = Column(Integer, nullable=True)
+    deferred_until_game = Column(Integer, nullable=True)
+    task_id = Column(Integer, ForeignKey("character_tasks.id"), nullable=True)
+    terminal_reason = Column(Text, nullable=True)
+    created_at = Column(Integer, nullable=False, default=lambda: 0)
+    updated_at = Column(Integer, nullable=False, default=lambda: 0)
+    __table_args__ = (
+        Index("ix_character_wishes_character_dedup", "character_id", "dedup_key"),
+        Index("ix_character_wishes_task", "task_id"),
+    )
 
 
 # 31. dialogue_sessions (M5, SPEC §63)
@@ -954,6 +993,34 @@ def ensure_dialogue_source_column(bind) -> None:
         # Sender-aware backfill (#196): legacy user rows read 'user'.
         conn.execute(text(
             "UPDATE dialogue_messages SET source = 'user' WHERE sender = 'user'"))
+
+    if isinstance(bind, Engine):
+        with bind.begin() as conn:
+            _run(conn)
+    else:
+        _run(bind)
+
+
+def ensure_ai_request_claim_token_column(bind) -> None:
+    """#401 W2-D additive schema self-heal (same discipline as the #205
+    characters.outfit / #196 dialogue_messages.source heals in
+    create_app._lifespan): a pre-#401 dev/prod DB has an `ai_requests`
+    table without the `claim_token` column, and create_all is
+    additive-only for TABLES — it never alters existing ones. Idempotent:
+    a PRAGMA table_info check gates the ALTER. Nullable with no default
+    and no row rewrite: legacy rows read NULL (never claimed). Accepts an
+    Engine or a Connection (SQLAlchemy 2.0 removed Engine.execute)."""
+    from sqlalchemy import Engine, text
+
+    def _run(conn):
+        rows = conn.execute(text("PRAGMA table_info(ai_requests)")).fetchall()
+        if not rows:
+            # No ai_requests table yet — create_all creates it with the column.
+            return
+        if any(row[1] == "claim_token" for row in rows):
+            return
+        conn.execute(text(
+            "ALTER TABLE ai_requests ADD COLUMN claim_token VARCHAR"))
 
     if isinstance(bind, Engine):
         with bind.begin() as conn:

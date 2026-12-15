@@ -83,8 +83,16 @@ def handle_death(
         .filter(CharacterTask.status != "completed")
         .all()
     )
+    from app.actions.lifecycle import WISH_STATUS_CANCELLED, settle_wish_for_task
+
     for task in tasks:
         task.status = "cancelled"
+        # #400 W2-B: the wish follows its task, but a terminal wish outcome
+        # (e.g. failed) is committed and is never overwritten by death.
+        settle_wish_for_task(
+            session, task, WISH_STATUS_CANCELLED, game_timestamp,
+            terminal_reason="death",
+        )
 
     # Find community storage location (type='storage') and the community organization
     storage_loc = session.query(Location).filter_by(world_id=world_id, type="storage").first()
