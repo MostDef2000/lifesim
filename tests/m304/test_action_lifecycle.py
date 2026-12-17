@@ -1522,7 +1522,16 @@ SCENARIOS = [
         "driver": (
             "await __settle(); "
             "const f1 = __facts(); "
-            "globalThis.__result = { f1 };"
+            "const queue = document.querySelector('.tasks-col-main')?.textContent ?? ''; "
+            "__setHash('#/world'); await __settle(); "
+            "__setResponse('/characters/1/tasks', " + json.dumps(_tasks_list()) + "); "
+            "__setHash('#/tasks'); await __settle(); "
+            "const empty = __facts(); "
+            "__setHash('#/world'); await __settle(); "
+            "const back = __facts(); "
+            "const writes = __net.log.filter(e => (e.opts.method || 'GET') !== 'GET')"
+            ".map(e => e.url); "
+            "globalThis.__result = { f1, queue, empty, back, writes };"
         ),
     },
     # ---------- 20. list_failure_recovery (coverage F-A) ----------
@@ -2153,18 +2162,23 @@ def test_18_scene_non_task(results):
 def test_19_tasks_screen_integrity(results):
     r = _facts(results, "TASKS_SCREEN_INTEGRITY")
     f1 = r["f1"]
-    # the Tasks screen shows the planned tasks (oldest-first)
-    assert f1["tasksActiveText"] is not None and \
-        "Активные" in f1["tasksActiveText"], (
-        f"the Tasks screen must show the active box, "
-        f"got {f1['tasksActiveText']!r}"
-    )
-    # …and the history (bounded)
-    assert f1["tasksHistoryText"] is not None and \
-        "История" in f1["tasksHistoryText"], (
-        f"the Tasks screen must show the history box, "
-        f"got {f1['tasksHistoryText']!r}"
-    )
+    # The server's first planned row is the current fallback, not an outcome.
+    current = f1["tasksActiveText"]
+    assert current.startswith("Текущее дело"), current
+    assert "питьё" in current and "Принято · запланировано" in current
+    assert "еда" not in current
+    assert "еда" in r["queue"].split("Следующее", 1)[1]
+    history = f1["tasksHistoryText"]
+    assert history.startswith("История"), history
+    assert "Завершено" in history and "не лента событий" in history
+
+    empty = r["empty"]
+    assert empty["tasksActiveText"].startswith("Текущее дело")
+    assert "Сейчас нет активного дела." in empty["tasksActiveText"]
+    assert "Принято" not in empty["tasksActiveText"]
+    assert "История пуста" in empty["tasksHistoryText"]
+    assert r["back"]["hash"] == "#/world"
+    assert r["writes"] == [], "reading planned, terminal or empty data must not write"
     unhandled = _unhandled(results, "TASKS_SCREEN_INTEGRITY")
     assert unhandled == [], f"no unhandled errors may escape: {unhandled}"
 
