@@ -561,7 +561,7 @@ async (page) => {
     const path = await shot("case-state-no-tasks-" + exp.label + ".png");
     const results = [
       check("caseStateNoTasks/" + exp.label + "/tasks-shell", m.hasTasksShell, ".tasks-shell " + (m.hasTasksShell ? "found" : "MISSING")),
-      check("caseStateNoTasks/" + exp.label + "/active-empty", (m.tasksActiveText || "").indexOf("Нет активных задач") >= 0, "tasks-active " + JSON.stringify(m.tasksActiveText)),
+      check("caseStateNoTasks/" + exp.label + "/active-empty", (m.tasksActiveText || "").indexOf("Сейчас нет активного дела") >= 0, "tasks-active " + JSON.stringify(m.tasksActiveText)),
       check("caseStateNoTasks/" + exp.label + "/history-empty", (m.tasksHistoryText || "").indexOf("История пуста") >= 0, "tasks-history " + JSON.stringify(m.tasksHistoryText)),
       overflowChecks("caseStateNoTasks/" + exp.label, m),
     ];

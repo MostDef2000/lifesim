@@ -578,15 +578,23 @@ def test_ui_tasks_screen_pins():
     assert js.count('["#/tasks", "Дела"]') == 1
     assert js.count('"#/tasks": viewTasks') == 1
     assert js.count('location.hash = "#/tasks";') == 1
-    # Three visually distinct sections + short-term goal block.
+    # Stable section hosts; the #376 layout separates current work, queue,
+    # goal, opportunities and server results.
     assert js.count('"tasks-active"') == 1
     assert js.count('"tasks-history"') == 1
     assert js.count('"tasks-opps"') == 1
     assert js.count('"tasks-goal"') == 1
-    assert js.count('"Активные"') == 1
-    assert js.count('"История"') == 1
-    assert js.count('"Возможности"') == 1
-    assert js.count('"Ближняя цель"') == 1
+    tasks = js[js.index("async function viewTasks()"):js.index("const DESIRE_SUGGESTIONS")]
+    headings = ("Текущее дело", "Следующее", "Ближняя цель", "Возможности", "История")
+    for heading in headings:
+        assert tasks.count(f'tasksPanelHead("{heading}"') == 1, heading
+    assert tasks.count('"не лента событий"') == 1
+    assert tasks.count('href: "#/events"') == 1
+    for forbidden in ('"Активные"', '"Нет активных задач"', '"Цель / желание"',
+                      '"AUTONOMOUS"', '"GUIDED"', '"DIRECT"',
+                      'method: "POST"', 'method: "DELETE"', 'method: "PATCH"'):
+        assert forbidden not in tasks
+    assert js.count('"Нет активных задач"') >= 1  # World card still uses this copy.
     # Explicit empty states.
     # #170: the dedicated #/desire screen is the canonical desire surface —
     # the Дела empty state now links over there (deep link focuses the
@@ -594,7 +602,8 @@ def test_ui_tasks_screen_pins():
     assert js.count('"Желание не задано — "') == 1
     assert js.count('"Экран «Цель»"') == 1
     assert js.count('"Пока нет возможностей"') == 1
-    assert js.count('"Нет активных задач"') >= 1  # world card already had one
+    assert tasks.count('"Сейчас нет активного дела."') == 1
+    assert tasks.count('"Ничего не запланировано."') == 1
     assert js.count('"История пуста"') == 1
     # Map link through the existing focus mechanism.
     assert js.count('"Показать на карте"') == 1

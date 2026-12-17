@@ -3,9 +3,8 @@
 The issue body is the spec of record (gh issue view 170; design of record:
 gh issue view 64 §3–§8, visual language: VISUAL-BIBLE §43.8/§44/§47).
 
-Byte-pins over backend/app/web/app.js + backend/app/web/style.css, in the
-m157/m158 house style (exact literal counts — update deliberately, never
-weaken):
+Source guards over backend/app/web/app.js + backend/app/web/style.css and
+a VM journey through the goal confirmation and refresh controls:
 
 - Route + navigation: "#/desire" registered in the router registry exactly
   once, topbar tab «Цель» exactly once, direct hash navigation works.
@@ -37,6 +36,8 @@ weaken):
 """
 
 import os
+
+from tests.m307.journey_harness import _journey_responses, _resp, facts, run_scenarios, unhandled
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 APP_JS = os.path.join(ROOT, "backend/app/web/app.js")
@@ -121,7 +122,14 @@ def test_desire_interpretation_and_lifecycle_pins():
     # Confirm / edit / drop affordances (#64 §5), each exactly once.
     assert js.count('"Подтвердить"') == 1
     assert js.count('"Изменить формулировку"') == 1
-    assert js.count('"Сформулировать желание"') == 1
+    screen = _fn_body(js, "function renderDesire(")
+    for label in ('"Сформулировать цель"', '"Ноль целей — нормально"',
+                  '"Интерпретация · не факт. "', '"Цель станет активной после подтверждения."'):
+        assert screen.count(label) == 1, label
+    for forbidden in ('"Цель / желание"', '"Сформулировать желание"',
+                      '"AUTONOMOUS"', '"GUIDED"', '"DIRECT"',
+                      '"Цель уже активна"', '"Цель анализируется"'):
+        assert forbidden not in screen
     # Review F2: confirm gates the mutation — the ONLY create site is the
     # confirm button's POST with the previewed draft; interpret is a
     # read-only call; «Отказаться» drops the DRAFT without any API call.
@@ -133,13 +141,15 @@ def test_desire_interpretation_and_lifecycle_pins():
     # confirmation only.
     assert js.count("Текущая цель остаётся активной, "
                     "пока вы не подтвердите новую.") == 2
-    assert js.count("Желание станет активным после подтверждения.") == 1
     # The premature-create mechanism is REMOVED (pin == 0 so it cannot
     # silently return): no S.desireJustSet, no «уже активно» wording.
     assert js.count("S.desireJustSet") == 0
     assert js.count('"Желание уже активно"') == 0
     # #93 wording: the interpret failure names the recoverable step.
-    assert js.count('"Не удалось разобрать желание. " + RETRY_HINT') == 1
+    assert screen.count('"Не удалось разобрать цель. " + RETRY_HINT') == 1
+    assert 'field.value.trim() !== text || !submitBtn.isConnected) return;' in screen
+    assert 'if (epoch !== navEpoch || !confirmBtn.isConnected) return;' in screen
+    assert 'r.catalog_key === null && r.clarification' in screen
     # Guarded refresh after lifecycle actions (no yank-back navigation).
     assert js.count('if (location.hash !== "#/desire") return;') == 1
     assert js.count('location.hash === "#/desire"') == 1
@@ -177,7 +187,7 @@ def test_desire_deep_link_and_wiring_pins():
     # no-home «Сформулировать цель →» bridge.
     # +1 (#75): the Career screen joins — a standing «Цель →» bridge.
     assert js.count('href: "#/desire"') == 9
-    # The standing Дела link renders only when a desire exists (ternary).
+    # The standing Дела link is only for a successfully read, existing desire.
     assert js.count("tasks-desire-link") == 1
     # Opportunity cards reuse the existing map focus mechanism — no new
     # "Показать на карте" literal (m157 pins it == 1 inside mapLink()).
@@ -197,12 +207,107 @@ def test_desire_endpoint_use_pins():
     assert js.count("/desire/opportunities") == 2
     assert js.count("function desireStateFetch()") == 1
     assert js.count("desireStateFetch()") == 3
-    # Guarded lifecycle refresh (def + confirm-POST + DELETE call sites).
+    # Keep one shared refresh and the warm shell token hookup.
     assert js.count("async function refreshDesire()") == 1
-    assert js.count("await refreshDesire();") == 2
-    # Warm shell: review F3 — the world token set is mirrored on the
-    # desire grid container (class), tokens defined once in CSS.
     assert js.count('class: "grid desire-shell"') == 1
+
+    old_goal = {"source_text": "Старая цель", "status": "active"}
+    result = run_scenarios([{
+        "name": "GOAL_CONFIRMATION",
+        "initialHash": "#/desire",
+        "responses": {
+            **_journey_responses(),
+            "/characters/1/desire/opportunities": _resp(
+                200, {"desire": old_goal, "opportunities": []}),
+            "/characters/1/desire/interpret": _resp(
+                200, {"catalog_key": "test", "interpretation": {"title_ru": "Дело"}}),
+        },
+        "driver": """
+            await __settle();
+            const goal = '/characters/1/desire';
+            const read = goal + '/opportunities';
+            const draft = 'Новая цель';
+            const response = (status, body) => ({ status, body });
+            let start = __net.log.length;
+            function snapshot() {
+              const text = id => document.getElementById(id)?.textContent ?? null;
+              const result = {
+                calls: __net.log.slice(start).map(e => [e.opts.method || 'GET', e.url]),
+                field: document.getElementById('desire-input')?.value ?? null,
+                active: text('desire-active'),
+                preview: text('desire-confirm'),
+                accepted: text('desire-accepted'),
+                page: document.querySelector('.desire-shell').textContent,
+              };
+              start = __net.log.length;
+              return result;
+            }
+            async function click(label) {
+              if (!__clickButton(label)) throw Error('Missing button: ' + label);
+              await __settle();
+            }
+            async function interpret() {
+              document.getElementById('desire-submit').click();
+              await __settle();
+            }
+            async function preview() {
+              await click('Заменить цель');
+              if (!__type('desire-input', draft)) throw Error('Missing goal editor');
+              await interpret();
+            }
+            await preview();
+            const interpreted = snapshot();
+            await click('Отказаться');
+            const dropped = snapshot();
+            await preview();
+            snapshot();
+            __setResponse(goal, response(200, {
+              desire: null, catalog_key: null, clarification: 'Уточните новую цель',
+            }));
+            await click('Подтвердить');
+            const refused = snapshot();
+            if (refused.field === null) {
+              return { interpreted, dropped, refused };
+            }
+            await interpret();
+            snapshot();
+            const desire = { source_text: draft, status: 'active' };
+            __setResponse(goal, response(200, { desire }));
+            __setResponse(read, response(503, { detail: 'unavailable' }));
+            await click('Подтвердить');
+            const accepted = snapshot();
+            __setResponse(read, response(200, { desire, opportunities: [] }));
+            await click('Перечитать');
+            const refreshed = snapshot();
+            __setResponse(read, response(200, { desire: null, opportunities: [] }));
+            await click('Отказаться от цели');
+            const abandoned = snapshot();
+            globalThis.__result = { interpreted, dropped, refused, accepted, refreshed, abandoned };
+        """,
+    }])
+    r = facts(result, "GOAL_CONFIRMATION")
+    goal = "/characters/1/desire"
+    read = ["GET", f"{goal}/opportunities"]
+    assert r["interpreted"]["calls"] == [["POST", f"{goal}/interpret"]]
+    assert r["dropped"]["calls"] == []
+    assert "Старая цель" in r["dropped"]["active"]
+    assert r["refused"]["calls"] == [["POST", goal]]
+    assert "Интерпретация · не факт" in r["interpreted"]["preview"]
+    assert r["refused"]["field"] == "Новая цель"
+    assert "Уточните новую цель" in r["refused"]["page"]
+    assert "Старая цель" in r["refused"]["active"]
+    assert r["refused"]["preview"] is None and r["refused"]["accepted"] is None
+    assert r["accepted"]["calls"] == [["POST", goal], read]
+    assert "Цель принята" in r["accepted"]["accepted"]
+    assert "Новая цель" in r["accepted"]["accepted"]
+    assert r["accepted"]["active"] is None
+    assert r["refreshed"]["calls"] == [read]
+    assert "Новая цель" in r["refreshed"]["active"]
+    assert r["refreshed"]["accepted"] is None
+    assert r["abandoned"]["calls"] == [["DELETE", goal], read]
+    assert r["abandoned"]["active"] is None
+    assert r["abandoned"]["page"].count("Ноль целей — нормально") == 1
+    assert unhandled(result, "GOAL_CONFIRMATION") == []
 
 
 def test_desire_css_pins():

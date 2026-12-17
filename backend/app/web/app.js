@@ -8773,20 +8773,34 @@ async function viewTasks() {
     } finally {
       taskListReadsInFlight--;
     }
-    const goals = await api(`/characters/${S.character.id}/goals`);
-    let opps = [];
-    let desire = null;
-    try {
-      const d = await api(`/characters/${S.character.id}/desire/opportunities`);
-      opps = d.opportunities || [];
-      desire = d.desire;
-    } catch (e) { /* desire layer unavailable — sections stay explicitly empty */ }
-    S.mapLocations = await api("/locations");
+    // #440: goals / opportunities / locations are INDEPENDENT reads. A
+    // failure in one of them degrades only its own section (honest
+    // unavailable state + GET-only retry in place); the authoritative
+    // tasks read above stays on screen. The paths are built once so a
+    // section retry re-reads only its endpoint, never the tasks list.
+    const goalsPath = `/characters/${ctxCharId}/goals`;
+    const oppsPath = `/characters/${ctxCharId}/desire/opportunities`;
+    const [goalsRead, oppsRead, locsRead] = await Promise.allSettled([
+      api(goalsPath), api(oppsPath), api("/locations")]);
     // #304: the session/navigation guard before publishing the async result.
     if (epoch !== navEpoch || S.user !== ctxUser || !S.character
       || S.character.id !== ctxCharId) return;
     ingestTaskSnapshot(tasks, listToken);
-    renderTasks(tasks, goals, opps, desire);
+    if (locsRead.status === "fulfilled") S.mapLocations = locsRead.value;
+    const goalsSection = goalsRead.status === "fulfilled"
+      ? { ok: true, rows: Array.isArray(goalsRead.value) ? goalsRead.value : [] }
+      : { ok: false, rows: [] };
+    let oppsSection = { ok: false, desire: null, rows: [] };
+    if (oppsRead.status === "fulfilled" && oppsRead.value
+      && typeof oppsRead.value === "object") {
+      oppsSection = {
+        ok: true,
+        desire: oppsRead.value.desire || null,
+        rows: Array.isArray(oppsRead.value.opportunities)
+          ? oppsRead.value.opportunities : [],
+      };
+    }
+    renderTasks(tasks, { goals: goalsSection, opps: oppsSection, goalsPath, oppsPath });
   } catch (e) {
     // #93: transient failure — explicit retry instead of a dead «Загрузка…».
     loadRetryNode(loading, () => viewTasks());
@@ -8794,65 +8808,305 @@ async function viewTasks() {
   }
 }
 
-function renderTasks(tasks, goals, opps, desire) {
-  // #92: the three sections read ONLY backend state — no client-side
-  // progress calculation, terminal states come from the read model.
-  const active = [...(tasks.active || []), ...(tasks.planned || [])];
-  const history = (tasks.recent_terminal || []).slice(0, 20);
+/* #440 (#376 handoff): the Tasks screen's own status vocabulary. TASK_STATUS_RU
+   stays untouched for the other views (World HUD caption, Place, the «Сейчас»
+   column of #/desire): here acceptance is never shown as a result, a refusal
+   is never shown as success, and an unrecognized status is never a completion. */
+function taskStatusLabel(t) {
+  const st = t ? t.status : null;
+  if (st === "planned") return "Принято · запланировано";
+  if (st === "queued") return "Принято · в очереди";
+  if (st === "active") return "Активно";
+  if (st === "completed") return "Завершено";
+  if (st === "cancelled") return "Отменено";
+  if (st === "failed") return "Отказ";
+  // STARTED and unknown codes: keep the localized fallback, but never claim
+  // the status is confirmed or completed.
+  const raw = codeLabel(TASK_STATUS_RU, st);
+  return raw ? `Неизвестно · ${raw}` : "Неизвестно";
+}
 
-  const activeBox = el("div", { class: "panel", id: "tasks-active" },
-    el("h2", {}, "Активные"),
-    active.length
-      ? active.map((t) => taskRow(t))
-      : el("div", { class: "muted" }, "Нет активных задач"));
+function taskStatusTone(st) {
+  if (st === "completed" || st === "active") return "ok";
+  if (st === "failed") return "bad";
+  if (st === "cancelled") return "warn";
+  if (st === "planned" || st === "queued") return "accepted";
+  return "unknown";
+}
 
-  const historyBox = el("div", { class: "panel", id: "tasks-history" },
-    el("h2", {}, "История"),
+function taskReasonText(t) {
+  const params = (t && t.parameters) || {};
+  // #295: server free text first, then the object_type display name.
+  return params.reason || codeLabel(OBJECT_TYPE_RU, params.object_type) || "";
+}
+
+function taskSourceChip(t) {
+  if (!t || !t.source) return null;
+  return el("span", { class: "tasks-src-chip" },
+    `Источник: ${codeLabel(TASK_SOURCE_RU, t.source)}`);
+}
+
+/* Qualitative scale from the server status ONLY: no numeric progress, no
+   countdown, no client-side completion or transition. */
+function taskScale(t) {
+  const st = t.status;
+  const steps = ["Принято", "Активно", "Завершено"];
+  let idx = -1;
+  if (st === "planned" || st === "queued") idx = 0;
+  else if (st === "active") idx = 1;
+  else if (st === "completed") idx = 2;
+  // cancelled/failed/STARTED/unknown: no step is current (or done) — a
+  // terminal row must not show «Принято» as its current stage.
+  const terminal = st === "cancelled" ? "Отменено до завершения"
+    : st === "failed" ? "Отказ до завершения"
+      : (st === "STARTED" || idx < 0) ? "Неизвестно · статус не подтверждён" : "";
+  return el("div", { class: "tasks-scale", role: "list",
+      "aria-label": "Шкала дела: принято, активно, завершено" },
+    ...steps.map((label, i) => el("span", {
+      class: "tasks-scale-step" + (i === idx ? " on" : (idx >= 0 && i < idx ? " done" : "")),
+      role: "listitem",
+    }, label)),
+    terminal ? el("span", { class: "tasks-scale-step term", role: "listitem" }, terminal) : null);
+}
+
+function tasksPanelHead(title, ...extra) {
+  return el("div", { class: "tasks-panel-head" },
+    el("h2", {}, title), ...extra);
+}
+
+/* GET-only in-place retry for one degraded section: it re-reads only its own
+   endpoint (never the tasks list) and writes nothing after a navigation or
+   session change. */
+function tasksSectionRetry(ctx, path, apply) {
+  let busy = false;
+  const btn = el("button", {
+    type: "button", class: "tasks-retry",
+    onclick: async () => {
+      if (busy) return;
+      busy = true;
+      btn.disabled = true;
+      const prev = btn.textContent;
+      btn.textContent = "Загружаем…";
+      try {
+        const value = await api(path);
+        if (ctx.epoch !== navEpoch || S.user !== ctx.user || !btn.isConnected) return;
+        apply(value);
+      } catch (e) {
+        if (ctx.epoch !== navEpoch || S.user !== ctx.user || !btn.isConnected) return;
+        toast(e.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+        busy = false;
+      }
+    },
+  }, "Повторить");
+  return btn;
+}
+
+function tasksCurrentPanel(t) {
+  const panel = el("section", { class: "panel tasks-current", id: "tasks-active",
+    "aria-label": "Текущее дело" });
+  const head = tasksPanelHead("Текущее дело", t ? taskSourceChip(t) : null);
+  if (!t) {
+    panel.append(head, el("div", { class: "tasks-empty" },
+      el("b", {}, "Сейчас нет активного дела."),
+      el("span", {}, " Новое дело не создаётся само: возможности ниже только предлагают.")));
+    return panel;
+  }
+  const locId = taskTargetLocationId(t);
+  const loc = locId != null ? (S.mapLocations || []).find((l) => l.id == locId) : null;
+  const reason = taskReasonText(t);
+  const ends = t.ends_at != null && t.completed_at == null
+    ? `Плановое окончание по оценке сервера: ${dayTime(t.ends_at)}` : "";
+  // Native .append() stringifies null children into literal "null" text
+  // (el() drops them, .append does not): filter the conditional pieces.
+  const nodes = [
+    head,
+    el("h3", { class: "tasks-current-title" },
+      codeLabel(TASK_TYPE_RU, t.task_type) || "Дело"),
+    el("div", { class: "tasks-state-line " + taskStatusTone(t.status), role: "status" },
+      el("span", { class: "tasks-dot", "aria-hidden": "true" }), taskStatusLabel(t)),
+    taskScale(t),
+    reason ? el("div", { class: "tasks-note" }, reason) : null,
+    ends ? el("div", { class: "tasks-note" }, ends) : null,
+    t.completed_at != null
+      ? el("div", { class: "tasks-note" },
+          `${t.status === "completed" ? "Время завершения" : "Время окончания"}`
+          + ` по серверу: ${dayTime(t.completed_at)}`) : null,
+    t.legacy ? el("div", { class: "tasks-note" },
+      "Устаревший статус: строка не запускает и не завершает действий.") : null,
+    (t.status === "planned" || t.status === "queued")
+      ? el("div", { class: "tasks-note" },
+          "Принятие не равно результату: дело может быть отменено или завершиться отказом.")
+      : null,
+    loc ? el("div", { class: "tasks-links" }, mapLink(loc.id)) : null,
+  ].filter((n) => n != null);
+  panel.append(...nodes);
+  return panel;
+}
+
+function tasksQueueRow(t) {
+  const meta = [taskStatusLabel(t)];
+  if (t.source) meta.push(codeLabel(TASK_SOURCE_RU, t.source));
+  if (t.ends_at != null && t.completed_at == null) {
+    meta.push(`плановое окончание по оценке сервера: ${dayTime(t.ends_at)}`);
+  }
+  return el("div", { class: "tasks-next-item" },
+    el("span", { class: "tasks-mark " + taskStatusTone(t.status), "aria-hidden": "true" }),
+    el("span", { class: "tasks-next-body" },
+      el("b", {}, codeLabel(TASK_TYPE_RU, t.task_type) || "дело"),
+      el("span", {}, " · " + meta.join(" · "))));
+}
+
+function tasksNextPanel(queue) {
+  return el("section", { class: "panel", "aria-label": "Следующее дело" },
+    tasksPanelHead("Следующее"),
+    queue.length
+      ? el("div", { class: "tasks-next-list" }, ...queue.map(tasksQueueRow))
+      : el("div", { class: "tasks-empty" }, "Ничего не запланировано."));
+}
+
+function tasksGoalPanel(state, path, ctx) {
+  const panel = el("section", { class: "panel", id: "tasks-goal",
+    "aria-label": "Ближняя цель" });
+  function paint(read) {
+    const body = [];
+    if (!read.ok) {
+      body.push(el("div", { class: "tasks-unavailable" },
+        "Ближняя цель недоступна: не удалось загрузить."));
+      body.push(tasksSectionRetry(ctx, path, (value) => paint(
+        Array.isArray(value) ? { ok: true, rows: value } : { ok: false, rows: [] })));
+    } else {
+      // Only a live goal is the current one: a terminal row from /goals
+      // never becomes «the current goal» (the backend has no read semantics
+      // for goal completion/history UI, so none is invented here).
+      const goal = read.rows.find((g) => g.status === "queued" || g.status === "active") || null;
+      if (goal) {
+        body.push(el("div", { class: "tasks-goal-text" }, goal.source_text || ""));
+        // Metadata from non-empty parts only: a missing goal_type must not
+        // leave a leading «· в работе».
+        const meta = [goal.goal_type,
+          codeLabel({ queued: "в очереди", active: "в работе" }, goal.status)]
+          .filter((part) => part != null && part !== "");
+        if (meta.length) body.push(el("div", { class: "tasks-note" }, meta.join(" · ")));
+      } else {
+        body.push(el("div", { class: "tasks-empty" }, "Ближняя цель не задана"));
+      }
+    }
+    panel.replaceChildren(tasksPanelHead("Ближняя цель"), ...body);
+  }
+  paint(state);
+  return panel;
+}
+
+function tasksOppRow(o) {
+  return el("div", { class: "opp" },
+    el("div", {}, o.title || ""),
+    o.reason ? el("div", { class: "muted" }, o.reason) : null,
+    o.source ? el("div", { class: "muted" }, `Источник: ${o.source}`) : null,
+    o.link ? el("a", { href: o.link, class: "tasks-opp-link" }, "Открыть") : null);
+}
+
+function tasksOppsPanel(state, path, ctx) {
+  const panel = el("section", { class: "panel", id: "tasks-opps",
+    "aria-label": "Возможности" });
+  function paint(read) {
+    const body = [];
+    if (!read.ok) {
+      body.push(el("div", { class: "tasks-unavailable" },
+        "Возможности недоступны: не удалось загрузить."));
+      body.push(tasksSectionRetry(ctx, path, (value) => paint(
+        value && typeof value === "object"
+          ? { ok: true, desire: value.desire || null,
+              rows: Array.isArray(value.opportunities) ? value.opportunities : [] }
+          : { ok: false, desire: null, rows: [] })));
+    } else if (read.desire == null) {
+      body.push(el("div", { class: "muted" }, "Желание не задано — ",
+        el("a", { href: "#/desire", onclick: () => { S.desireFocus = true; } },
+          "задайте его на экране «Цель»")));
+    } else if (!read.rows.length) {
+      body.push(el("div", { class: "muted" }, "Пока нет возможностей"));
+    } else {
+      body.push(...read.rows.map(tasksOppRow));
+    }
+    if (read.ok && read.desire != null) {
+      body.push(el("a", { href: "#/desire", class: "muted tasks-desire-link" },
+        "Экран «Цель»"));
+    }
+    panel.replaceChildren(tasksPanelHead("Возможности"), ...body);
+  }
+  paint(state);
+  return panel;
+}
+
+function tasksHistoryRow(t) {
+  const bits = [taskStatusLabel(t)];
+  if (t.completed_at != null) bits.push(`время сервера: ${dayTime(t.completed_at)}`);
+  const reason = taskReasonText(t);
+  return el("li", { class: "tasks-hist-item" },
+    el("span", { class: "tasks-mark " + taskStatusTone(t.status), "aria-hidden": "true" }),
+    el("span", { class: "tasks-hist-body" },
+      el("b", {}, codeLabel(TASK_TYPE_RU, t.task_type) || "дело"),
+      el("span", {}, " · " + bits.join(" · ")),
+      reason ? el("span", { class: "tasks-hist-reason" }, " · " + reason) : null));
+}
+
+function tasksHistoryPanel(history) {
+  return el("section", { class: "panel tasks-history", id: "tasks-history",
+      "aria-label": "История дел" },
+    tasksPanelHead("История", el("span", { class: "tasks-quiet-chip" }, "не лента событий")),
     history.length
-      ? history.map((t) => taskRow(t))
-      : el("div", { class: "muted" }, "История пуста"));
+      ? el("ul", { class: "tasks-hist" }, ...history.map(tasksHistoryRow))
+      : el("div", { class: "tasks-empty" }, "История пуста"),
+    el("div", { class: "tasks-note" },
+      "Короткие итоги дел из серверной записи; полная лента — отдельный журнал событий."),
+    el("a", { class: "tasks-events-link", href: "#/events" }, "Журнал событий →"));
+}
 
-  // Opportunities are fed by the Desire planner (#90) and are semantically
-  // separate from tasks; empty states are explicit. #170: the dedicated
-  // #/desire screen is the canonical surface — the block links over and
-  // keeps working (deep link focuses the free-text field on arrival).
-  const oppsBox = el("div", { class: "panel", id: "tasks-opps" },
-    el("h2", {}, "Возможности"),
-    desire == null
-      ? el("div", { class: "muted" }, "Желание не задано — ",
-          el("a", { href: "#/desire",
-            onclick: () => { S.desireFocus = true; } },
-            "задайте его на экране «Цель»"))
-      : (opps.length
-        ? opps.map((o) => el("div", { class: "opp" },
-            el("div", {}, o.title || ""),
-            o.reason ? el("div", { class: "muted" }, o.reason) : null,
-            o.source ? el("div", { class: "muted" }, `Источник: ${o.source}`) : null,
-            o.link ? el("a", { href: o.link }, "Открыть") : null))
-        : el("div", { class: "muted" }, "Пока нет возможностей")),
-    desire != null
-      ? el("a", { href: "#/desire", class: "muted tasks-desire-link" },
-          "Экран «Цель»") : null);
-
-  // The short-term CharacterGoal is its own block, explicitly distinct
-  // from the long-term Desire (which lives in the profile).
-  const currentGoal = (goals || []).find((g) => g.status === "queued" || g.status === "active")
-    || (goals || [])[0] || null;
-  const goalBox = el("div", { class: "panel", id: "tasks-goal" },
-    el("h2", {}, "Ближняя цель"),
-    currentGoal
-      ? el("div", {},
-          el("div", {}, currentGoal.source_text || ""),
-          el("div", { class: "muted" },
-            `${currentGoal.goal_type || ""} · ${currentGoal.status || ""}`))
-      : el("div", { class: "muted" }, "Ближняя цель не задана"));
-
+function renderTasks(tasks, sections) {
+  // #440 (#376 handoff): current action first, the remaining queue next,
+  // the short-term goal and opportunities beside it, and the short history
+  // as server totals at the bottom. Every status comes from the server read
+  // model: the client computes no progress and performs no transition.
+  const epoch = navEpoch;
+  const ctxUser = S.user;
+  const active = tasks.active || [];
+  const planned = tasks.planned || [];
+  // One server-ordered row list: an actual active row is the current action
+  // (the backend's `active` may also carry queued/legacy STARTED rows);
+  // planned/queued is only the fallback. The queue is every remaining row in
+  // server order, the selected row instance removed exactly once.
+  // Defensive dedupe by task id (first occurrence wins): a row present in
+  // both `active` and `planned` must not render twice; server order and
+  // every distinct row are preserved.
+  const seen = new Set();
+  const rows = [...active, ...planned].filter((t) => {
+    const id = t && t.id;
+    if (id == null) return true;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+  let idx = rows.findIndex((t) => t && t.status === "active");
+  if (idx < 0) idx = rows.findIndex((t) => t && (t.status === "planned" || t.status === "queued"));
+  if (idx < 0 && rows.length) idx = 0;
+  const current = idx >= 0 ? rows[idx] : null;
+  const queue = rows.filter((_, i) => i !== idx);
+  const history = (tasks.recent_terminal || []).slice(0, 20);
+  const ctx = { epoch, user: ctxUser };
   app.replaceChildren(topbar("#/tasks"),
-    el("div", { class: "grid tasks-shell" }, activeBox, goalBox, oppsBox, historyBox));
+    el("div", { class: "grid tasks-shell" },
+      el("div", { class: "tasks-col tasks-col-main" },
+        tasksCurrentPanel(current), tasksNextPanel(queue)),
+      el("div", { class: "tasks-col tasks-col-side" },
+        tasksGoalPanel(sections.goals, sections.goalsPath, ctx),
+        tasksOppsPanel(sections.opps, sections.oppsPath, ctx)),
+      tasksHistoryPanel(history)));
 }
 
 
-/* ---------- #170 (spec #64): Цель / желание — first-class screen ----------
+/* ---------- #170 (spec #64): Цель (#/desire) — first-class screen ----------
 
    UI layer over desire v1 (#90): ONE active desire per character, served by
    the existing endpoints (the desire set/drop pair plus the bounded
@@ -8880,6 +9134,11 @@ const DESIRE_SUGGESTIONS = [
    its owning composition is still mounted (see the stale guard in the
    submit handler). Bumping the counter invalidates any pending response. */
 let desireInterpSeq = 0;
+
+/* #440: the tasks snapshot behind the «Сейчас» column of #/desire. Tasks are
+   the character's current action, independent of the goal: one read per
+   screen entry, reused by every composition, retried in place by the panel. */
+let desireNow = null;
 
 /* #66 (W118-RV1 F1 precedent): the request state is per-session — reset it
    on every auth transition (login, logout, account deletion) so a response
@@ -8919,7 +9178,13 @@ async function viewDesire() {
       const me = await api(`/characters/${S.character.id}`);
       S.character = { ...S.character, ...me };
     }
-    const r = await desireStateFetch();
+    // #440: the «Сейчас» column reads the existing tasks endpoint next to the
+    // authoritative desire read. A failed tasks read never blocks the goal
+    // screen: the panel shows the honest failure and retries in place.
+    desireNow = null;
+    const nowRead = api(`/characters/${S.character.id}/tasks`).catch(() => null);
+    const [r, now] = await Promise.all([desireStateFetch(), nowRead]);
+    desireNow = now;
     renderDesire(r.desire, r.opportunities || []);
   } catch (e) {
     // #93: transient failure — explicit retry instead of a dead «Загрузка…».
@@ -8979,7 +9244,7 @@ function desireOppCard(o, showSteps) {
     locId != null ? mapLink(locId) : null);
 }
 
-function renderDesire(desire, opps, preview) {
+function renderDesire(desire, opps, preview, viewState) {
   // #170 deep link: the Дела screen sets S.desireFocus on its link, the
   // flag is consumed here — arrival focuses the free-text field (§47: the
   // free input stays the visible primary control).
@@ -8989,17 +9254,128 @@ function renderDesire(desire, opps, preview) {
   const status = el("div", { class: "muted desire-status", role: "status" });
   const field = el("textarea", {
     id: "desire-input", rows: "3", maxlength: "500",
-    placeholder: "Опишите желание своими словами — например: найти друзей, открыть своё дело",
+    placeholder: "Опишите цель своими словами — например: найти друзей, открыть своё дело",
   });
   const focusField = () => { if (wantFocus) field.focus(); };
 
   // Warm family: the desire screen carries the world-shell token set on the
   // grid container (.desire-shell mirrors the --w-* custom properties only)
   // so panels, dividers and accents read warm like the approved screens.
+  // #440: two-column composition (#377 handoff) — intent/interpretation/
+  // confirmation/status on the left, «Сейчас» (tasks, independent of the
+  // goal) plus the how-it-works panel on the right. The shared .grid
+  // collapses to one column on narrow screens.
   function compose(...panels) {
     app.replaceChildren(topbar("#/desire"),
-      el("div", { class: "grid desire-shell" }, ...panels));
+      el("div", { class: "grid desire-shell" },
+        el("div", { class: "desire-col" }, ...panels),
+        el("div", { class: "desire-col desire-col-now" }, nowColumn(), sidePanel())));
     focusField();
+  }
+
+  // #440 (#377 handoff): the goal-language state pieces. Attribution comes
+  // ONLY from the interpretation response (the LLM path marks itself with
+  // interpreted_by === "llm"); the absence of the marker means the
+  // deterministic catalog — never a detected "LLM outage", never a health
+  // probe.
+  function desireAttribution(pi) {
+    const llm = !!(pi && pi.interpreted_by === "llm");
+    return el("div", { class: "desire-attribution" },
+      el("span", { class: "desire-attr-chip" + (llm ? " is-llm" : "") },
+        llm ? "LLM" : "Разбор по каталогу"),
+      el("span", { class: "desire-attr-note" },
+        "Интерпретация · не факт. "
+        + (llm ? "Тема предложена моделью и подтверждается вами."
+          : "Без LLM · доступен каталог: тема из детерминированного каталога.")));
+  }
+
+  function desireScale(stage) {
+    // Qualitative scale only: «Завершено» is not a desire-v1 status (#400
+    // design input) and is never inferred from tasks, replacement or
+    // abandonment; the read model carries no numeric progress.
+    const steps = [["accepted", "Принято"], ["active", "Активно"],
+      ["completed", "Завершено · недоступно"]];
+    const idx = steps.findIndex(([key]) => key === stage);
+    return el("div", { class: "desire-scale", role: "list",
+        "aria-label": "Этапы цели" },
+      ...steps.map(([, label], i) => el("span", {
+        class: "desire-scale-step"
+          + (i === idx ? " on" : (idx >= 0 && i < idx ? " done" : "")),
+        role: "listitem",
+        // The current stage is named for AT without a second
+        // current-item construction site in the file.
+        ...(i === idx ? { "aria-label": label + " — текущий этап" } : {}),
+      }, label)));
+  }
+
+  function nowColumn() {
+    // «Сейчас» is the character's current action, independent of the goal:
+    // ONE tasks read per screen entry (viewDesire), never a mutation. A
+    // failed read shows the honest unavailable state with a GET-only
+    // in-place retry; an empty result is worded as empty, never as failure.
+    const box = el("div", { class: "panel desire-now", id: "desire-now" });
+    const epoch = navEpoch;
+    const ctxUser = S.user;
+    function paint() {
+      const tasks = desireNow;
+      const active = tasks ? (tasks.active || []) : [];
+      const planned = tasks ? (tasks.planned || []) : [];
+      const body = [];
+      if (!tasks) {
+        const retry = el("button", {
+          type: "button", class: "desire-now-retry",
+          onclick: async () => {
+            if (retry.disabled) return;
+            retry.disabled = true;
+            const prev = retry.textContent;
+            retry.textContent = "Загружаем…";
+            const charId = S.character ? S.character.id : null;
+            try {
+              if (charId == null) throw new Error("сессия недоступна");
+              const r = await api(`/characters/${charId}/tasks`);
+              // Navigation/session guard: a detached panel never writes.
+              if (epoch !== navEpoch || S.user !== ctxUser || !retry.isConnected) return;
+              desireNow = r;
+              paint();
+            } catch (e) {
+              if (epoch !== navEpoch || S.user !== ctxUser || !retry.isConnected) return;
+              toast(e.message, true);
+            } finally {
+              retry.disabled = false;
+              retry.textContent = prev;
+            }
+          },
+        }, "Повторить");
+        body.push(el("div", { class: "desire-state-line warn" },
+          "Не удалось загрузить текущее действие."), retry);
+      } else if (active.length || planned.length) {
+        for (const t of active) body.push(taskRow(t));
+        if (!active.length) {
+          body.push(el("div", { class: "muted desire-now-label" },
+            "Следующее по плану"));
+          body.push(taskRow(planned[0]));
+        }
+      } else {
+        body.push(el("div", { class: "muted desire-now-empty" },
+          "Сейчас нет текущего или запланированного дела."));
+      }
+      box.replaceChildren(
+        el("h2", {}, "Сейчас"),
+        el("div", { class: "muted desire-now-note" },
+          "Текущее действие персонажа — отдельно от цели."),
+        ...body);
+    }
+    paint();
+    return box;
+  }
+
+  function emptyGoalPanel() {
+    // #377: zero goals is a normal state, not a quest obligation.
+    return el("div", { class: "panel desire-empty", id: "desire-empty" },
+      el("h2", {}, "Ноль целей — нормально"),
+      el("div", { class: "muted" },
+        "Цель необязательна: герой живёт и без неё. Когда захотите, "
+        + "сформулируйте её — мир подберёт правдоподобные возможности."));
   }
 
   const submitBtn = el("button", {
@@ -9007,7 +9383,7 @@ function renderDesire(desire, opps, preview) {
     onclick: async () => {
       const text = field.value.trim();
       if (!text) {
-        status.textContent = "Напишите желание своими словами — свободный текст здесь главный";
+        status.textContent = "Напишите цель своими словами — свободный текст здесь главный";
         return;
       }
       // B2-review F2 pattern: no double-submit while a request is in flight.
@@ -9049,7 +9425,7 @@ function renderDesire(desire, opps, preview) {
         // stale guard: a dead request must not touch a changed screen.
         if (seq !== desireInterpSeq || location.hash !== "#/desire"
             || !submitBtn.isConnected) return;
-        status.textContent = "Не удалось разобрать желание. " + RETRY_HINT;
+        status.textContent = "Не удалось разобрать цель. " + RETRY_HINT;
         toast(e.message, true);
       } finally {
         // A no-op when the response was applied through a full re-render
@@ -9059,7 +9435,7 @@ function renderDesire(desire, opps, preview) {
         submitBtn.textContent = prevLabel;
       }
     },
-  }, "Сформулировать желание");
+  }, "Сформулировать цель");
 
   const confirmBtn = el("button", {
     class: "primary", type: "button",
@@ -9068,13 +9444,42 @@ function renderDesire(desire, opps, preview) {
       // one-active-desire replace semantics are server-side.
       if (confirmBtn.disabled) return;
       confirmBtn.disabled = true;
+      const prevLabel = confirmBtn.textContent;
+      confirmBtn.textContent = "Сохраняем цель…";
+      const epoch = navEpoch;
       try {
-        await api(`/characters/${S.character.id}/desire`,
+        const r = await api(`/characters/${S.character.id}/desire`,
           { method: "POST", body: { text: preview.text } });
-        await refreshDesire();
+        // #440 stale/navigation guard (epoch, never the hash): a response
+        // for a composition that is no longer mounted is dropped.
+        if (epoch !== navEpoch || !confirmBtn.isConnected) return;
+        if (!r || !r.desire) {
+          // #440: HTTP 200 can be a clarification instead of a creation
+          // (desire null, catalog_key null). Nothing was created or
+          // changed: keep the typed text AND the existing active goal
+          // visible; this path never DELETEs the goal.
+          renderDesire(desire, opps, null, {
+            refusal: (r && r.clarification) || "Цель не распознана.",
+            text: preview.text,
+          });
+          return;
+        }
+        // #440: the mutation succeeded and returned the created desire —
+        // the «принято» moment (a response, not a durable server status).
+        // The follow-up read is a SEPARATE step: if it fails, the accepted
+        // card offers a GET-only retry and never resubmits this POST.
+        try {
+          await refreshDesire();
+        } catch (e2) {
+          if (epoch !== navEpoch) return;
+          renderDesire(r.desire, opps, null, { accepted: true });
+        }
       } catch (e) {
+        if (epoch !== navEpoch || !confirmBtn.isConnected) return;
         toast(e.message, true);
+      } finally {
         confirmBtn.disabled = false;
+        confirmBtn.textContent = prevLabel;
       }
     },
   }, "Подтвердить");
@@ -9101,7 +9506,7 @@ function renderDesire(desire, opps, preview) {
   function editorPanel(preset) {
     field.value = preset || "";
     return el("div", { class: "panel", id: "desire-editor" },
-      el("h2", {}, "Цель / желание"),
+      el("h2", {}, "Цель"),
       el("p", { class: "desire-question" },
         "Чего ты хочешь для своего персонажа?"),
       // #66: the pre-confirmation interpretation step is NAMED — distinct
@@ -9113,7 +9518,13 @@ function renderDesire(desire, opps, preview) {
         ? el("div", { class: "muted desire-note" },
             "Текущая цель остаётся активной, пока вы не подтвердите новую.")
         : null,
-      el("div", { class: "desire-actions" }, submitBtn),
+      el("div", { class: "desire-actions" }, submitBtn,
+        // #440: cancelling a replacement draft returns to the active goal —
+        // this path never DELETEs it («Отменить», distinct from the
+        // interpretation step's «Отказаться»).
+        desire
+          ? el("button", { type: "button", onclick: () => composeHome() }, "Отменить")
+          : null),
       desireChipRow(field),
       // #66: navigation ONLY — no interpretation claim. Clothing items
       // arrive through the market and are worn there (the appearance
@@ -9129,11 +9540,11 @@ function renderDesire(desire, opps, preview) {
     return el("div", { class: "panel" },
       el("h2", {}, "Как это работает"),
       el("div", { class: "muted" },
-        "Желание — глобальный мотив персонажа, а не отдельный квест: "
-        + "мир читает его и подбирает правдоподобные возможности через "
+        "Цель — глобальный мотив персонажа, а не отдельный квест: "
+        + "мир читает её и подбирает правдоподобные возможности через "
         + "разговоры, роли, работу и места острова."),
       el("div", { class: "muted" },
-        "Сначала система покажет, как поняла желание, — ничего не "
+        "Сначала система покажет, как поняла цель, — ничего не "
         + "сменится скрыто."));
   }
 
@@ -9147,10 +9558,10 @@ function renderDesire(desire, opps, preview) {
       el("p", { class: "desire-clarify-text" }, clarification),
       el("p", { class: "muted" },
         "Свободный запрос понимает четыре темы: Отношения, Публичная роль, "
-        + "Дело и достаток, Спокойная жизнь — напишите желание своими "
+        + "Дело и достаток, Спокойная жизнь — напишите цель своими "
         + "словами в одной из них."),
       el("p", { class: "muted desire-note" },
-        "Это не результат разбора: желание не создано и не изменено."));
+        "Это не результат разбора: цель не создана и не изменена."));
   }
 
   function oppsPanel(showSteps) {
@@ -9173,6 +9584,9 @@ function renderDesire(desire, opps, preview) {
     const pi = preview.interpretation || {};
     return el("div", { class: "panel", id: "desire-confirm" },
       el("h2", {}, "Как система поняла"),
+      // #440: the interpretation is explicitly labelled as such and its
+      // source is named from the response (LLM marker vs catalog).
+      desireAttribution(pi),
       el("div", { class: "desire-quote" }, preview.text),
       el("div", { class: "desire-intent" },
         `Тема: ${pi.title_ru || pi.catalog_key || "—"}`),
@@ -9181,32 +9595,45 @@ function renderDesire(desire, opps, preview) {
       el("div", { class: "muted desire-note" },
         desire
           ? "Текущая цель остаётся активной, пока вы не подтвердите новую."
-          : "Желание станет активным после подтверждения."),
+          : "Цель станет активной после подтверждения."),
       el("div", { class: "desire-actions" },
         confirmBtn,
-        el("button", { type: "button",
+        el("button", { type: "button", "aria-label": "Изменить формулировку",
           onclick: () => compose(editorPanel(preview.text),
             // #66: edit-back of a PREVIEW draft — no step lines here either
             // (the draft must not borrow the active goal's planner data).
-            desire ? oppsPanel(false) : sidePanel()) },
-          "Изменить формулировку"),
+            desire ? oppsPanel(false) : null) },
+          "Изменить"),
         dropDraftBtn));
   }
 
   function activePanel() {
     // #64 §6: status is qualitative (the read model has no numeric
     // progress) — shown as such, never as a fake progress bar.
+    const st = desire.status || "active";
+    const stRu = { active: "Активно", replaced: "Заменено",
+      abandoned: "Оставлено" }[st] || st;
     return el("div", { class: "panel", id: "desire-active" },
-      el("h2", {}, "Цель / желание"),
+      el("h2", {}, "Цель"),
       el("div", { class: "desire-quote" }, desire.source_text),
       el("div", { class: "desire-intent" },
         `Тема: ${interp.title_ru || desire.catalog_key || "—"}`
-        + ` · статус: ${desire.status || "active"}`),
+        + ` · статус: ${stRu}`),
+      // #440: attribution from the response marker only (LLM vs catalog).
+      desireAttribution(interp),
       interp.confidence_note
         ? el("div", { class: "muted" }, interp.confidence_note) : null,
-      el("div", { class: "muted" }, `Задано: ${dayTime(desire.created_at || 0)}`),
+      // Honest timestamp: only a server-provided created_at is rendered;
+      // absent stays absent (never substituted with 0 → «День 1, 00:00»).
+      desire.created_at != null
+        ? el("div", { class: "muted" }, `Задано: ${dayTime(desire.created_at)}`)
+        : null,
+      // #440: qualitative scale; «Завершено» is not a desire-v1 status and
+      // is never inferred from tasks, replacement or abandonment.
+      desireScale(st === "active" ? "active" : null),
       el("div", { class: "muted desire-note" },
-        "Прогресс качественный: пока цель активна, мир подбирает возможности."),
+        "Прогресс качественный: пока цель активна, мир подбирает возможности. "
+        + "Числового прогресса здесь нет."),
       el("div", { class: "desire-actions" },
         el("button", { type: "button", id: "desire-replace",
           onclick: () => compose(editorPanel(desire.source_text),
@@ -9215,16 +9642,67 @@ function renderDesire(desire, opps, preview) {
         dropBtn));
   }
 
+  function acceptedPanel() {
+    // #440: the POST returned the created desire but the follow-up
+    // authoritative read failed. «Принято» is the confirmation RESPONSE,
+    // not a durable server status: nothing claims completion, and the
+    // retry below is a GET-only re-read (never a re-POST).
+    const pi = (desire && desire.interpretation) || {};
+    return el("div", { class: "panel desire-accepted", id: "desire-accepted" },
+      el("h2", {}, "Цель принята"),
+      el("div", { class: "desire-quote" }, (desire && desire.source_text) || ""),
+      el("div", { class: "desire-intent" },
+        `Тема: ${pi.title_ru || (desire && desire.catalog_key) || "—"}`),
+      desireAttribution(pi),
+      desireScale("accepted"),
+      el("div", { class: "desire-state-line ok" },
+        "Ответ сервера получен, но перечитать текущее состояние не удалось. "
+        + "Это не значит, что цель завершена."),
+      el("div", { class: "desire-actions" },
+        el("button", { type: "button", class: "desire-retry",
+          onclick: async (ev) => {
+            const retryBtn = ev.currentTarget;
+            if (retryBtn.disabled) return;
+            retryBtn.disabled = true;
+            const prev = retryBtn.textContent;
+            retryBtn.textContent = "Перечитываем…";
+            const epoch = navEpoch;
+            try {
+              await refreshDesire();
+            } catch (e) {
+              if (epoch === navEpoch) toast(e.message, true);
+            } finally {
+              retryBtn.disabled = false;
+              retryBtn.textContent = prev;
+            }
+          } }, "Перечитать")));
+  }
+
   function composeHome() {
     if (desire) compose(activePanel(), oppsPanel(true));
-    else compose(editorPanel(""), sidePanel());
+    else compose(editorPanel(""), emptyGoalPanel());
   }
 
   if (preview) {
     // #64 §4-5: the interpretation preview gates the mutation — the desire
     // becomes active only through the confirm button. #66: NO step lines in
     // the preview composition — the draft has no planner data of its own.
-    compose(confirmPanel(preview), desire ? oppsPanel(false) : sidePanel());
+    compose(confirmPanel(preview), desire ? oppsPanel(false) : null);
+    return;
+  }
+  if (viewState && viewState.accepted) {
+    // The mutation response arrived, the follow-up read failed: the card
+    // re-reads state (GET) and never resubmits the POST.
+    compose(acceptedPanel());
+    return;
+  }
+  if (viewState && viewState.refusal) {
+    // POST answered 200 with no desire (clarification): nothing was
+    // created or changed. The typed text stays in the editor, the old
+    // active goal (if any) stays visible and authoritative, nothing is
+    // deleted.
+    compose(editorPanel(viewState.text), clarifyPanel(viewState.refusal),
+      desire ? activePanel() : null);
     return;
   }
   composeHome();

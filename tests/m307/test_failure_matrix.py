@@ -142,9 +142,28 @@ SCENARIOS = [
             "__setHash('#/chat'); await __settle(); "
             "__setHash('#/tasks'); await __settle(); "
             "const atTasks = __facts(); "
+            "const sections = () => Object.fromEntries(['tasks-active', 'tasks-goal', "
+            "'tasks-opps', 'tasks-history'].map(id => "
+            "[id, document.getElementById(id)?.textContent ?? ''])); "
+            "const empty = sections(); "
+            "const queue = document.querySelector('.tasks-col-main')?.textContent ?? ''; "
+            "const goals = '/characters/1/goals'; "
+            "const opps = '/characters/1/desire/opportunities'; "
+            "const unavailable = {status:503, body:{detail:'unavailable'}}; "
+            "__setResponse(goals, unavailable); "
+            "__setHash('#/world'); await __settle(); "
+            "__setHash('#/tasks'); await __settle(); "
+            "const noGoals = sections(); "
+            "__setResponse(goals, {status:200, body:[]}); "
+            "__setResponse(opps, unavailable); "
+            "__setHash('#/world'); await __settle(); "
+            "__setHash('#/tasks'); await __settle(); "
+            "const noOpps = sections(); "
             "__setHash('#/world'); await __settle(); "
             "const back = __facts(); "
-            "globalThis.__result = { atTasks, back };"
+            "const writes = __net.log.filter(e => (e.opts.method || 'GET') !== 'GET')"
+            ".map(e => e.url); "
+            "globalThis.__result = { atTasks, empty, queue, noGoals, noOpps, back, writes };"
         ),
     },
     {
@@ -451,19 +470,31 @@ def test_normal_scene_act_succeeds_and_continues_to_chat(results):
 # ---------- 2. NO_TASKS — the Tasks screen shows the empty states ----------
 
 def test_no_tasks_shows_empty_states_and_continues(results):
-    at_tasks = _f(results, "NO_TASKS", "atTasks")
-    back = _f(results, "NO_TASKS", "back")
-    assert "Нет активных задач" in (at_tasks["tasksActiveText"] or ""), (
+    r = facts(results, "NO_TASKS")
+    at_tasks, empty, back = r["atTasks"], r["empty"], r["back"]
+    assert "Сейчас нет активного дела." in (at_tasks["tasksActiveText"] or ""), (
         f"the Tasks screen must show the empty active state, "
         f"got {at_tasks['tasksActiveText']!r}")
     assert "История пуста" in (at_tasks["tasksHistoryText"] or ""), (
         f"the Tasks screen must show the empty history state, "
         f"got {at_tasks['tasksHistoryText']!r}")
+    assert "Ничего не запланировано." in r["queue"].split("Следующее", 1)[1]
+    assert "Ближняя цель не задана" in empty["tasks-goal"]
+    assert "Желание не задано" in empty["tasks-opps"]
+    for snapshot, panel, unavailable, misleading_empty in (
+        (r["noGoals"], "tasks-goal", "Ближняя цель недоступна", "Ближняя цель не задана"),
+        (r["noOpps"], "tasks-opps", "Возможности недоступны", "Желание не задано"),
+    ):
+        assert unavailable in snapshot[panel]
+        assert misleading_empty not in snapshot[panel]
+        assert {k: v for k, v in snapshot.items() if k != panel} == {
+            k: v for k, v in empty.items() if k != panel}
     # The full read-only chain (World -> remote Place -> Chat -> Tasks ->
     # World) commits zero POSTs across the ENTIRE chain.
     assert back["postCount"] == 0, (
         f"the read-only chain must commit zero POSTs, got {back['postCount']}: "
         f"{[p['url'] for p in back['posts']]}")
+    assert r["writes"] == []
     # No fabricated task ids in any task text.
     for text in (at_tasks["tasksActiveText"], at_tasks["tasksHistoryText"]):
         assert "30701" not in (text or ""), (
