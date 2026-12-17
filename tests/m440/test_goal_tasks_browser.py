@@ -7,6 +7,7 @@ import subprocess
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from tempfile import gettempdir
 from urllib.request import urlopen
 
 import pytest
@@ -235,6 +236,17 @@ def _layout(page, shell, state, width):
     print(f"{state} {width}px: {dimensions}; min text={min(fonts)}px; console errors={len(errors)}")
 
 
+def _write_screenshot(filename, data):
+    try:
+        SHARED.mkdir(parents=True, exist_ok=True)
+        (SHARED / filename).write_bytes(data)
+    except OSError:
+        # CI runners have no writable /home/mostdef; keep the screenshots in temp.
+        fallback = Path(gettempdir()) / "lifesim-m440-screenshots"
+        fallback.mkdir(exist_ok=True)
+        (fallback / filename).write_bytes(data)
+
+
 def _shot(page, name):
     # Full content (including below-the-fold mobile sections), at the tested width.
     page.js("window.scrollTo(0, 0)")
@@ -244,8 +256,7 @@ def _shot(page, name):
         "clip": {"x": 0, "y": 0, "width": page.js("innerWidth"), "height": size["height"],
                  "scale": 1},
     })
-    SHARED.mkdir(parents=True, exist_ok=True)
-    (SHARED / f"lifesim-w3-{name}.png").write_bytes(base64.b64decode(png["data"]))
+    _write_screenshot(f"lifesim-w3-{name}.png", base64.b64decode(png["data"]))
 
 
 def _writes(page):
