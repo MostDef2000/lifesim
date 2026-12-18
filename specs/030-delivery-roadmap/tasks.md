@@ -88,16 +88,16 @@
 
 ## Волна 3 — initiative UX + реализация
 
-**Статус волны:** `in-progress` (design): design batch 3 delivered in PR #438 (branch `design/wave3-402-403-376-377`) — four interactive handoffs `402-thoughts.html`, `403-return.html`, `376-tasks.html`, `377-goal.html` (+ concept boards `402-thoughts.svg`, `403-return.svg`; v1 `376-tasks.svg`/`377-goal.svg` untouched); rolling admission волн 2–6 — #396 comment 7468051203; implementation directions remain separate bounded issues.
+**Статус волны:** `in-progress` (implementation): design batch 3 delivered in PR #438 (branch `design/wave3-402-403-376-377`) — four interactive handoffs `402-thoughts.html`, `403-return.html`, `376-tasks.html`, `377-goal.html` (+ concept boards `402-thoughts.svg`, `403-return.svg`; v1 `376-tasks.svg`/`377-goal.svg` untouched). Два из трёх implementation-направлений доставлены: goals via #440 (PR #442 → `791968d402ffab24f9d5ad064cf954609e7b66d1`), editor/profile via this PR (branch `feat/wave3-editor-profile`, pending merge); thoughts/return still pending as #441. Rolling admission волн 2–6 — #396 comment 7468051203.
 
 | Order | Issue | Зависимость | Done condition |
 |---|---|---|---|
 | 1 | #402 — дизайн мыслей над персонажем | семантика #397/#400 | `done` (design, PR #438): один bubble, до 3 предложений, 12 состояний, атлас #390, без режимов |
 | 1 | #403 — дизайн возвращения и сводки | семантика #397/#399 | `done` (design, PR #438): немодальная сводка, 3–5 подтверждённых событий, честный downtime, 6 состояний |
 | 1→2 | #376 → #377 — Дела → Цель (дизайн) | после #400 | `done` (design, PR #438): `376-tasks.html` и `377-goal.html`; дела/цели без обязательных квестов, ноль целей — нормально |
-| 3 | новые bounded UI issues: editor/profile | после #398 и принятых #378/#385 | редактор/профиль реализованы, browser evidence |
+| 3 | новые bounded UI issues: editor/profile | после #398 и принятых #378/#385 | `done` (#439; PR pending — branch `feat/wave3-editor-profile`): редактор/профиль реализованы, browser evidence; `tests/m439` 18 passed (VM + real Chromium); focused 460 passed; полный гейт 2350 passed / 2 skipped; architect APPROVE; независимый review без CRITICAL; visual re-review APPROVE; скриншоты `shared/lifesim-w3-profile-*.png`, `shared/lifesim-w3-create-*.png`; без mode selector, без редактирования личности после создания, без backend/schema/deploy |
 | 3 | новые bounded UI issues: thoughts/return | после #402/#403 и #399 | мысли/возвращение реализованы, browser evidence |
-| 3 | новые bounded UI issues: goals | после #400/#401 и #377 | цели/желания реализованы, browser evidence |
+| 3 | новые bounded UI issues: goals | после #400/#401 и #377 | `done` (#440; PR #442 → `791968d402ffab24f9d5ad064cf954609e7b66d1`): цели/желания реализованы, browser evidence; `tests/m440` 22 passed (VM + real Chromium); полный гейт 2332 passed / 2 skipped; CI зелёный; #440 закрыт; скриншоты `shared/lifesim-w3-goal-*.png`, `shared/lifesim-w3-tasks-*.png` |
 
 **Done condition волны:** #402/#403/#376/#377 приняты и закрыты; три implementation-направления реализованы отдельными PR с evidence; дубли #367–#370 не созданы.
 

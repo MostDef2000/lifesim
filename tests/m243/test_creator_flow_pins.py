@@ -46,6 +46,7 @@ literal counts — update deliberately, never weaken; anchors are commas
 """
 
 import os
+import re
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 APP_JS = os.path.join(ROOT, "backend/app/web/app.js")
@@ -233,10 +234,10 @@ def test_creator_disclosure_pins():
         assert view.count(line) == 1, line
     # The stale location wording («в панели „Предпросмотр“ ниже») is gone.
     assert "Живой предпросмотр" not in view
-    # NEEDS-BACKEND rows: compact, muted, one per line, exact copy.
+    # Confirmation disclosures: compact, muted, one per line, exact copy.
     for row in (
         '"Структурированный выбор происхождения недоступен."',
-        '"Выбор игровых черт личности недоступен."',
+        '"Личность можно выбрать до подтверждения; после создания редактирование недоступно."',
         '"Персональная сцена прибытия по вашей биографии недоступна."',
     ):
         assert view.count(row) == 1, row
@@ -274,25 +275,37 @@ def test_creator_css_layout_pins():
     # Section guide styling exists, shell-scoped.
     assert block.count(
         ".creator-shell .creator-guide { margin-top: 12px; }") == 1
-    assert block.count(".creator-shell .creator-guide-link {") == 1
+    # Count the actual rule, not the comment that quotes its selector.
+    assert block.count("\n.creator-shell .creator-guide-link {") == 1
+    assert block.count(
+        ".creator-shell .creator-field-head > .creator-variant,\n"
+        ".creator-shell .creator-guide-row > .creator-guide-link,\n"
+        ".creator-shell .creator-tags .creator-tag {\n"
+        "  min-height: 44px;\n  min-width: 44px;\n}") == 1
 
 
 def test_creator_css_hidden_state_and_tail_pins():
     css = _read(APP_CSS)
     block = _creator_css(css)
     # The #77 lesson: an author display rule outranks the UA [hidden]
-    # style — scoped overrides make hidden actually hide (image +
-    # placeholder).
+    # style — scoped overrides make hidden actually hide (image,
+    # placeholder and draft badge).
     assert block.count(
         ".creator-shell .preview-image[hidden] { display: none; }") == 1
     assert block.count(
         ".creator-shell .creator-preview-empty[hidden] "
         "{ display: none; }") == 1
+    assert block.count(
+        ".creator-shell .creator-hero > .creator-eyebrow[hidden] { display: none; }") == 1
     # Token discipline: --w-line was NOT added (file-wide count stays 4).
     assert css.count("--w-line:") == 4
     # m175 tail pin survives the insertion.
     assert css.rstrip().endswith(".conn-banner.hidden { display: none; }")
     assert css.index(".creator-shell {") < css.index(".conn-banner {")
+    assert css.count(
+        "body:has(.profile-shell) .topbar .tabs button,\n"
+        ".profile-shell button,\n.profile-shell select,\n.profile-shell .portrait-ref-nude {\n"
+        "  min-height: 44px;\n  min-width: 44px;\n}") == 1
     # The pinned appearance-grid responsive rules are untouched.
     assert css.count('.creator-shell .creator-appearance {\n  display: grid;\n'
                      '  grid-template-columns: repeat(3, minmax(0, 1fr));') == 1
@@ -301,10 +314,13 @@ def test_creator_css_hidden_state_and_tail_pins():
     assert css.count(".creator-shell .creator-appearance { "
                      "grid-template-columns: 1fr; }") == 1
     # Scope discipline: every occurrence of the new classes is
-    # shell-scoped (no global selectors invented).
+    # shell-scoped, including descendants; don't count selector names in comments.
+    rules = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
     for cls in (".creator-columns", ".creator-form", ".creator-guide",
-                ".creator-preview-empty"):
-        assert css.count(cls) == css.count(".creator-shell " + cls), cls
+                ".creator-preview-empty", ".creator-eyebrow"):
+        scoped = re.findall(r"\.creator-shell [^,{}\n]*" + re.escape(cls), rules)
+        # A scoped selector can mention the same class twice (the draft badge).
+        assert rules.count(cls) == sum(selector.count(cls) for selector in scoped), cls
 
 
 # ---------- f: on-demand preview semantics (W2) ----------

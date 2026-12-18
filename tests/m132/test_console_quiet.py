@@ -43,14 +43,12 @@ def test_console_quiet_pins():
     # route() skip condition exists exactly once (the probe fires at most one
     # time per session; every later route() call short-circuits).
     assert js.count("!S.user && !S.authProbed") == 1
-    # The flag is set exactly once (the failed probe) and cleared at exactly
-    # the one auth-state transition that remains: logout. (#309: the
-    # login/register-success reset site is gone with local auth.)
-    # #311: +1 — the api() 401 deauth marks the session probed-dead
-    # (fail-closed: the reroute's boot probe must not resurrect a dead
-    # session from a stale /auth/me 200).
+    # The flag is set on a failed probe and on api() 401 deauth (#311).
+    # The reroute's boot probe must not resurrect a dead session from a
+    # stale /auth/me 200.
     assert js.count("S.authProbed = true") == 2
-    assert js.count("S.authProbed = false") == 2  # #342 popup confirm + logout
+    # #439: creator back-to-login joins popup confirm and logout.
+    assert js.count("S.authProbed = false") == 3
 
     # ---------- change (b): visual-disabled negative cache (503 only) ----------
     # The negative cache gates the canonical-portrait fetch, caches 503 only,

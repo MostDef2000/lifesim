@@ -3100,6 +3100,91 @@ body:has(.tasks-shell) .topbar .tabs button { min-height: 44px; min-width: 44px;
   overflow: auto;
 }
 
+/* ---------- #439 scope A: personality card, draft badge, accepted card ----------
+   The personality editor reuses the existing creator classes, so these rules
+   only widen hit areas and focus affordances on the new interactive nodes.
+   Warm creator tokens only (the file-wide --w-line count stays 4); every
+   selector is shell-scoped (m120 scope pin) and no pinned literal is
+   duplicated. Wrapping is flex/min-width based, no new media query; the
+   confirm panel is not sticky, so nothing can cover a focused control. */
+.creator-shell .creator-field:has(input[type="range"]) > .creator-note {
+  margin-top: 6px;
+  line-height: 1.45;
+}
+.creator-shell .creator-field > .creator-tag-row > .creator-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;  /* touch target: preset chips + interest checkbox labels */
+  max-width: 100%;
+  padding: 6px 12px;
+  overflow-wrap: anywhere;
+}
+.creator-shell .creator-field > .creator-tag-row > label.creator-tag { cursor: pointer; }
+.creator-shell .creator-field input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex: 0 0 auto;
+  accent-color: var(--w-accent);
+}
+.creator-shell .creator-field input[type="range"] {
+  width: 100%;
+  min-height: 44px;  /* the whole slider row stays a touch target */
+  margin: 0;
+  accent-color: var(--w-accent);
+}
+.creator-shell .creator-field > .creator-actions > input { min-width: 0; flex: 1 1 160px; }
+.creator-shell .creator-field > .creator-actions > button { min-height: 44px; }
+/* touch targets: the preset-name input and the confirm-row buttons */
+.creator-shell .creator-field > .creator-actions > input,
+.creator-shell .creator-confirm .creator-actions > button {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+/* hero draft badge: the second hero eyebrow (right before the section guide) */
+.creator-shell .creator-hero > .creator-eyebrow ~ .creator-eyebrow {
+  display: inline-block;
+  margin-top: 10px;
+  padding: 2px 10px;
+  border: 1px solid var(--w-warm-line);
+  border-radius: 999px;
+  background: var(--w-warm);
+  color: var(--w-accent);
+}
+/* ...and hidden actually hides: the display above outranks the UA [hidden]
+   style, so the submitted-draft badge would stay visible without this
+   (the #77 lesson). */
+.creator-shell .creator-hero > .creator-eyebrow[hidden] { display: none; }
+
+/* accepted card: the character EXISTS, only the follow-up read failed */
+.creator-shell .creator-confirm .err-text > p { margin: 6px 0; }
+.creator-shell .creator-confirm .err-text > button.primary {
+  min-height: 44px;
+  margin-top: 4px;
+}
+
+/* visible keyboard focus on every new interactive element */
+.creator-shell .creator-tag:focus-visible,
+.creator-shell .creator-field input:focus-visible,
+.creator-shell .creator-field > .creator-actions > button:focus-visible,
+.creator-shell .creator-confirm .err-text > button:focus-visible {
+  outline: 2px solid var(--w-accent);
+  outline-offset: 2px;
+}
+
+/* visual review (#439): legacy creator controls keep 44px touch targets
+   (the AI «вариант» chips, the section guide and the biography tag cloud).
+   Distinct selector shape on purpose: the m243 byte-pins count the base
+   `.creator-shell .creator-guide-link {` rule exactly once. */
+.creator-shell .creator-field-head > .creator-variant,
+.creator-shell .creator-guide-row > .creator-guide-link,
+.creator-shell .creator-tags .creator-tag {
+  min-height: 44px;
+  min-width: 44px;
+}
+
 /* responsive collapse: appearance grid 3→2 at ≤1100px (the profile-shell
    breakpoint), one per row on narrow phones */
 @media (max-width: 1100px) {
@@ -4226,6 +4311,112 @@ body:has(.tasks-shell) .topbar .tabs button { min-height: 44px; min-width: 44px;
   border-top: 1px dashed var(--line);
   font-size: 13px;
   color: var(--dim);
+}
+
+/* ---------- #439 scope B: read-only personality card ----------
+   Composition (#378): hero → personality → state → roles → account; this
+   block styles the read-only «Характер» panel only (description, interests,
+   collapsed axes, biography, life vector). Warm profile tokens
+   (--w-panel-deep/--w-dim/--w-accent/--w-warm-line) plus the warm card-line
+   literal keep the file-wide --w-line count at 4; every selector is
+   .profile-shell-scoped, wrapping is overflow-wrap/min-width based (no new
+   media query), and the axes <summary> keeps a ≥44px target with a visible
+   keyboard focus ring. */
+.profile-shell .profile-personality-desc {
+  margin: 2px 0 10px;
+  max-width: 100%;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.profile-shell .profile-interests {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0 0 10px;
+  padding: 4px 10px;
+  border: 1px solid rgba(120, 96, 64, 0.35);
+  border-radius: 10px;
+  background: var(--w-panel-deep);
+  color: var(--w-text);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.profile-shell .profile-axes { margin: 0 0 10px; }
+.profile-shell .profile-axes > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;   /* touch target: the whole row toggles the axes */
+  min-width: 44px;
+  padding: 8px 12px;
+  border: 1px solid rgba(120, 96, 64, 0.35);
+  border-radius: 10px;
+  background: var(--w-panel-deep);
+  color: var(--w-text);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.profile-shell .profile-axes > summary::-webkit-details-marker { display: none; }
+.profile-shell .profile-axes > summary::after {
+  content: "▾";
+  color: var(--w-dim);
+}
+.profile-shell .profile-axes[open] > summary::after { content: "▴"; }
+.profile-shell .profile-axes > summary:focus-visible {
+  outline: 2px solid var(--w-accent);
+  outline-offset: 2px;
+}
+.profile-shell .profile-axes .profile-row {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+.profile-shell .profile-axes .profile-row > span:last-child {
+  min-width: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.profile-shell .profile-bio {
+  padding-top: 8px;
+  border-top: 1px dashed rgba(120, 96, 64, 0.35);
+}
+.profile-shell .profile-bio-k {
+  margin-bottom: 2px;
+  font-size: 12px;
+}
+.profile-shell .profile-biography {
+  max-width: 100%;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.profile-shell .profile-lifevector {
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--w-warm-line);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* #439 review pass: remaining profile-screen touch targets. The topbar tab
+   row (desire/tasks precedent above) and the profile controls were still
+   ~20–34px; 44px is the acknowledged minimum. Scoped selectors only, no new
+   token/media query; appended BEFORE the #175 tail block so the banner's
+   .hidden rule stays the file's last rule. Inline text links are
+   deliberately NOT stretched to 44px (that would break their line layout).
+   The portrait reference row's actual classes are .portrait-ref-select /
+   .portrait-style-select / .portrait-ref-upload / .portrait-ref-nude. */
+body:has(.profile-shell) .topbar .tabs button,
+.profile-shell button,
+.profile-shell select,
+.profile-shell .portrait-ref-nude {
+  min-height: 44px;
+  min-width: 44px;
 }
 
 /* #175: connection banner — persistent offline signal driven by consecutive
