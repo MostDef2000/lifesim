@@ -261,21 +261,17 @@ def test_appearance_chips_fill_only_pins():
 # ---------- 7b: draft auth isolation (validator round 2, W118-RV1 F1) ----------
 
 def test_appearance_auth_isolation_pins():
-    # APPEARANCE_DRAFT is per-session private input (W118-RV1 F1 precedent):
-    # a reset helper exists and fires at BOTH remaining auth transitions —
-    # logout, account deletion — always right after the existing
-    # creatorResetDraft() call at that site. #309: the fresh-login site is
-    # gone with local auth (OIDC SSO has no in-app login form).
+    # APPEARANCE_DRAFT is per-session private input (W118-RV1 F1 precedent).
     assert JS.count("function appearanceResetDraft()") == 1
-    # Definition + 2 call sites (file-wide count == 3).
-    assert JS.count("appearanceResetDraft();") == 3  # #342 popup in-place login
-    assert JS.count("appearanceResetDraft()") == 4  # #342 popup in-place login
+    # #439: creator back-to-login joins popup login, logout and account deletion.
+    assert JS.count("appearanceResetDraft();") == 4
+    assert JS.count("appearanceResetDraft()") == 5  # Includes the definition.
     # Every call site sits IMMEDIATELY after the creatorResetDraft() call of
     # the same transition (line-scan adjacency, not byte coincidence).
     lines = JS.splitlines()
     sites = [i for i, ln in enumerate(lines)
              if "appearanceResetDraft();" in ln]
-    assert len(sites) == 3  # #342 popup in-place login adds a reset site
+    assert len(sites) == 4
     for i in sites:
         assert "creatorResetDraft();" in lines[i - 1], lines[i]
     # The helper resets all four draft fields.

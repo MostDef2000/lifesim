@@ -687,6 +687,79 @@ const CREATOR_GROUP_NAMES = { origin: "Откуда", work: "Занятия",
 const CREATOR_DRAFT = { appearance: {}, appearancePrompt: "", bio: "", tags: [],
   customClothing: "" };
 
+/* #439 scope A: personality editor state, sibling of CREATOR_DRAFT (same
+   lifecycle: module-level, per-session private, reset on every auth
+   transition). presets is the GET /personality/presets payload; interests
+   there is the catalog [{id, label}] in catalog order. */
+const CREATOR_PERSONALITY = { mode: null, presetId: null,
+  axes: { sociability: 50, openness: 50, organization: 50, ambition: 50 },
+  interests: [], presets: { system: [], custom: [], interests: [] },
+  loaded: false, failed: false, name: "" };
+
+/* #439: restore the initial shape IN PLACE (the object is shared with
+   future views; the const is never reassigned). */
+function creatorPersonalityReset() {
+  CREATOR_PERSONALITY.mode = null;
+  CREATOR_PERSONALITY.presetId = null;
+  CREATOR_PERSONALITY.axes = { sociability: 50, openness: 50, organization: 50, ambition: 50 };
+  CREATOR_PERSONALITY.interests = [];
+  CREATOR_PERSONALITY.presets = { system: [], custom: [], interests: [] };
+  CREATOR_PERSONALITY.loaded = false;
+  CREATOR_PERSONALITY.failed = false;
+  CREATOR_PERSONALITY.name = "";
+}
+
+/* #439: the personality part of the create payload. Exactly ONE mode rides
+   the wire — a preset reference OR the inline axes+interests, never both;
+   null when nothing was chosen. */
+function creatorPersonalityPayload() {
+  if (CREATOR_PERSONALITY.mode === "preset") {
+    return { preset: CREATOR_PERSONALITY.presetId };
+  }
+  if (CREATOR_PERSONALITY.mode === "axes") {
+    return { axes: { ...CREATOR_PERSONALITY.axes },
+      interests: [...CREATOR_PERSONALITY.interests] };
+  }
+  return null;
+}
+
+/* #439: deterministic neutral description, a byte-mirror of the backend
+   describe_personality (app/characters/personality.py): one band phrase per
+   axis in the fixed order, then interest labels in catalog order. No
+   biography facts are invented. */
+function creatorPersonalityDescription() {
+  const phrases = {
+    sociability: {
+      low: "предпочитает уединение и редкие контакты",
+      mid: "поддерживает ровный круг общения",
+      high: "тянется к людям и активному общению",
+    },
+    openness: {
+      low: "держится привычного и проверенного",
+      mid: "интересуется новым в разумных пределах",
+      high: "открыт новому опыту и переменам",
+    },
+    organization: {
+      low: "действует спонтанно, без строгого плана",
+      mid: "сочетает план и импровизацию",
+      high: "предпочитает порядок и чёткий план",
+    },
+    ambition: {
+      low: "довольствуется малым и не гонится за целями",
+      mid: "умеренно настойчив в своих целях",
+      high: "настойчиво стремится к большим целям",
+    },
+  };
+  const band = (v) => (v <= 30 ? "low" : v <= 69 ? "mid" : "high");
+  const text = ["sociability", "openness", "organization", "ambition"]
+    .map((key) => phrases[key][band(CREATOR_PERSONALITY.axes[key])])
+    .join("; ") + ".";
+  const labels = CREATOR_PERSONALITY.presets.interests
+    .filter((entry) => CREATOR_PERSONALITY.interests.includes(entry.id))
+    .map((entry) => entry.label);
+  return labels.length ? text + " Интересы: " + labels.join(", ") + "." : text;
+}
+
 /* 020 wave 4 (#316): the ONE revision/epoch counter for AI proposals. Every
    manual edit of the анкета bumps it; every generate/variant request carries
    the value at dispatch, and a response applies only when the counter is
@@ -707,6 +780,7 @@ function creatorResetDraft() {
   CREATOR_DRAFT.bio = "";
   CREATOR_DRAFT.tags = [];
   CREATOR_DRAFT.customClothing = "";
+  creatorPersonalityReset();
   bumpCreatorRev();  // #316 epoch: an in-flight AI response can never repopulate after a reset
 }
 
@@ -1134,10 +1208,114 @@ function viewCreateCharacter() {
           })))));
 
   const err = el("div", { class: "err-text" });
+  /* #439: the draft badge lives in the hero; a successful creation hides it
+     right before the world navigation (the creator view is replaced there
+     anyway). */
+  const draftBadge = el("div", { class: "muted creator-eyebrow" },
+    "Черновик");
+
+  /* #439: map a create refusal to Russian copy. Known classes keep the raw
+     server detail out of the UI; an unknown failure gets a generic line plus
+     the server text only when it is short enough to be safe. */
+  function creatorCreateErrorText(e) {
+    const detail = String((e && e.detail) || (e && e.message) || "").trim();
+    const low = detail.toLowerCase();
+    if (low.includes("taken")) return "Это имя уже занято на острове. Выберите другое.";
+    if (low.includes("already owns")) return "У вас уже есть персонаж на острове.";
+    if (low.includes("personality") || low.includes("axes")
+        || low.includes("interest") || low.includes("preset")) {
+      return "Сервер не принял выбранные черты характера. Измените характер и попробуйте снова.";
+    }
+    if (e && e.status === 422) {
+      return "Сервер отклонил данные формы. Проверьте заполненные поля и попробуйте снова.";
+    }
+    return "Не удалось создать персонажа."
+      + (detail && detail.length <= 200 ? " " + detail : "");
+  }
+
+  /* #439: the ONE completion path once the character EXISTS (the create
+     POST returned its id): merge the authoritative read, keep the chosen
+     outfit mode, reset the session UI context and go to the World. Shared
+     by the create flow and the accepted-card retry so the session reset and
+     the navigation happen exactly once per success. */
+  function finishCreated(r) {
+    S.character = r;
+    // The create response is a minimal dict without outfit_mode; the read
+    // is authoritative when it carries the field, but the profile view
+    // still shows the chosen mode otherwise (the server persisted it
+    // atomically with the character row).
+    S.character.outfit_mode = r.outfit_mode ?? outfit.value;
+    resetGameUiContext();  // #302: a new character is a new session context
+    gotoWorld();  // #161: single dispatch — no direct route() next to the hash assignment
+  }
+
+  /* #439: a created character whose follow-up read failed is NOT a failed
+     creation. The card states that fact honestly and offers a read-only
+     retry: the button repeats only the GET, never the create POST. The
+     consumed draft is not restored and the card never refills it. */
+  function acceptedCard(createdId) {
+    err.textContent = "";
+    const retryErr = el("p", { class: "err-text" });
+    const retryBtn = el("button", { type: "button", class: "primary",
+      onclick: async () => {
+        if (retryBtn.disabled) return;  // pending lock: one read at a time
+        retryBtn.disabled = true;
+        retryErr.textContent = "";
+        const epoch = navEpoch;
+        const user = S.user;
+        try {
+          const r = await api("/characters/" + createdId);
+          if (epoch !== navEpoch || S.user !== user) return;
+          finishCreated(r);
+        } catch (e) {
+          if (epoch !== navEpoch || S.user !== user) return;
+          retryErr.textContent = "Загрузить данные снова не удалось. "
+            + "Персонаж уже создан — повторите чтение.";
+        } finally {
+          retryBtn.disabled = false;
+        }
+      } }, "Перечитать");
+    err.append(
+      el("p", {}, "Персонаж создан на острове, но загрузить его данные не удалось. "
+        + "Это сбой чтения, а не создания."),
+      retryErr, retryBtn);
+  }
+
+  /* #439: explicit way back to the login screen. A bare #/login entry would
+     bounce back into the creator (an authenticated no-character session is
+     forced there), so this clears the session exactly like the profile
+     logout: POST /auth/logout + every per-session draft, then the hash. */
+  const backToLogin = el("button", { type: "button", class: "creator-guide-link",
+    onclick: async () => {
+      try { await api("/auth/logout", { method: "POST", body: {} }); }
+      catch (e) { /* the local session clears anyway */ }
+      S.user = null; S.character = null;
+      S.world = null;  // #269: the cached world must not survive the session
+      S.authProbed = false;
+      creatorResetDraft();
+      appearanceResetDraft();
+      desireResetDraft();
+      resetGameUiContext();
+      location.hash = "#/login";
+    } }, "Вернуться ко входу");
   const confirmBtn = el("button", {
     class: "primary", type: "button", onclick: async () => {
       if (confirmBtn.disabled) return;  // no double-submit while in flight
+      const nameValue = name.value.trim();
+      if (!nameValue) {
+        err.textContent = "Введите имя персонажа.";
+        name.focus();
+        return;
+      }
+      const ageValue = Number(age.value);
+      if (!Number.isFinite(ageValue) || ageValue < 18 || ageValue > 80) {
+        err.textContent = "Возраст должен быть числом от 18 до 80.";
+        age.focus();
+        return;
+      }
       confirmBtn.disabled = true;
+      err.textContent = "";
+      let created = false;  // #439: a created character keeps the confirm locked
       try {
         // 020 P2: the structured appearance rides the confirm POST
         // (omitted entirely when every field is empty — the server treats
@@ -1150,26 +1328,244 @@ function viewCreateCharacter() {
         // PATCH is gone (a failed second write can no longer contradict
         // the created row).
         const appearance = creatorAppearancePayload();
+        /* #439: the personality rides the SAME create POST when one was
+           chosen (the helper returns one mode at most, null otherwise);
+           with nothing chosen the field is omitted entirely. */
+        const personality = creatorPersonalityPayload();
         const r = await api("/characters", { method: "POST", body: {
-          name: name.value, sex: sex.value, age: Number(age.value),
+          name: nameValue, sex: sex.value, age: Number(age.value),
           looks: looks.value.trim() || undefined,
           biography: biography.value.trim() || undefined,
           appearance: Object.keys(appearance).length ? appearance : undefined,
           appearance_prompt: looks.value.trim() || undefined,
           outfit_mode: outfit.value,
-          custom_clothing: customClothing.value.trim() || undefined } });
+          custom_clothing: customClothing.value.trim() || undefined,
+          ...(personality ? { personality } : {}) } });
+        /* #439: a 2xx without a created character (a clarification payload
+           or an empty body) is NOT a creation: keep the whole draft, show
+           the message in place, never retry the POST. */
+        if (!r || r.id == null) {
+          err.textContent = "Персонаж не создан: сервер вернул уточнение вместо персонажа. Черновик сохранён — проверьте данные и отправьте ещё раз.";
+          return;
+        }
+        created = true;  // the id exists: never re-arm the create POST below
         creatorResetDraft();  // W118-RV1 F1: consumed draft must not leak on logout
-        S.character = r;
-        // The create response is a minimal dict without outfit_mode —
-        // carry the chosen mode so the profile view shows it (the server
-        // persisted it atomically with the character row).
-        S.character.outfit_mode = outfit.value;
-        resetGameUiContext();  // #302: a new character is a new session context
-        gotoWorld();  // #161: single dispatch — no direct route() next to the hash assignment
-      } catch (e) { err.textContent = e.message; }
-      finally { confirmBtn.disabled = false; }
+        draftBadge.hidden = true;  // #439: the draft is submitted now; the read outcome below cannot undo that
+        /* #439: the follow-up read is a SEPARATE step. A failure here means
+           the character EXISTS but the read failed: the accepted card offers
+           a GET-only retry and never resubmits this POST. */
+        const epoch = navEpoch;
+        const user = S.user;
+        try {
+          const fresh = await api("/characters/" + r.id);
+          if (epoch !== navEpoch || S.user !== user) return;
+          finishCreated(fresh);
+        } catch (e2) {
+          if (epoch !== navEpoch || S.user !== user) return;
+          acceptedCard(r.id);
+        }
+      } catch (e) { err.textContent = creatorCreateErrorText(e); }
+      finally { if (!created) confirmBtn.disabled = false; }
     },
   }, "Появиться на острове");
+
+  /* #439 scope A: personality card in «Кто вы». The state lives in the
+     module-level CREATOR_PERSONALITY (reset on every auth transition); this
+     one local builder is the only writer of the card, every repaint reads
+     the same state. The preset catalog loads in the background: a failed GET
+     only marks the catalog unavailable — the axis sliders, the description
+     and name-only creation keep working. */
+  function personalityCard() {
+    const AXES = [
+      ["sociability", "Общительность"], ["openness", "Открытость"],
+      ["organization", "Организованность"], ["ambition", "Амбициозность"],
+    ];
+    /* System presets carry no name on the wire (SYSTEM_PRESETS is code
+       constants server-side) — readable Russian labels live here; an
+       unknown id falls back to the prettified id. Custom presets have a
+       name and use it. */
+    const SYSTEM_PRESET_LABELS = {
+      socialite: "Душа компании", creator: "Творец",
+      entrepreneur: "Предприниматель", homebody: "Любитель уюта",
+      explorer: "Исследователь", romantic: "Романтик",
+    };
+    const status = el("p", { class: "muted creator-note" });
+    const presetRow = el("div", { class: "creator-tag-row" });
+    const interestRow = el("div", { class: "creator-tag-row" });
+    const interestMsg = el("p", { class: "err-text" });
+    const desc = el("p", { class: "muted creator-note" });
+    const saveMsg = el("p", { class: "err-text" });
+    const saveName = el("input", { placeholder: "Название пресета",
+      maxlength: "40", "aria-label": "Название пресета",
+      value: CREATOR_PERSONALITY.name,
+      oninput: (ev) => { CREATOR_PERSONALITY.name = ev.target.value; } });
+    const saveBtn = el("button", { type: "button", class: "primary",
+      onclick: savePreset }, "Сохранить пресет");
+    const axisInputs = {};
+    const axisRows = AXES.map(([key, label]) => {
+      const input = el("input", {
+        type: "range", min: "0", max: "100", step: "1",
+        value: String(CREATOR_PERSONALITY.axes[key]),
+        oninput: (ev) => {
+          CREATOR_PERSONALITY.axes[key] = Number(ev.target.value);
+          CREATOR_PERSONALITY.mode = "axes";
+          bumpCreatorRev();
+          refreshDescription();
+        },
+      });
+      axisInputs[key] = input;
+      return el("label", { class: "creator-field" }, label, input);
+    });
+    let saveBusy = false;
+
+    function refreshDescription() {
+      desc.textContent = creatorPersonalityDescription();
+    }
+
+    function paintStatus() {
+      status.textContent = CREATOR_PERSONALITY.failed
+        ? "Пресеты недоступны — настройте черты и интересы вручную."
+        : CREATOR_PERSONALITY.loaded
+          ? "Пресеты загружены." : "Загрузка пресетов…";
+    }
+
+    function presetLabel(preset) {
+      if (preset.name) return preset.name;
+      return SYSTEM_PRESET_LABELS[preset.id]
+        || String(preset.id).replace(/_/g, " ");
+    }
+
+    function applyPreset(preset) {
+      CREATOR_PERSONALITY.mode = "preset";
+      CREATOR_PERSONALITY.presetId = preset.id;
+      CREATOR_PERSONALITY.axes = { ...preset.axes };
+      CREATOR_PERSONALITY.interests = [...(preset.interests || [])];
+      bumpCreatorRev();
+      paint();
+    }
+
+    function toggleInterest(entry, box) {
+      if (box.checked) {
+        // server MAX_INTERESTS: a 4th interest is refused locally, the box
+        // reverts and the message says why.
+        if (CREATOR_PERSONALITY.interests.length >= 3) {
+          box.checked = false;
+          interestMsg.textContent = "Можно выбрать не более трёх интересов.";
+          return;
+        }
+        CREATOR_PERSONALITY.interests.push(entry.id);
+      } else {
+        const i = CREATOR_PERSONALITY.interests.indexOf(entry.id);
+        if (i >= 0) CREATOR_PERSONALITY.interests.splice(i, 1);
+      }
+      interestMsg.textContent = "";
+      CREATOR_PERSONALITY.mode = "axes";
+      bumpCreatorRev();
+      refreshDescription();
+    }
+
+    function paintPresets() {
+      presetRow.replaceChildren(...[
+        ...CREATOR_PERSONALITY.presets.system,
+        ...CREATOR_PERSONALITY.presets.custom,
+      ].map((preset) => el("button", {
+        type: "button", class: "creator-tag",
+        onclick: () => applyPreset(preset),
+      }, presetLabel(preset))));
+    }
+
+    function paintInterests() {
+      interestRow.replaceChildren(
+        ...CREATOR_PERSONALITY.presets.interests.map((entry) => {
+          const box = el("input", { type: "checkbox",
+            onchange: (ev) => toggleInterest(entry, ev.target) });
+          box.checked = CREATOR_PERSONALITY.interests.includes(entry.id);
+          return el("label", { class: "creator-tag" }, box, " " + entry.label);
+        }));
+    }
+
+    /* Full repaint: presets, checked states, range values, description.
+       Range inputs are synced by VALUE, never re-created, so a repaint
+       cannot drop focus mid-drag. */
+    function paint() {
+      paintStatus();
+      paintPresets();
+      for (const [key, input] of Object.entries(axisInputs)) {
+        input.value = String(CREATOR_PERSONALITY.axes[key]);
+      }
+      paintInterests();
+      interestMsg.textContent = "";
+      refreshDescription();
+    }
+
+    async function savePreset() {
+      if (saveBusy) return;
+      const presetName = saveName.value.trim();
+      if (!presetName) {
+        saveMsg.textContent = "Введите название пресета.";
+        return;
+      }
+      saveBusy = true;
+      saveBtn.disabled = true;
+      saveMsg.textContent = "";
+      const epoch = creatorRev;
+      try {
+        const created = await api("/personality/presets", { method: "POST",
+          body: { name: presetName,
+            axes: { ...CREATOR_PERSONALITY.axes },
+            interests: [...CREATOR_PERSONALITY.interests] } });
+        if (epoch !== creatorRev) return;  // a later edit owns the form now
+        CREATOR_PERSONALITY.presets.custom.push(created);
+        if (saveName.value.trim() === presetName) {
+          saveName.value = "";
+          CREATOR_PERSONALITY.name = "";
+        }
+        paint();
+      } catch (e) {
+        if (epoch !== creatorRev) return;
+        saveMsg.textContent = "Пресет не сохранён: " + (e.message || "ошибка");
+      } finally {
+        saveBusy = false;
+        saveBtn.disabled = false;
+      }
+    }
+
+    /* Non-blocking catalog load on entry. A failure only marks the catalog
+       unavailable (honest status line) and never blocks the form. The epoch
+       captured at dispatch keeps a late response from repainting the whole
+       card over newer input; the catalog itself is not form state, so it is
+       still stored and the dynamic rows are refreshed in place. */
+    const epoch = creatorRev;
+    api("/personality/presets").then((data) => {
+      CREATOR_PERSONALITY.presets = {
+        system: Array.isArray(data.system) ? data.system : [],
+        custom: Array.isArray(data.custom) ? data.custom : [],
+        interests: Array.isArray(data.interests) ? data.interests : [],
+      };
+      CREATOR_PERSONALITY.loaded = true;
+      CREATOR_PERSONALITY.failed = false;
+      if (epoch === creatorRev) paint();
+      else { paintStatus(); paintPresets(); paintInterests(); refreshDescription(); }
+    }).catch(() => {
+      CREATOR_PERSONALITY.failed = true;
+      paintStatus();
+    });
+
+    paint();
+    return el("div", { class: "creator-field" },
+      el("div", { class: "creator-field-head" },
+        el("label", {}, "Характер")),
+      status,
+      presetRow,
+      ...axisRows,
+      el("div", { class: "creator-field-head" },
+        el("label", {}, "Интересы")),
+      interestRow,
+      interestMsg,
+      desc,
+      el("div", { class: "creator-actions" }, saveName, saveBtn),
+      saveMsg);
+  }
 
   // #78: the five guided sections as named nodes — the section guide
   // scrolls+focuses them, the composition orders them. tabindex="-1"
@@ -1189,7 +1585,8 @@ function viewCreateCharacter() {
     el("div", { class: "creator-field" },
       el("div", { class: "creator-field-head" },
         el("label", {}, "Возраст"), aiVariantBtn("age")),
-      age));
+      age),
+    personalityCard());
   const secLook = el("section", { class: "panel", tabindex: "-1" },
     el("h2", {}, "Образ"),
     appearanceGrid,
@@ -1276,13 +1673,13 @@ function viewCreateCharacter() {
     el("p", { class: "muted creator-note" },
       "Структурированный выбор происхождения недоступен."),
     el("p", { class: "muted creator-note" },
-      "Выбор игровых черт личности недоступен."),
+      "Личность можно выбрать до подтверждения; после создания редактирование недоступно."),
     el("p", { class: "muted creator-note" },
       "Персональная сцена прибытия по вашей биографии недоступна."),
     el("p", { class: "muted creator-note" },
       "После создания откроется «Мир» — карта острова и первые дела. При первом посещении этого браузера кошка-консьержка может показать подсказки."),
     err,
-    el("div", { class: "creator-actions" }, confirmBtn));
+    el("div", { class: "creator-actions" }, backToLogin, confirmBtn));
 
   // #78 guided composition, #316 layout: hero (with the section guide),
   // then .creator-columns — on wide+tall screens THREE columns: the AI
@@ -1296,6 +1693,7 @@ function viewCreateCharacter() {
       el("h1", {}, "Новый житель Рейнеке"),
       el("p", { class: "creator-intro" },
         "Соберите образ и биографию до появления на острове. Всё, кроме имени, необязательно — свободный текст главный."),
+      draftBadge,
       sectionGuide),
     el("div", { class: "creator-columns" },
       el("div", { class: "creator-form" },
@@ -10066,37 +10464,30 @@ function renderSettings() {
 
 /* ---------- profile (§77; #67 increment 1 — read-model hero + cards) ---------- */
 
-/* #67: trait chips are read-only display labels; the authoritative keys are
-   the configured trait_keys (sociability/discipline/risk_tolerance). */
-const PROFILE_TRAIT_LABELS = {
-  sociability: "Общительность",
-  discipline: "Дисциплина",
-  risk_tolerance: "Склонность к риску",
-};
-
 async function viewProfile() {
   // #128: route() falls through to #/profile with S.character null (the
   // create-form hash race and direct navigation) — send the user to creation.
   if (!S.character) { viewCreateCharacter(); return; }
   location.hash = "#/profile";
-  const modeSel = el("select", {},
-    el("option", { value: "AUTONOMOUS" }, "AUTONOMOUS (сам решает)"),
-    el("option", { value: "DIRECT" }, "DIRECT (вы командуете)"),
-    el("option", { value: "GUIDED" }, "GUIDED (цели)"));
-  modeSel.value = S.character.control_mode || "AUTONOMOUS";
   const loading = el("div", { class: "muted" }, "Загрузка…");
   app.replaceChildren(topbar("#/profile"), loading);
   try {
     // Cold-load safety (same pattern as the other views): #/profile can be
     // the first route after reload — the by-user hydration omits location_id
-    // and the owner status rows, so read the authoritative character first;
-    // the merge carries looks/biography/traits/health (#67 read model).
-    // Same null-check shape as the other cold-load sites (#67).
-    if (S.character.location_id == null) {
+    // and the owner status rows, so read the authoritative character first.
+    // #439 scope B: a freshly created character HAS a location but no owner
+    // personality/biography/needs yet, so every owner-only field the
+    // redesigned profile renders is part of the null-check (the merge
+    // carries looks/biography/health/personality/needs/outfit_mode).
+    if (S.character.location_id == null || S.character.personality == null
+      || S.character.biography == null || S.character.needs == null) {
       const me = await api(`/characters/${S.character.id}`);
       S.character = { ...S.character, ...me };
     }
-    renderProfile(modeSel);
+    // The danger-zone confirmation is per-view state: a reopened profile
+    // must never send the previous page's typed username from an empty field.
+    S.confirmDelete = "";
+    renderProfile();
   } catch (e) {
     // #93: transient failure — explicit retry; the retry re-dispatches
     // the current hash via route().
@@ -10105,7 +10496,7 @@ async function viewProfile() {
   }
 }
 
-function renderProfile(modeSel) {
+function renderProfile() {
   const ch = S.character;
 
   /* #67 fixed decision: the hero embeds the shared portrait block builder
@@ -10158,6 +10549,42 @@ function renderProfile(modeSel) {
     });
   })();
 
+  // #439 scope B: the read-only «life vector» line is grounded ONLY in
+  // server fields (personality description, needs, health, roles) — no
+  // invented aspirations or secret motives. Roles arrive later, so the line
+  // is repainted by the ONE roles fetch below.
+  // Missing stays missing: null/undefined/empty never coerce to a real 0
+  // (Number(null) === 0 would render «энергия 0» as a fact).
+  const statVal = (v) => (v == null || v === "" ? null
+    : Number.isFinite(Number(v)) ? Number(v) : null);
+  let vectorNode = null;
+  let roleTitles = null;
+  function lifeVectorText(titles) {
+    const parts = [];
+    const p = ch.personality;
+    if (p && typeof p.description === "string" && p.description) {
+      parts.push(p.description);
+    }
+    const needBits = [];
+    const needLabels = [["energy", "энергия"], ["hunger", "голод"],
+      ["thirst", "жажда"], ["social", "общение"]];
+    if (ch.needs && typeof ch.needs === "object") {
+      for (const [key, label] of needLabels) {
+        const v = statVal(ch.needs[key]);
+        if (v !== null) needBits.push(`${label} ${Math.round(v)}`);
+      }
+    }
+    if (needBits.length) parts.push("Потребности: " + needBits.join(", ") + ".");
+    const stateBits = [];
+    const health = statVal(ch.health && ch.health.health);
+    const stress = statVal(ch.health && ch.health.stress);
+    if (Number.isFinite(health)) stateBits.push(`здоровье ${Math.round(health)}`);
+    if (Number.isFinite(stress)) stateBits.push(`стресс ${Math.round(stress)}`);
+    if (stateBits.length) parts.push("Состояние: " + stateBits.join(", ") + ".");
+    if (titles) parts.push("Роли: " + (titles.length ? titles.join(", ") : "нет") + ".");
+    return "Жизненный вектор: " + (parts.length ? parts.join(" ") : "недоступно.");
+  }
+
   // Роли: ONE fetch feeding the pinned summary line, the partner chip/row
   // and the detail list (m63/m156 pin the roles literal at exactly one call
   // site — the redesigned card reuses it, never re-fetches).
@@ -10183,6 +10610,8 @@ function renderProfile(modeSel) {
           el("span", { class: "profile-role-title" }, x.title || x.id || "—"),
           x.reason ? el("span", { class: "muted profile-role-reason" }, x.reason) : null))
         : [el("span", { class: "muted" }, "Ролей нет")]));
+      roleTitles = roles.map((x) => String(x.title || x.id || "")).filter(Boolean);
+      if (vectorNode) vectorNode.textContent = lifeVectorText(roleTitles);
     }).catch(() => {
       rolesLine.textContent = "Роли: недоступны";
       partnerChipV.textContent = "недоступно";
@@ -10208,34 +10637,91 @@ function renderProfile(modeSel) {
       el("div", { class: "row" }, el("span", {}, label), el("span", {}, display)),
       el("div", { class: "bar" }, el("div", { style: `width:${w}%` })));
   }
-  const healthVal = ch.health && Number.isFinite(Number(ch.health.health))
-    ? Number(ch.health.health) : null;
-  const energyVal = ch.needs && Number.isFinite(Number(ch.needs.energy))
-    ? Number(ch.needs.energy) : null;
+  // Missing stays missing: null/undefined/empty must never coerce to a real
+  // 0 (Number(null) === 0 would render «Энергия0» as a fact).
+  const healthVal = ch.health ? statVal(ch.health.health) : null;
+  const energyVal = ch.needs ? statVal(ch.needs.energy) : null;
   const balanceText = (ch.balance === undefined || ch.balance === null) ? "—"
     : `${Number(ch.balance).toLocaleString("ru-RU")} ₽`;
-  const traits = Array.isArray(ch.traits) ? ch.traits : [];
+
+  // #439 scope B: read-only personality card. Everything is server data:
+  // the description verbatim, interest ids resolved against the public
+  // catalog, the four axes on demand, biography as-is and the life-vector
+  // line. No editable inputs here (the creator owns editing).
+  const personality = ch.personality && typeof ch.personality === "object"
+    ? ch.personality : null;
+  const descriptionText = personality
+    && typeof personality.description === "string" && personality.description
+    ? personality.description : "недоступно";
+  // Interests arrive as catalog ids; the human labels come from
+  // GET /personality/presets in the background. Until it lands the line
+  // stays muted; a failed catalog falls back to the raw ids (server data)
+  // with an explicit note — labels are never invented.
+  const interestIds = personality && Array.isArray(personality.interests)
+    ? personality.interests.filter((x) => typeof x === "string") : null;
+  const interestsNode = el("div", { class: "muted profile-interests" },
+    interestIds === null ? "Интересы: недоступно"
+      : interestIds.length ? "Интересы: …" : "Интересы: нет");
+  if (interestIds && interestIds.length) {
+    api("/personality/presets").then((data) => {
+      const catalog = new Map(
+        (Array.isArray(data.interests) ? data.interests : [])
+          .filter((x) => x && typeof x.id === "string"
+            && typeof x.label === "string")
+          .map((x) => [x.id, x.label]));
+      interestsNode.textContent = "Интересы: "
+        + interestIds.map((id) => catalog.get(id) || id).join(", ");
+    }).catch(() => {
+      interestsNode.textContent = "Интересы: " + interestIds.join(", ")
+        + " (названия недоступны)";
+    });
+  }
+  // The four axes stay collapsed by default: localized names, server
+  // values, read-only text (never inputs, never a zero for a missing value).
+  const AXIS_LABELS = [
+    ["sociability", "Общительность"], ["openness", "Открытость"],
+    ["organization", "Организованность"], ["ambition", "Амбициозность"],
+  ];
+  const axes = personality && personality.axes
+    && typeof personality.axes === "object" ? personality.axes : null;
+  const axesDetails = el("details", { class: "profile-axes" },
+    el("summary", {}, "Оси характера"),
+    ...AXIS_LABELS.map(([key, label]) => {
+      const v = axes ? statVal(axes[key]) : null;
+      return el("div", { class: "profile-row" },
+        el("span", { class: "profile-row-k" }, label),
+        el("span", {}, Number.isFinite(v) ? String(Math.round(v)) : "недоступно"));
+    }));
+  // Biography is free text shown verbatim (textContent, no markup
+  // interpretation); absent/empty gets an honest state, never a story.
+  const biographyNode = el("div", { class: "profile-biography" },
+    typeof ch.biography === "string" && ch.biography.trim()
+      ? ch.biography : "Биография не заполнена.");
+  vectorNode = el("p", { class: "muted profile-lifevector" },
+    lifeVectorText(null));
 
   const side = el("aside", { class: "profile-side" },
+    // #378 composition: hero → personality → state → roles → account.
+    el("div", { class: "panel" },
+      el("h2", {}, "Характер"),
+      el("div", { class: "muted profile-personality-desc" }, descriptionText),
+      interestsNode,
+      axesDetails,
+      el("div", { class: "profile-bio" },
+        el("div", { class: "muted profile-bio-k" }, "Биография"),
+        biographyNode),
+      vectorNode),
     el("div", { class: "panel" },
       el("h2", {}, "Основное"),
       statBar("Здоровье", healthVal,
         healthVal === null ? "—" : String(Math.round(healthVal))),
       statBar("Энергия", energyVal,
         energyVal === null ? "—" : String(Math.round(energyVal))),
-      // v1: balance has no 0-100 scale — its bar is a decorative full strip
-      // (the formatted value carries the data; an empty bar would misread
-      // as zero and an invented scale would be gameplay magic).
-      statBar("Деньги", 100, balanceText)),
-    el("div", { class: "panel" },
-      el("h2", {}, "Черты характера"),
-      el("div", { class: "profile-chips" },
-        ...(traits.length ? traits.map((t) =>
-          el("span", { class: "profile-chip profile-trait" },
-            el("span", { class: "profile-chip-k" },
-              PROFILE_TRAIT_LABELS[t.trait_key] || t.trait_key),
-            el("span", { class: "profile-chip-v" }, String(t.value))))
-          : [el("span", { class: "muted" }, "Нет данных о чертах")]))),
+      // v1: balance has no 0-100 scale. The bar stays unfilled for every
+      // value: a full amber strip implied a maximum, while any partial fill
+      // would invent a scale (and an empty amber bar would misread as zero).
+      // The formatted value carries the data; a missing balance is «—».
+      statBar("Деньги", null, balanceText)),
     el("div", { class: "panel" },
       el("h2", {}, "Текущая ситуация"),
       el("div", { class: "profile-rows" },
@@ -10258,22 +10744,10 @@ function renderProfile(modeSel) {
     el("div", { class: "panel" },
       el("h2", {}, "Роли"),
       rolesBlock),
-    el("div", { class: "panel" },
-      el("h2", {}, "Режим управления"),
-      modeSel,
-      el("div", { style: "margin-top:8px" }, el("button", {
-        class: "primary", onclick: async () => {
-          try {
-            await api(`/characters/${S.character.id}/control`, {
-              method: "POST", body: { mode: modeSel.value } });
-            S.character.control_mode = modeSel.value;
-            toast("Режим обновлён");
-          } catch (e) { toast(e.message, true); }
-        } }, "Применить"))),
     // #205: per-character outfit mode. "auto" — как сейчас (носимые
     // предметы мира говорят сами, промпт молчит); явные режимы добавляют
     // фрагмент одежды в портретный промпт (см. descriptor.py). Owner-only
-    // PATCH; ошибки тостом, как в панели режима управления выше.
+    // PATCH; ошибки тостом.
     el("div", { class: "panel" },
       el("h2", {}, "Одежда"),
       (() => {
@@ -10317,6 +10791,7 @@ function renderProfile(modeSel) {
         el("div", { class: "muted", style: "font-size:11px" },
           "Удаление необратимо: персонаж, диалоги и все связанные данные будут стёрты."),
         el("input", { type: "text", placeholder: S.user.username,
+          value: S.confirmDelete || "",
           "aria-label": "Подтверждение: имя аккаунта",
           oninput: (e) => { S.confirmDelete = e.target.value; } }),
         el("button", { class: "danger", onclick: async () => {

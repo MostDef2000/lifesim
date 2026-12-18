@@ -623,7 +623,16 @@ def test_ui_tasks_screen_pins():
     # populated one may be stale — the player may have moved since the last
     # screen), so its guard literal is gone: 4 sites, same intent, stronger
     # coverage (a stale populated location_id is now re-read too).
-    assert js.count("if (S.character.location_id == null)") == 4
+    # #439: profile also reads the authoritative character when owner fields
+    # are missing, even if location is already populated.
+    profile = js.split("async function viewProfile() {", 1)[1].split("\n}", 1)[0]
+    assert (
+        "if (S.character.location_id == null || S.character.personality == null "
+        "|| S.character.biography == null || S.character.needs == null) { "
+        "const me = await api(`/characters/${S.character.id}`); "
+        "S.character = { ...S.character, ...me };"
+    ) in " ".join(profile.split())
+    assert js.count("if (S.character.location_id == null)") == 3
 
 
 def test_ui_inventory_screen_pins():
@@ -722,9 +731,8 @@ def test_ui_legacy_pins_intact():
     assert js.count("taskSubmitFeedback = actionSubmitErrorText(e);") == 2
     assert js.count('"Идти"') == 1
     assert js.count("/travel/plan") == 1
-    # #309: the local login form (which held the second reset site) is gone —
-    # only the logout handler resets authProbed now.
-    assert js.count("S.authProbed = false") == 2  # #342 popup confirm + logout
+    # #439: creator back-to-login joins popup confirm and logout.
+    assert js.count("S.authProbed = false") == 3
     # #311: +1 — the api() 401 deauth marks the session probed-dead
     # (fail-closed: the reroute's boot probe must not resurrect a dead
     # session from a stale /auth/me 200).

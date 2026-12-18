@@ -6,8 +6,7 @@ item 4: UI-пины (литералы, структура формы), тег-с
 
 Byte-pins over backend/app/web/app.js + backend/app/web/style.css, in the
 m170 house style (exact literal counts — update deliberately, never
-weaken). Frontend-only wave: no runner, no jsdom — the source text IS the
-observable artifact.
+weaken), with the Node journey harness for submitted payloads and draft reset.
 
 - Route + structure: "#/create" registered, the guided single-page flow
   (#78): a numbered section guide in the hero, the sections in order
@@ -18,10 +17,12 @@ observable artifact.
 - P2 persistence contract (evolved from P1's UI-only shape, plan.md:26):
   POST /characters carries name/sex/age/looks/biography + appearance/
   appearance_prompt; appearance is omitted when every field is empty.
+  #439: trim the name and send no personality, a preset, or inline axes
+  and interests, according to the user's choice.
 - Outfit contract: the select mirrors the backend enum exactly
-  (app.py set_outfit — cross-checked against the server source), PATCH
-  /characters/{id}/outfit fires only for a non-auto choice, auto is the
-  default by option ORDER (no selected attribute — pin what the code does).
+  (app.py set_outfit — cross-checked against the server source), persists
+  outfit and custom clothing atomically at create (no follow-up PATCH),
+  and defaults to auto by option ORDER (no selected attribute).
 - Tag neutrality (spec §P1 "без жёстких гендерных стереотипов"): every
   ingredient is a present-tense / prepositional construction — no
   feminine-marked past verb forms (-ла/-лась), no gendered person-noun
@@ -43,6 +44,8 @@ observable artifact.
 
 import os
 import re
+
+from tests.m307.journey_harness import CHAR1, _base, _resp, facts, run_scenarios, unhandled
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 APP_JS = os.path.join(ROOT, "backend/app/web/app.js")
@@ -85,20 +88,58 @@ def _slice(text, start, end, what):
     return text[i:text.index(end, i)]
 
 
-def _body_blocks(js):
-    """Every `body: { ... }` construction in app.js (brace-balanced)."""
-    blocks = []
-    for m in re.finditer(r"body: \{", js):
-        depth = 0
-        for j in range(m.end() - 1, len(js)):
-            if js[j] == "{":
-                depth += 1
-            elif js[j] == "}":
-                depth -= 1
-                if depth == 0:
-                    blocks.append(js[m.end() - 1:j + 1])
-                    break
-    return blocks
+_CREATOR_DRIVER = """
+await __settle();
+const field = (attr, text) => [...document.querySelectorAll("input"),
+  ...document.querySelectorAll("textarea")].find((n) => n.getAttribute(attr) === text);
+const write = (node, value) => {
+  node.value = value;
+  for (const fn of node._listeners.input || []) fn({target: node});
+};
+const bio = () => field("placeholder", "Биография (необязательно)");
+const hair = () => field("aria-label", "Цвет волос");
+const looks = () => field("placeholder", "Внешность (необязательно)");
+const clothing = () => field("aria-label", "Своё описание одежды");
+const select = (value) => document.querySelectorAll("select").find(
+  (n) => n.querySelectorAll("option").some((o) => o.value === value));
+const range = () => document.querySelectorAll("input").find(
+  (n) => n.getAttribute("type") === "range");
+const click = (label) => {
+  if (!__clickButton(label)) throw new Error("Missing creator button: " + label);
+};
+const confirm = () => click("Появиться на острове");
+field("placeholder", "Имя Фамилия").value = "  Мария Лесная  ";
+select("F").value = "F";
+select("auto").value = "auto"; // m307's select shim does not select the first option
+"""
+
+_PRESET_AXES = {"sociability": 62, "openness": 55, "organization": 45, "ambition": 35}
+
+
+def _creator_scenarios(*, char=CHAR1, **drivers):
+    responses = _base(char=char) | {
+        "/characters/by-user/1": _resp(200, []),
+        "/characters": _resp(201, {"id": 1}),
+        "/personality/presets": _resp(200, {
+            "system": [{"id": "explorer", "axes": _PRESET_AXES, "interests": ["nature"]}],
+            "custom": [], "interests": [{"id": "nature", "label": "Природа"}],
+        }),
+    }
+    results = run_scenarios([
+        {"name": name, "initialHash": "#/create", "responses": responses,
+         "driver": _CREATOR_DRIVER + driver}
+        for name, driver in drivers.items()
+    ])
+    for name in drivers:
+        assert not unhandled(results, name)
+    return {name: facts(results, name) for name in drivers}
+
+
+def _create_body(result):
+    creates = [p["body"] for p in result["posts"] if p["url"] == "/characters"]
+    assert len(creates) == 1, creates
+    assert not [r for r in result["nonGetHead"] if r["method"] == "PATCH"]
+    return creates[0]
 
 
 def _creator_tag_pool(js):
@@ -179,39 +220,36 @@ def test_p1_persistence_contract_pins():
     # across re-renders like every other field).
     assert js.count('const CREATOR_DRAFT = { appearance: {}, appearancePrompt: "", '
                     'bio: "", tags: [],\n  customClothing: "" };') == 1
-    # POST /characters body shape (020 P2 contract; wave 4 #316 added
-    # outfit_mode + custom_clothing — they persist ATOMICALLY at create).
-    post = ('const r = await api("/characters", { method: "POST", body: {\n'
-            '          name: name.value, sex: sex.value, age: Number(age.value),\n'
-            '          looks: looks.value.trim() || undefined,\n'
-            '          biography: biography.value.trim() || undefined,\n'
-            '          appearance: Object.keys(appearance).length ? appearance : undefined,\n'
-            '          appearance_prompt: looks.value.trim() || undefined,\n'
-            '          outfit_mode: outfit.value,\n'
-            '          custom_clothing: customClothing.value.trim() || undefined } });')
-    assert js.count(post) == 1
     assert js.count('api("/characters", { method: "POST"') == 1
-    # the free text rides BOTH keys (looks unchanged + appearance_prompt).
-    # W2: a third site is the creator preview POST — it rides the same
-    # appearance_prompt expression; the confirm-POST block above stays
-    # pinned at exactly one occurrence.
+    # Free text rides both create keys and the W2 preview appearance_prompt.
     assert js.count("looks.value.trim() || undefined") == 3
     assert js.count("biography.value.trim() || undefined") == 1
-    # The POST body key set is EXACTLY name/sex/age/looks/biography/
-    # appearance/appearance_prompt/outfit_mode/custom_clothing (wave 4:
-    # outfit + custom clothing are atomic at create — the old best-effort
-    # post-create PATCH is gone). NOTE: the ternary "appearance : undefined"
-    # also matches the key regex — assert the SET plus first-occurrence
-    # order (deduped), not the raw findall list.
-    block = _body_blocks(js)
-    post_block = next(b for b in block if "name: name.value" in b)
-    keys = re.findall(r"(?<![\w$])(\w+)\s*:", post_block)
-    assert set(keys) == {"name", "sex", "age", "looks", "biography",
-                         "appearance", "appearance_prompt",
-                         "outfit_mode", "custom_clothing"}
-    assert list(dict.fromkeys(keys)) == [
-        "name", "sex", "age", "looks", "biography",
-        "appearance", "appearance_prompt", "outfit_mode", "custom_clothing"]
+
+    submit = "confirm(); await __settle(); globalThis.__result = __facts();"
+    required = {"name": "Мария Лесная", "sex": "F", "age": 28, "outfit_mode": "auto"}
+    assert _create_body(_creator_scenarios(untouched=submit)["untouched"]) == required
+    results = _creator_scenarios(
+        preset="""
+            write(looks(), "  В очках  ");
+            write(bio(), "  Изучает остров  ");
+            write(hair(), "  русые  ");
+            write(field("aria-label", "Дополнительные особенности"), "  веснушки  ");
+            write(clothing(), "  пальто  ");
+            click("Исследователь");
+        """ + submit,
+        axes='click("Исследователь"); write(range(), "71");' + submit,
+    )
+    assert _create_body(results["preset"]) == required | {
+        "looks": "В очках",
+        "appearance_prompt": "В очках",
+        "biography": "Изучает остров",
+        "appearance": {"hair_color": "русые", "features": "веснушки"},
+        "custom_clothing": "пальто",
+        "personality": {"preset": "explorer"},
+    }
+    assert _create_body(results["axes"]) == required | {
+        "personality": {"axes": _PRESET_AXES | {"sociability": 71}, "interests": ["nature"]},
+    }
     # appearance is omitted ENTIRELY when every field is empty; the payload
     # builder sends filled fields only, mapped to the canonical snake_case
     # storage keys (hairColor→hair_color, extra→features).
@@ -253,17 +291,23 @@ def test_outfit_contract_pins():
     # + custom_clothing ride the create POST ATOMICALLY (the server sets
     # the column before its single commit), so the creator no longer calls
     # PATCH /characters/{id}/outfit at all — a failed second write can no
-    # longer contradict the created row. The client still carries the
-    # chosen mode onto S.character (the create response is a minimal dict
-    # without outfit_mode). The literal `outfit_mode: outfit.value,` has
-    # three sites in the view (preview POST, create POST, the variant
-    # draft payload) — the create one is pinned via its body block.
+    # longer contradict the created row. Use the authoritative GET mode
+    # when present, otherwise fall back to the submitted mode.
     assert view.count('outfit_mode: outfit.value,') == 3
-    create_block = next(b for b in _body_blocks(js) if "name: name.value" in b)
-    assert create_block.count("outfit_mode: outfit.value,") == 1
-    assert create_block.count(
-        "custom_clothing: customClothing.value.trim() || undefined") == 1
-    assert view.count("S.character.outfit_mode = outfit.value;") == 1
+    driver = """
+        select("formal").value = "formal";
+        write(clothing(), "  тёплый шарф  ");
+        confirm();
+        await __settle();
+        globalThis.__result = {...__facts(), outfit: __S.character?.outfit_mode};
+    """
+    for fields, expected in (({}, "formal"), ({"outfit_mode": "casual"}, "casual")):
+        result = _creator_scenarios(char=CHAR1 | fields, outfit=driver)["outfit"]
+        body = _create_body(result)
+        assert body["outfit_mode"] == "formal"
+        assert body["custom_clothing"] == "тёплый шарф"
+        assert result["outfit"] == expected
+    assert view.count("S.character.outfit_mode = r.outfit_mode ?? outfit.value;") == 1
     assert "/outfit" not in view
     # The creator's PATCH body site is gone; the profile PATCH (outfitSel)
     # is untouched and stays the only `outfit_mode: outfitSel.value` site.
@@ -414,30 +458,58 @@ def test_creator_hygiene_pins():
 def test_creator_draft_reset_pins():
     """F1: the creator draft is per-session private input — it must be reset
     on every auth transition (logout, account deletion) and consumed on
-    successful creation, so the next browser user never inherits it.
-    #309: the login-success reset site is gone with local auth (OIDC SSO has
-    no in-app login form to reset from)."""
+    successful creation, so the next browser user never inherits it."""
     js = _read(APP_JS)
-    # the helper exists next to the draft singleton and clears every field
+    # The shared helper must clear all original fields, including wave 4 clothing.
     assert js.count("function creatorResetDraft()") == 1
     helper = _slice(js, "function creatorResetDraft() {",
                     "function viewCreateCharacter", "reset helper")
-    for field in ("appearance", "appearancePrompt", "bio", "tags"):
+    for field in ("appearance", "appearancePrompt", "bio", "tags", "customClothing"):
         assert f"CREATOR_DRAFT.{field} = " in helper, field
-    # exactly three call sites, one per auth/creation transition
-    assert js.count("creatorResetDraft();") == 4  # #342 popup in-place login
-    # each site is in the right neighborhood: creator confirm, logout,
-    # account deletion
-    assert "consumed draft must not leak" in js
-    assert "logout clears the creator draft" in js
-    assert "deletion clears the creator draft" in js
-    # the logout + deletion sites sit in the profile view (after the creator
-    # block), the confirm site inside it
-    logout_i = js.index("logout clears the creator draft")
-    delete_i = js.index("deletion clears the creator draft")
-    confirm_i = js.index("consumed draft must not leak")
-    creator_block_i = js.index("/* ---------- character creation (020")
-    assert creator_block_i < confirm_i < logout_i < delete_i
+    # Scope the reset to the actual auth handlers, not comments or a file-wide count.
+    popup = _slice(js, 'window.addEventListener("message",', "function viewAuth()", "popup login")
+    assert popup.index("popupRosterLoaded = true;") < popup.index("creatorResetDraft();")
+    assert popup.index("creatorResetDraft();") < popup.index("route();")
+    profile = _slice(js, "function renderProfile(", "/* ---------- #69", "profile")
+    for endpoint, label in (("/auth/logout", "Выйти"), ("/auth/account/delete", "Удалить аккаунт")):
+        handler = _slice(profile, f'await api("{endpoint}"', f'}} }}, "{label}"', label)
+        assert handler.index("S.user = null;") < handler.index("creatorResetDraft();")
+        assert handler.index("creatorResetDraft();") < handler.index('location.hash = "#/login";')
+
+    seed = """
+        document.querySelector(".creator-tag-group").querySelector("button").click();
+        write(bio(), "личный черновик");
+        write(looks(), "очки");
+        write(hair(), "русые");
+        write(clothing(), "шарф");
+        if (range()) write(range(), "83");
+    """
+    inspect = """
+        // Inspect a fresh mount in the same document without reloading module state.
+        const transition = __facts();
+        __S.character = null;
+        viewCreateCharacter();
+        globalThis.__result = {transition, fields: [bio().value, looks().value,
+          hair().value, clothing().value, range()?.value],
+          selectedTags: document.querySelectorAll(".creator-tag.sel").length};
+    """
+    results = _creator_scenarios(
+        created=seed + "confirm(); await __settle();" + inspect,
+        back=seed + """
+            __setResponse("/auth/me", {status: 401});
+            click("Вернуться ко входу");
+            await __settle();
+        """ + inspect,
+    )
+    assert _create_body(results["created"]["transition"])["biography"] == "личный черновик"
+    assert results["created"]["transition"]["hash"] == "#/world"
+    assert results["created"]["transition"]["charId"] == "1"
+    assert results["back"]["transition"]["posts"] == [{"url": "/auth/logout", "body": {}}]
+    assert results["back"]["transition"]["hash"] == "#/login"
+    assert results["back"]["transition"]["userId"] is None
+    for name, result in results.items():
+        assert result["fields"] == ["", "", "", "", "50"], name
+        assert result["selectedTags"] == 0, name
 
 
 # ---------- 12. W2 preview panel: regenerate availability ----------

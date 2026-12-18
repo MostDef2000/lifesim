@@ -6,14 +6,17 @@ S.character is null — both in the create-form race (viewCreateCharacter sets
 location.hash = "#/profile" while S.character is still null, and the queued
 hashchange re-runs route()) and on direct navigation by a user with no
 character. viewProfile must therefore self-guard and hand off to
-viewCreateCharacter instead of reading S.character.control_mode unguarded.
+viewCreateCharacter instead of reading an absent character.
 
 Pin groups:
-- "null-guard pins" must FAIL on base (unguarded read) and pass after the fix;
-- "regression guards" must pass both before and after (the create-form bytes
-  and the route() fall-through stay byte-identical).
+- Preserve the null handoff, the hash write count, and the route() fall-through.
+- #439: owner fields hydrate independently; the profile displays personality
+  read-only instead of offering the retired control-mode form.
 """
+import re
 import subprocess
+
+from tests.m307.journey_harness import CHAR1, _base, _resp, facts, run_scenarios, unhandled
 
 
 def _read(path):
@@ -24,27 +27,71 @@ def _read(path):
 def test_profile_null_guard_pins():
     js = _read("backend/app/web/app.js")
 
-    # ---------- null-guard pins (RED on base) ----------
-    # The guard exists exactly once and is the first statement of viewProfile,
-    # before the view's own hash write and before the crash read it protects.
     guard = "if (!S.character) { viewCreateCharacter(); return; }"
     assert guard in js
     assert js.count(guard) == 1
-    assert js.index("async function viewProfile() {") < js.index(guard)
-    assert js.index(guard) < js.index('location.hash = "#/profile";', js.index(guard))
-    assert js.index(guard) < js.index("modeSel.value = S.character.control_mode")
-
-    # ---------- regression guards (must pass on base too) ----------
-    # The control-mode read stays for the with-character path, fallback intact.
-    assert 'modeSel.value = S.character.control_mode || "AUTONOMOUS";' in js
-    # viewCreateCharacter stays the fallback target: it renders the form and
-    # owns the same #/profile hash (set at render and on the map hand-off
-    # button), so re-entering it fires no hashchange and cannot loop.
+    profile = js[js.index("async function viewProfile() {"):js.index("/* ---------- #69")]
+    assert profile.index(guard) < profile.index('location.hash = "#/profile";')
+    # Keep the existing hash and route invariants.
     assert js.count('location.hash = "#/profile";') == 3
     assert "S.character = r;" in js
-    # route() keeps its deliberate #/profile fall-through; the viewProfile
-    # guard is what makes it safe.
     assert 'if (!S.character && hash !== "#/profile") return viewCreateCharacter();' in js
+
+    owner = CHAR1 | {
+        "personality": {
+            "description": "Предпочитает спокойствие.",
+            "interests": [],
+            "axes": {"sociability": 36, "openness": 47, "organization": 58, "ambition": 69},
+        },
+        "biography": "Изучает остров.",
+        "needs": {"energy": 72},
+    }
+    scenarios = {"no_character": []} | {
+        key: [{k: v for k, v in owner.items() if k != key}]
+        for key in ("location_id", "personality", "biography", "needs")
+    } | {"hydrated": [owner]}
+    results = run_scenarios([
+        {"name": name, "initialHash": "#/profile", "responses": _base(char=owner) | {
+            "/characters/by-user/1": _resp(200, roster),
+        }, "driver": """
+            await __settle();
+            const shell = document.querySelector(".profile-shell");
+            const panel = shell?.querySelectorAll(".panel").find(
+              (n) => n.querySelector("h2")?.textContent === "Характер");
+            const editable = (n) => ["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(n.tagName)
+              || n.getAttribute("contenteditable") !== null || n.children.some(editable);
+            globalThis.__result = {
+              hash: location.hash,
+              creator: !!document.querySelector(".creator-shell"),
+              requests: __net.log.map((e) => [e.opts.method || "GET", e.url]),
+              text: shell?.textContent,
+              options: shell?.querySelectorAll("option").map((n) => n.value),
+              personality: panel?.textContent,
+              editable: panel && editable(panel),
+            };
+        """}
+        for name, roster in scenarios.items()
+    ])
+    for name in scenarios:
+        assert not unhandled(results, name)
+    observed = {name: facts(results, name) for name in scenarios}
+    null = observed.pop("no_character")
+    assert null["creator"] and null["hash"] == "#/create"
+    assert ["GET", "/characters/1"] not in null["requests"]
+    assert {
+        name: r["requests"].count(["GET", "/characters/1"]) for name, r in observed.items()
+    } == {"location_id": 1, "personality": 1, "biography": 1, "needs": 1, "hydrated": 0}
+    for result in observed.values():
+        assert result["hash"] == "#/profile" and not result["creator"]
+        assert not re.search(r"\b(?:AUTONOMOUS|DIRECT|GUIDED)\b", result["text"])
+        assert {"AUTONOMOUS", "DIRECT", "GUIDED"}.isdisjoint(result["options"])
+        assert not any(url.endswith("/control") for _, url in result["requests"])
+        assert owner["personality"]["description"] in result.get("personality", "")
+        assert owner["biography"] in result["personality"]
+        assert "энергия 72" in result["personality"]
+        assert not result["editable"]
+    # Catch a dormant /control handler as well as requests made on mount.
+    assert "/control" not in profile
 
     # Syntax gate: the guard must ship parse-clean.
     result = subprocess.run(

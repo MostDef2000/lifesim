@@ -60,14 +60,11 @@ def test_feed_dedup_pins():
     assert (
         js.count("  const ws = new WebSocket(`${proto}://${location.host}/ws`);") == 1
     )
-    # #132 console-quiet flags: set/clear counts unchanged. (#309: the
-    # login/register-success authProbed reset site is gone with local auth —
-    # the flag is cleared at logout only, pinned in tests/m132.)
-    # #311: +1 — the api() 401 deauth now marks the session probed-dead
-    # (fail-closed: the reroute's boot probe must not resurrect a dead
-    # session from a stale /auth/me 200).
+    # #132 console-quiet flags: api() 401 deauth marks the session probed-dead
+    # (#311) so the reroute cannot resurrect it from a stale /auth/me 200.
     assert js.count("S.authProbed = true") == 2
-    assert js.count("S.authProbed = false") == 2  # #342 popup confirm + logout
+    # #439: creator back-to-login joins popup confirm and logout.
+    assert js.count("S.authProbed = false") == 3
     assert js.count("S.visualDisabled = true") == 1
     assert js.count("S.visualDisabled = false") == 1
     # S.feed is declared exactly once in the S init line.
