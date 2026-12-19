@@ -110,6 +110,15 @@ def register_presence_routes(app, settings: Settings, session_factory: sessionma
             )
         return state_row.generation
 
+    def _game_now(session: Session) -> int:
+        """Current game time from the world clock (pause keeps it unchanged)."""
+        clock_row = (
+            session.query(WorldClock)
+            .filter_by(world_id=settings.world.world_id)
+            .first()
+        )
+        return int(clock_row.game_timestamp) if clock_row is not None else 0
+
     def _game_boundary(session: Session) -> tuple[int, int]:
         """(boundary G, event cursor) at the caller's serialized boundary.
 
@@ -118,13 +127,9 @@ def register_presence_routes(app, settings: Settings, session_factory: sessionma
         (``lease.journal_cursor``), never game time. Runs inside the caller's
         ``lease.serialized`` transaction.
         """
-        clock_row = (
-            session.query(WorldClock)
-            .filter_by(world_id=settings.world.world_id)
-            .first()
+        return _game_now(session), lease.journal_cursor(
+            session, settings.world.world_id
         )
-        game_timestamp = int(clock_row.game_timestamp) if clock_row is not None else 0
-        return game_timestamp, lease.journal_cursor(session, settings.world.world_id)
 
     @router.post("/presence/join")
     def presence_join(
@@ -234,5 +239,44 @@ def register_presence_routes(app, settings: Settings, session_factory: sessionma
         """Owner-only presence read model (``lease.get_state``)."""
         _owned_character(session, user, character_id)
         return lease.get_state(session, character_id)
+
+    @router.get("/characters/{cid}/wishes")
+    def character_wish_offers(
+        cid: str,
+        authority_epoch: int | None = None,
+        user: User = Depends(current_user),
+        session: Session = Depends(db),
+    ):
+        """Read-only wish offers for the caller's live PRESENT lease.
+
+        Flag OFF: this router is not registered (404). Flag ON: owned
+        character (404/403), then ``arbiter.validate_authority`` (409
+        stale/expired via the global handler), then the pure projection --
+        no wish, task, receipt or lease row is written and nothing commits.
+        """
+        from app.actions.lifecycle import wish_offers
+
+        character = _owned_character(session, user, cid)
+        state = arbiter.validate_authority(
+            session,
+            character.id,
+            authority_epoch=authority_epoch,
+            session_generation=user.session_generation,
+            now_utc=arbiter.utc_now(None),
+        )
+        game_timestamp = _game_now(session)
+        offers = wish_offers(
+            session,
+            settings.world.world_id,
+            character,
+            authority_epoch=int(state.get("epoch", 0)),
+            game_timestamp=game_timestamp,
+            settings=settings,
+        )
+        return {
+            "authority_epoch": int(state.get("epoch", 0)),
+            "game_timestamp": game_timestamp,
+            "offers": offers,
+        }
 
     app.include_router(router)
