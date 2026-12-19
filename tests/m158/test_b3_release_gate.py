@@ -441,7 +441,8 @@ def test_ui_transient_failure_catch_pins():
     # S-init + read + ok:false-keep + success-clear + error-set
     # + #175 oninput-capture (draft also saved on every keystroke)
     # + #304 session teardown (resetGameUiContext clears the draft too):
-    assert js.count("sceneActDraft") == 7
+    # #441 PR4: the own-command adapter documents leaving the Place draft untouched.
+    assert js.count("sceneActDraft") == 8
     assert js.count("S.sceneActDraft = text;") == 2  # 200 ok:false AND catch — both recoverable
     # #304: +1 — resetGameUiContext also clears the draft on session teardown
     # (a new session never inherits the previous identity's typed text).

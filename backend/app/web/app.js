@@ -2363,9 +2363,10 @@ function sceneActResultNode() {
   return el("div", { id: "scene-act-result", class: "scene-act-line muted" }, ...lines);
 }
 
-async function submitSceneAct(refreshScene = true) {
-  const input = document.getElementById("scene-act-input");
-  const text = input ? input.value.trim() : "";
+async function submitSceneAct(refreshScene = true, textOverride = null, extras = null) {
+  const input = textOverride == null ? document.getElementById("scene-act-input") : null;
+  const text = (textOverride == null
+    ? (input ? input.value : "") : String(textOverride)).trim();
   if (!text) return;
   // #304: the shared submission latch — Enter + click double-fire is ONE
   // POST (the disabled button stays as today, but correctness no longer
@@ -2376,26 +2377,41 @@ async function submitSceneAct(refreshScene = true) {
   // mirroring the A4 one-inspection guard philosophy.
   const go = document.getElementById("scene-act-go");
   if (go) go.disabled = true;
+  // #441 PR4c2: the own-command panel submits through THIS one call site
+  // (textOverride) and hands the flag-ON authority extras. Flag OFF keeps
+  // the exact legacy body {"text": ...} byte-for-byte.
+  const body = { text };
+  if (extras && presenceFlagOn()) {
+    if (extras.expected_epoch != null) body.expected_epoch = extras.expected_epoch;
+    if (extras.idempotency_key != null) body.idempotency_key = extras.idempotency_key;
+  }
   try {
-    const r = await api("/scene/act", { method: "POST", body: { text } });
+    const r = await api("/scene/act", { method: "POST", body });
     // #304: guard (a) — navigation must not discard the task id, but a
     // session change must not accept it. The acceptance runs while the
     // token still owns the latch; the release is independent of the
     // acceptance's own detail GET.
     if (!taskContinuationCurrent(token)) return;
+    // #441 PR4c2: the own-command caller's authority guard -- an answer that
+    // outlived an authority loss (heartbeat 409 + rejoin) commits nothing:
+    // no scene result, no task acceptance (and its detail GET), no repaint.
+    // The finally still releases the latch and re-enables the bar button.
+    if (extras && typeof extras.current === "function" && !extras.current()) return null;
     S.sceneAct = r;
+    // #441 PR4c2: a textOverride submission is not the Place draft -- the
+    // thoughts bubble owns its own draft, so S.sceneActDraft stays untouched.
     if (r && r.ok === false) {
       // #93 review F2: 200 ok:false (unsupported/ambiguous/not_possible) is a
       // RECOVERABLE rejection — the user must rephrase, so the typed draft is
       // kept here exactly like the catch path below.
-      S.sceneActDraft = text;
+      if (textOverride == null) S.sceneActDraft = text;
     } else {
       // #304: a task-producing acceptance joins the registry — the POST
       // response alone never produces completion; the tracked task's own
       // reads own its status from here.
       if (r && r.task_id != null) acceptTask(r, token);
       // Only a real success (or the discarded 200-ok shape) clears it.
-      S.sceneActDraft = null;
+      if (textOverride == null) S.sceneActDraft = null;
     }
     finishActionSubmission(token);
     // #312: a committed scene action is a PRESENTATION refresh only — the
@@ -2403,7 +2419,14 @@ async function submitSceneAct(refreshScene = true) {
     // success path never re-inspects (no /visual/scenes POST from here).
     // Idle keeps the result line without a refresh.
     renderScenePanel();
+    // #441 PR4c2: the response goes back to an override caller (the thoughts
+    // own-command panel); the legacy callers ignore it.
+    return r;
   } catch (e) {
+    // #441 PR4c2: same authority guard as the success path -- a late failure
+    // for an own command that outlived an authority loss commits nothing
+    // (no scene result, no repaint, no toast); the finally releases the latch.
+    if (extras && typeof extras.current === "function" && !extras.current()) return null;
     finishActionSubmission(token);
     // Same error phrasing as the A3 travel bar (409/401/4xx surfaces).
     // #303 review F2: the persistent result line localizes §61 refusals too —
@@ -2412,12 +2435,15 @@ async function submitSceneAct(refreshScene = true) {
     const refusalHint = isAutonomousRefusal(e) ? AUTONOMOUS_HINT : travelErrorText(e);
     S.sceneAct = { ok: false, detail: refusalHint };
     // #93: a recoverable error keeps the typed draft (chat-draft pattern).
-    S.sceneActDraft = text;
+    if (textOverride == null) S.sceneActDraft = text;
     // #93 review F1: §61 refusals surface as localized hints (same discipline
     // as doAction/moveTo/viewExternal); any other error keeps the raw text.
     // The typed draft stays — switching control mode makes the same text valid.
     renderScenePanel();
     toast(isAutonomousRefusal(e) ? AUTONOMOUS_HINT : e.message, true);
+    // #441 PR4c2: the override caller gets the same localized failure the
+    // result line shows, never the raw error.
+    return S.sceneAct;
   } finally {
     finishActionSubmission(token);  // idempotent — only while still current
     if (go) go.disabled = false;
@@ -3393,6 +3419,9 @@ function rerenderLivingMap() {
   // after every rebuild, so it stays fresh (variant, existence) and the
   // selected anchor's ring is re-derived inside buildLivingMap.
   updatePoiSelectionCard();
+  // #441 PR4b: the rebuild replaced #player-marker, so the anchored bubble is
+  // re-rendered last to re-anchor onto the fresh node (one bubble, no poll).
+  thoughtsRender();
 }
 
 /* ---------- #308 tile loader: pure manifest + geometry helpers ---------- */
@@ -6820,6 +6849,8 @@ async function pollEvents() {
       S.world = world;
       const clock = document.getElementById("clock");
       if (clock) clock.textContent = dayTime(world.game_timestamp);
+      // #441 PR4a: the poll is the only revalidation clock for thoughts.
+      thoughtsMaybeReload();
     }
     presenceReconcile();  // #399 PR4 A4: the poll observes flag flips too
     // #312: reconcile the scene cache against the fresh publish (identity +
@@ -7206,6 +7237,9 @@ function presenceStop() {
   presenceClient.characterId = null;
   presenceClient.inFlight = false;
   presenceHideIndicator();
+  // #441 PR4a: the thoughts runtime is owned by the presence session — a
+  // stop (flag OFF, character switch, 404, teardown) voids it.
+  thoughtsReset();
 }
 
 function presenceArmRetry(gen) {
@@ -7232,10 +7266,18 @@ async function presenceJoin() {
     if (presenceClient.generation !== gen || !presenceClient.enabled) return;
     presenceClient.joined = true;
     presenceClient.epoch = r && r.authority_epoch;
+    // #441 PR4c2: a fresh acquisition resets the user's «Скрыть» -- the new
+    // authority session owns a new bubble (a poll-driven revalidation never
+    // does).
+    thoughtsRuntime.hidden = false;
     presenceIndicatorState("connected");
     if (presenceClient.interval == null) {
       presenceClient.interval = setInterval(presenceHeartbeat, PRESENCE_HEARTBEAT_MS);
     }
+    // #441 PR4a: a successful join is the only place a thoughts read starts
+    // fresh (the epoch is issued now). Fire-and-forget: the read owns its
+    // guards and never blocks the presence handshake.
+    thoughtsLoad();
   } catch (e) {
     if (presenceClient.generation !== gen || !presenceClient.enabled) return;
     if (e && e.status === 404) { presenceStop(); return; }
@@ -7273,7 +7315,12 @@ async function presenceHeartbeat(isRetry) {
     if (e && e.status === 404) { presenceStop(); return; }
     // A stale epoch cannot be renewed with the old token: the retry re-joins
     // (still presence-only traffic, never a mutation replay).
-    if (e && e.status === 409) presenceClient.joined = false;
+    if (e && e.status === 409) {
+      presenceClient.joined = false;
+      // #441 PR4a: authority loss voids the thoughts state; a fresh join
+      // is the only way back.
+      thoughtsReset();
+    }
     presenceIndicatorState("disconnected");
     presenceArmRetry(gen);
   } finally {
@@ -7298,6 +7345,738 @@ function presenceReconcile() {
   presenceClient.characterId = S.character.id;
   presenceShowIndicator();
   presenceJoin();
+}
+
+/* ---------- #441 PR4a: session-owned thoughts runtime ----------
+   The client half of the initiative/wishes surface: STATE ONLY, no DOM.
+   The runtime is owned by the presence session and every read is guarded by
+   the identity tokens captured before it flew:
+   - generation/character/epoch come from the presence client (a stop, a new
+     join or a character switch voids the read);
+   - seq is this runtime's own monotonic read token (a newer read wins).
+   A successful join starts one GET /characters/{cid}/wishes; the world poll
+   is the only revalidation clock (15 game minutes since the last applied
+   read, or a changed epoch/character) — a heartbeat never reloads. One
+   failed read parks the surface as "disconnected" until a fresh join.
+   Flag OFF: no traffic at all. */
+const THOUGHTS_REVALIDATE_MINUTES = 15;
+
+/* Reset shape: every field except the monotonic tokens, which thoughtsReset
+   advances so a late response can never match a newer session. */
+const THOUGHTS_IDLE = {
+  characterId: null, epoch: null, offers: [], activeIndex: 0,
+  state: "idle", lastGame: null, hidden: true, busy: false, intentKey: null,
+  // #441 PR4c2: the own-command panel -- a reset (authority loss) drops the
+  // draft, the pending ambiguity and the key with the rest of the state.
+  commandOpen: false, commandDraft: "", commandText: "",
+  commandKey: null, commandDetail: "", commandOptions: [],
+};
+
+const thoughtsRuntime = {
+  generation: 0,   // monotonic token: advances on every reset
+  characterId: null,
+  epoch: null,
+  seq: 0,          // monotonic token: one per read
+  offers: [],
+  activeIndex: 0,
+  state: "idle",   // idle | loading | offered | empty | disconnected
+  lastGame: null,
+  hidden: true,
+  busy: false,
+  intentKey: null,
+  commandOpen: false,   // the own-command panel is showing
+  commandDraft: "",     // what the player typed (survives a bubble rebuild)
+  commandText: "",      // the text the pending key was minted for
+  commandKey: null,     // stable idempotency key of the pending own command
+  commandDetail: "",    // last server clarification / refusal for the panel
+  commandOptions: [],   // ambiguous answer's options: no POST until picked
+};
+
+function thoughtsReset() {
+  thoughtsRuntime.generation += 1;
+  thoughtsRuntime.seq += 1;
+  Object.assign(thoughtsRuntime, THOUGHTS_IDLE);
+  thoughtsRuntime.offers = [];  // never share the idle array
+  thoughtsRuntime.commandOptions = [];  // never share the idle array
+  // #441 PR4c1: a reset is an authority loss -- a pending accept/defer intent
+  // never survives it (the generation bump drops its late response too).
+  thoughtsRuntime.busy = false;
+  thoughtsRuntime.intentKey = null;
+  // #441 PR4b: a reset voids the surface, so the rendered node goes too.
+  thoughtsRemoveNode();
+}
+
+/* The captured read token is still current: same presence session and
+   character/epoch, and no newer read started meanwhile. */
+function thoughtsCurrent(gen, cid, epoch, seq) {
+  return presenceClient.joined && presenceClient.generation === gen
+    && presenceClient.characterId === cid && presenceClient.epoch === epoch
+    && thoughtsRuntime.generation === gen && thoughtsRuntime.seq === seq;
+}
+
+async function thoughtsLoad() {
+  if (!presenceFlagOn() || !presenceClient.joined) return;
+  if (!presenceClient.characterId || presenceClient.epoch == null) return;
+  const gen = presenceClient.generation;
+  const cid = presenceClient.characterId;
+  const epoch = presenceClient.epoch;
+  const seq = ++thoughtsRuntime.seq;
+  thoughtsRuntime.generation = gen;
+  thoughtsRuntime.characterId = cid;
+  thoughtsRuntime.epoch = epoch;
+  thoughtsRuntime.state = "loading";
+  try {
+    const data = await api(`/characters/${cid}/wishes?authority_epoch=${epoch}`);
+    if (!thoughtsCurrent(gen, cid, epoch, seq)) return;
+    const offers = data && Array.isArray(data.offers) ? data.offers : [];
+    thoughtsRuntime.offers = offers;
+    thoughtsRuntime.activeIndex = 0;
+    thoughtsRuntime.state = offers.length ? "offered" : "empty";
+    thoughtsRuntime.lastGame = data && typeof data.game_timestamp === "number"
+      ? data.game_timestamp
+      : (S.world ? S.world.game_timestamp : null);
+    // #441 PR4b: an applied read repaints the bubble.
+    thoughtsRender();
+  } catch (e) {
+    if (!thoughtsCurrent(gen, cid, epoch, seq)) return;
+    thoughtsRuntime.state = "disconnected";
+    // #441 PR4b: an honest failure state is rendered, never a stale promise.
+    thoughtsRender();
+  }
+}
+
+/* World-poll revalidation only (never a heartbeat): reload when the game
+   clock moved 15 minutes past the last applied read, or the authority epoch /
+   character changed. */
+function thoughtsMaybeReload() {
+  if (!presenceFlagOn() || !presenceClient.joined) return;
+  if (thoughtsRuntime.state === "disconnected") return;
+  if (thoughtsRuntime.state === "loading") return;
+  // #441 PR4c2: a poll never starts a read under an in-flight command -- the
+  // read bumps seq and would discard the command answer it is waiting for.
+  if (thoughtsRuntime.busy) return;
+  const cid = presenceClient.characterId;
+  const epoch = presenceClient.epoch;
+  if (!cid || epoch == null) return;
+  const changed = thoughtsRuntime.characterId !== cid || thoughtsRuntime.epoch !== epoch;
+  const gameNow = S.world ? S.world.game_timestamp : null;
+  const due = gameNow != null && (thoughtsRuntime.lastGame == null
+    || gameNow - thoughtsRuntime.lastGame >= THOUGHTS_REVALIDATE_MINUTES);
+  if (changed || due) {
+    thoughtsLoad();
+    // #441 PR4b: the reload is a state change (loading) worth repainting;
+    // a heartbeat never reaches this path.
+    thoughtsRender();
+  }
+}
+
+/* ---------- #441 PR4b: thoughts bubble render ----------
+   The DOM half of the runtime above. ONE semantic bubble is rebuilt from
+   runtime state on the render triggers (read applied, read failed, reset,
+   world-poll revalidation); it never polls, never POSTs and offers no mode
+   selector. The action buttons are wired orders (PR4c1/PR4c2), never mode
+   controls. Anchoring: inside the live #player-marker when the map
+   has one (re-applied at the end of rerenderLivingMap after a rebuild),
+   otherwise a compact shell HUD (a pill above the world nav pill while the
+   world view is mounted). Every shown fact -- thought text, reason, TTL --
+   comes from server fields: offer.source_text, offer.reason,
+   offer.valid_until_game against the game clock. */
+const thoughtsDom = { node: null, marker: null };
+
+const ICON_THOUGHT = [
+  ["path", { d: "M12 3.5a6 6 0 0 0-6 6c0 2 1 3.4 2.3 4.6.7.7 1.2 1.4 1.2 2.4h5c0-1 .5-1.7 1.2-2.4C17 12.9 18 11.5 18 9.5a6 6 0 0 0-6-6z" }],
+  ["path", { d: "M9.5 19.5h5" }],
+  ["path", { d: "M10.5 22h3" }],
+];
+
+/* The server's unavailable_reason codes, localized; an unknown code falls
+   back to the raw value so the field is never silently swallowed. */
+const WISH_UNAVAILABLE_RU = {
+  busy: "герой занят другим делом",
+  character_unavailable: "герой сейчас недоступен",
+  unknown_action: "действие недоступно",
+};
+
+function thoughtsGameNow() {
+  if (S.world && typeof S.world.game_timestamp === "number") return S.world.game_timestamp;
+  return typeof thoughtsRuntime.lastGame === "number" ? thoughtsRuntime.lastGame : null;
+}
+
+/* Russian plural for the TTL line; the NUMBER is always the server remainder
+   (valid_until_game - game clock), never a client-side constant. */
+function thoughtsMinutesText(minutes) {
+  const n = Math.max(0, Math.floor(minutes));
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  const word = mod10 === 1 && mod100 !== 11 ? "минута"
+    : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) ? "минуты"
+      : "минут";
+  return `ещё ${n} ${word} игрового времени`;
+}
+
+function thoughtsTtlText(offer, now) {
+  const until = offer && typeof offer.valid_until_game === "number"
+    ? offer.valid_until_game : null;
+  if (until == null) return "";
+  if (now == null) return `до ${dayTime(until)}`;
+  if (until <= now) return "срок истёк";
+  return thoughtsMinutesText(until - now);
+}
+
+/* One state per bubble, derived from the runtime and the active offer:
+   pending (an intent is in flight) > accepted/failed (wish status) >
+   deferred > stale (TTL passed) > unavailable (server reason) > offered. */
+function thoughtsOfferState(offer, now) {
+  if (thoughtsRuntime.state === "disconnected") return "disconnected";
+  if (!offer) return "empty";
+  if (thoughtsRuntime.busy) return "pending";
+  const status = offer.status;
+  if (status === "accepted" || status === "requested" || status === "running") return "accepted";
+  if (status === "failed" || status === "cancelled" || status === "superseded") return "failed";
+  if (status === "deferred") return "deferred";
+  if (status === "expired") return "stale";
+  if (typeof offer.valid_until_game === "number" && now != null
+    && offer.valid_until_game <= now) return "stale";
+  if (offer.available === false) return "unavailable";
+  return "offered";
+}
+
+function thoughtsStatus(state, offer) {
+  switch (state) {
+    case "pending":
+      return { tone: "warn", text: "Отправляю согласие… жду ответа мира." };
+    case "accepted":
+      return { tone: "ok", text: "Принято: задача создана, ждём выполнения." };
+    case "failed":
+      return { tone: "bad", text: "Не удалось: мир отказал. Мысль не запущена." };
+    case "stale":
+      return { tone: "warn", text: "Мысль устарела: истёк срок или изменились факты. Действие не запущено." };
+    case "deferred":
+      return { tone: "warn", text: "Отложено: потребность не отменена, повторное «Не сейчас» паузу не продлевает." };
+    case "disconnected":
+      return { tone: "bad", text: "Нет связи с миром: мысль обновится после переподключения." };
+    case "unavailable": {
+      const raw = offer && offer.unavailable_reason ? String(offer.unavailable_reason) : "";
+      const label = WISH_UNAVAILABLE_RU[raw] || raw;
+      return {
+        tone: "warn",
+        reason: raw,
+        text: label ? `Сейчас недоступно: ${label}. Действие не будет запущено.`
+          : "Сейчас недоступно: действие не будет запущено.",
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+function thoughtsButton(label, opts = {}) {
+  const node = el("button", {
+    type: "button",
+    class: "thoughts-btn" + (opts.primary ? " thoughts-btn--primary" : "")
+      + (opts.ghost ? " thoughts-btn--ghost" : ""),
+    ...(!opts.disabled && opts.onClick ? { onclick: opts.onClick } : {}),
+  }, label);
+  if (opts.disabled) node.disabled = true;
+  return node;
+}
+
+/* ---------- #441 PR4c1: the four simple thoughts actions ----------
+   Accept/defer are exactly-once owner commands: the idempotency key is stable
+   per (character, wish, command, authority epoch), and every continuation is
+   guarded by the identity tokens captured at click time. Other/hide are
+   purely local. The own-command button opens the PR4c2 panel below. */
+function thoughtsIntentKey(kind, cid, wishId, epoch) {
+  return `wish-${kind}-${cid}-${wishId}-${epoch}`;
+}
+
+function thoughtsNext() {
+  const offers = thoughtsRuntime.offers;
+  if (!Array.isArray(offers) || offers.length < 2) return;
+  // The render caps the offer list at 3 -- the cycle must cap identically or
+  // the fourth index would show a duplicate of the third rendered offer.
+  const count = Math.min(offers.length, 3);
+  const index = Number.isInteger(thoughtsRuntime.activeIndex)
+    ? thoughtsRuntime.activeIndex : 0;
+  thoughtsRuntime.activeIndex = (Math.min(Math.max(index, 0), count - 1) + 1)
+    % count;
+  thoughtsRender();
+}
+
+function thoughtsHide() {
+  thoughtsRuntime.hidden = true;
+  thoughtsRemoveNode();
+}
+
+/* One accept/defer POST through the shared submission latch. The response
+   applies only while the captured generation/character/epoch/read seq and the
+   wish id still match; an outcome is rendered, never retried automatically.
+   A command failure revalidates with a read (the POST is never replayed). */
+async function thoughtsCommand(kind, offer) {
+  if (!offer || thoughtsRuntime.busy) return;
+  if (!presenceClient.joined) return;
+  const gen = presenceClient.generation;
+  const cid = presenceClient.characterId;
+  const epoch = presenceClient.epoch;
+  const seq = thoughtsRuntime.seq;
+  const wishId = offer.wish_id;
+  if (!cid || epoch == null || wishId == null) return;
+  const key = thoughtsIntentKey(kind, cid, wishId, epoch);
+  const token = beginActionSubmission();
+  if (!token) return;
+  thoughtsRuntime.busy = true;
+  thoughtsRuntime.intentKey = key;
+  thoughtsRender();
+  let revalidate = false;
+  try {
+    const body = { authority_epoch: epoch, idempotency_key: key };
+    if (kind === "accept" && typeof offer.context_revision === "number") {
+      body.context_revision = offer.context_revision;
+    }
+    const r = await api(`/characters/${cid}/wishes/${wishId}/${kind}`,
+      { method: "POST", body });
+    if (!thoughtsCurrent(gen, cid, epoch, seq)) return;
+    if (thoughtsRuntime.intentKey !== key) return;
+    const current = thoughtsRuntime.offers.find(
+      (o) => o && String(o.wish_id) === String(wishId));
+    if (!current) return;
+    if (r && r.wish_id != null && String(r.wish_id) !== String(wishId)) return;
+    if (r && r.status != null) current.status = r.status;
+    // expired/unavailable are terminal outcomes: the state mapping disables
+    // the button and shows the server's own reason -- no retry.
+    if (r && r.status === "unavailable") current.available = false;
+    if (kind === "accept" && r && r.task_id != null) {
+      // The acceptance only queues the task; completion is never claimed.
+      if (taskContinuationCurrent(token)) acceptTask(r, token);
+    }
+  } catch (e) {
+    if (!thoughtsCurrent(gen, cid, epoch, seq)) return;
+    if (thoughtsRuntime.intentKey !== key) return;
+    revalidate = true;
+  } finally {
+    if (thoughtsRuntime.intentKey === key) {
+      thoughtsRuntime.busy = false;
+      thoughtsRuntime.intentKey = null;
+      if (thoughtsCurrent(gen, cid, epoch, seq)) {
+        thoughtsRender();
+        if (revalidate) thoughtsLoad();
+      }
+    }
+    finishActionSubmission(token);
+  }
+}
+
+function thoughtsAccept(offer) { return thoughtsCommand("accept", offer); }
+function thoughtsDefer(offer) { return thoughtsCommand("defer", offer); }
+
+/* ---------- #441 PR4c2: the own-command panel ----------
+   «Своя команда» is the player's own action, never a wish command: the panel
+   posts through the SAME /scene/act adapter (submitSceneAct -- the single
+   call site) with the flag-ON authority extras. The idempotency key is
+   stable per (character, command text, authority epoch), so a retry inside
+   one authority window replays the recorded outcome instead of re-running
+   it. An ambiguous answer renders the server's options and posts nothing
+   until the player picks one; the pick is the SAME command and reuses the
+   key. Every continuation re-checks the captured generation/seq/epoch, and
+   thoughtsReset drops the pending command. */
+
+function thoughtsCommandKey(cid, text, epoch) {
+  const intent = String(text || "").trim().replace(/\s+/g, " ");
+  return `scene-act-${cid}-${epoch}-${intent}`;
+}
+
+/* The own-command authority token: the presence generation, character, epoch
+   and read seq captured at submit time plus the command key. A late
+   /scene/act answer applies only while EVERY token still matches the CURRENT
+   runtime -- thoughtsReset (authority loss) bumps generation and seq and
+   drops the command key, so the answer is dropped with no state write and no
+   follow-up task read. */
+function thoughtsCommandCurrent(token) {
+  return !!token
+    && thoughtsCurrent(token.gen, token.cid, token.epoch, token.seq)
+    && thoughtsRuntime.commandKey === token.key;
+}
+
+function thoughtsCommandFocus() {
+  const input = document.getElementById("thoughts-command-input");
+  if (input && typeof input.focus === "function") input.focus();
+}
+
+function thoughtsCommandOpenPanel() {
+  if (thoughtsRuntime.busy) return;
+  thoughtsRuntime.commandOpen = true;
+  thoughtsRender();
+  thoughtsCommandFocus();
+}
+
+function thoughtsCommandClosePanel() {
+  if (thoughtsRuntime.busy) return;
+  thoughtsRuntime.commandOpen = false;
+  thoughtsRuntime.commandOptions = [];
+  thoughtsRuntime.commandDetail = "";
+  thoughtsRuntime.commandKey = null;
+  thoughtsRuntime.commandText = "";
+  thoughtsRender();
+}
+
+/* Ground the server's option into the pending command: keep the phrase the
+   player typed and swap the mention for the option's full name. The mention
+   starts at the first draft token sharing a >=4-char prefix with an option
+   token (the server's own name-matching rule); without one the option is
+   appended and the server stays the judge. */
+function thoughtsGroundedCommand(option) {
+  const opt = String(option || "").trim();
+  const original = String(thoughtsRuntime.commandText
+    || thoughtsRuntime.commandDraft || "").trim();
+  if (!opt) return original;
+  if (!original) return opt;
+  const draft = original.split(/\s+/);
+  const optTokens = opt.toLowerCase().split(/\s+/).filter((t) => t.length >= 4);
+  let cut = -1;
+  for (let i = 0; i < draft.length && cut < 0; i += 1) {
+    const tok = draft[i].toLowerCase();
+    if (tok.length < 4) continue;
+    if (optTokens.some((t) => t.startsWith(tok) || tok.startsWith(t))) cut = i;
+  }
+  if (cut < 0) return `${original} ${opt}`;
+  return [...draft.slice(0, cut), opt].join(" ");
+}
+
+/* Apply a command answer to the panel state: ambiguity keeps the key and
+   renders the options; any settled answer retires the key; a success clears
+   the draft. The authority token is re-checked HERE too: a late answer after
+   an authority loss settles nothing. */
+function thoughtsCommandApply(response, token) {
+  if (!response) return;  // no answer (latch busy / stale) -- nothing settles
+  if (token && !thoughtsCommandCurrent(token)) return;  // authority lost -- drop
+  if (response.ok === false && response.reason === "ambiguous") {
+    thoughtsRuntime.commandDetail = typeof response.detail === "string"
+      ? response.detail : "";
+    thoughtsRuntime.commandOptions = Array.isArray(response.options)
+      ? response.options.map(String) : [];
+    return;
+  }
+  thoughtsRuntime.commandOptions = [];
+  thoughtsRuntime.commandKey = null;
+  if (response.ok === false) {
+    thoughtsRuntime.commandDetail = typeof response.detail === "string"
+      ? response.detail : "Команда не выполнена.";
+    return;
+  }
+  thoughtsRuntime.commandDraft = "";
+  thoughtsRuntime.commandText = "";
+  thoughtsRuntime.commandDetail = "Команда отправлена.";
+}
+
+/* One own-command POST through submitSceneAct (the shared latch lives
+   there). The answer applies only while the captured authority token
+   (generation/character/epoch/seq/key) still matches; an outcome is
+   rendered, never retried automatically. */
+async function thoughtsOwnCommand(text, key) {
+  if (thoughtsRuntime.busy) return;
+  if (!presenceClient.joined) return;
+  const gen = presenceClient.generation;
+  const cid = presenceClient.characterId;
+  const epoch = presenceClient.epoch;
+  const seq = thoughtsRuntime.seq;
+  if (!cid || epoch == null) return;
+  const command = String(text || "").trim();
+  if (!command) return;
+  const token = { gen, cid, epoch, seq, key };
+  thoughtsRuntime.busy = true;
+  thoughtsRuntime.intentKey = key;
+  thoughtsRuntime.commandText = command;
+  thoughtsRuntime.commandKey = key;
+  thoughtsRuntime.commandOptions = [];
+  thoughtsRuntime.commandDetail = "";
+  thoughtsRender();
+  let response = null;
+  try {
+    response = await submitSceneAct(false, command, {
+      expected_epoch: epoch, idempotency_key: key,
+      // submitSceneAct commits the scene result and accepts the task before
+      // returning -- it must see the same authority token we re-check below.
+      current: () => thoughtsCommandCurrent(token),
+    });
+  } finally {
+    if (thoughtsRuntime.intentKey === key) {
+      const current = thoughtsCommandCurrent(token);
+      thoughtsRuntime.busy = false;
+      thoughtsRuntime.intentKey = null;
+      if (current) {
+        thoughtsCommandApply(response, token);
+        thoughtsRender();
+      } else {
+        thoughtsRuntime.commandKey = null;
+      }
+    }
+  }
+}
+
+function thoughtsCommandSubmit() {
+  if (thoughtsRuntime.busy) return;
+  if (!presenceClient.joined) return;
+  const cid = presenceClient.characterId;
+  const epoch = presenceClient.epoch;
+  if (!cid || epoch == null) return;
+  const text = String(thoughtsRuntime.commandDraft || "").trim();
+  if (!text) return;
+  // A retry of the same text in the same authority window reuses the key;
+  // an edited text mints a fresh one.
+  const key = thoughtsRuntime.commandKey && thoughtsRuntime.commandText === text
+    ? thoughtsRuntime.commandKey
+    : thoughtsCommandKey(cid, text, epoch);
+  thoughtsOwnCommand(text, key);
+}
+
+function thoughtsCommandChoose(option) {
+  if (thoughtsRuntime.busy) return;
+  if (!presenceClient.joined) return;
+  const cid = presenceClient.characterId;
+  const epoch = presenceClient.epoch;
+  if (!cid || epoch == null) return;
+  const text = thoughtsGroundedCommand(option);
+  if (!text) return;
+  // The pick resolves the SAME pending command: reuse its key.
+  const key = thoughtsRuntime.commandKey
+    || thoughtsCommandKey(cid, text, epoch);
+  thoughtsOwnCommand(text, key);
+}
+
+/* The own-command panel body: the draft input, the confirm, the last server
+   detail line and (after an ambiguous answer) one button per server option.
+   Built from runtime state only -- the draft survives a bubble rebuild
+   because the input's value comes from thoughtsRuntime.commandDraft. */
+function thoughtsCommandPanel() {
+  const busy = thoughtsRuntime.busy;
+  const options = Array.isArray(thoughtsRuntime.commandOptions)
+    ? thoughtsRuntime.commandOptions : [];
+  const detail = typeof thoughtsRuntime.commandDetail === "string"
+    ? thoughtsRuntime.commandDetail.trim() : "";
+  const go = el("button", {
+    id: "thoughts-command-go", type: "button",
+    class: "thoughts-btn thoughts-btn--primary",
+    ...(busy ? {} : { onclick: () => thoughtsCommandSubmit() }),
+  }, "Отправить");
+  if (busy) go.disabled = true;
+  return el("div", { class: "thoughts-command" },
+    el("input", {
+      id: "thoughts-command-input", type: "text",
+      value: thoughtsRuntime.commandDraft || "",
+      placeholder: "Например: осмотреться во дворе",
+      "aria-label": "Своя команда",
+      oninput: (ev) => { thoughtsRuntime.commandDraft = ev.target.value; },
+      // #327: OS key auto-repeat must not re-send.
+      onkeydown: (ev) => {
+        if (ev.key === "Enter" && !ev.repeat) thoughtsCommandSubmit();
+      },
+    }),
+    go,
+    detail ? el("p", { class: "thoughts-status", role: "status" }, detail) : null,
+    ...options.map((option) => thoughtsButton(String(option), {
+      disabled: busy,
+      onClick: busy ? null : () => thoughtsCommandChoose(option),
+    })),
+    thoughtsButton("Закрыть", {
+      ghost: true, disabled: busy,
+      onClick: busy ? null : thoughtsCommandClosePanel,
+    }));
+}
+
+
+/* The simple buttons, in the canonical order: Согласиться, Не сейчас,
+   Другая мысль, Скрыть, Своя команда (opens the own-command panel). */
+function thoughtsActions(model) {
+  const state = model.state;
+  const offer = model.offer;
+  const other = model.count > 1
+    ? [thoughtsButton("Другая мысль", { onClick: thoughtsNext })] : [];
+  const hide = () => thoughtsButton("Скрыть", { onClick: thoughtsHide });
+  const accept = (disabled) => thoughtsButton("Согласиться", {
+    primary: true, disabled,
+    onClick: disabled ? null : () => thoughtsAccept(offer),
+  });
+  const defer = (disabled) => thoughtsButton("Не сейчас", {
+    disabled,
+    onClick: disabled ? null : () => thoughtsDefer(offer),
+  });
+  switch (state) {
+    case "pending":
+      return [accept(true), defer(true)];
+    case "accepted":
+      return [hide()];
+    case "unavailable":
+    case "stale":
+      return [accept(true), ...other, hide()];
+    case "deferred":
+      return [...other, hide()];
+    case "failed":
+      return [defer(false), ...other, hide()];
+    case "disconnected":
+      return [hide()];
+    default:
+      return [accept(false), defer(false), ...other,
+        thoughtsButton("Своя команда", {
+          ghost: true, onClick: thoughtsCommandOpenPanel,
+        })];
+  }
+}
+
+function thoughtsModel() {
+  if (thoughtsRuntime.state === "disconnected") {
+    return { state: "disconnected", offer: null, index: 0, count: 0,
+      now: thoughtsGameNow(), loading: false };
+  }
+  const offers = Array.isArray(thoughtsRuntime.offers)
+    ? thoughtsRuntime.offers.slice(0, 3) : [];  // server caps at 3; never grow
+  if (!offers.length) return null;
+  const wanted = Number.isInteger(thoughtsRuntime.activeIndex)
+    ? thoughtsRuntime.activeIndex : 0;
+  const index = Math.min(Math.max(wanted, 0), offers.length - 1);
+  const offer = offers[index];
+  const now = thoughtsGameNow();
+  return { state: thoughtsOfferState(offer, now), offer, index,
+    count: offers.length, now, loading: thoughtsRuntime.state === "loading" };
+}
+
+function thoughtsBuildNode(model, marker) {
+  const classes = ["thoughts-bubble",
+    marker ? "thoughts-bubble--marker" : "thoughts-bubble--hud"];
+  // World view has no topbar: the fallback is a pill, not a second bar.
+  if (!marker && thoughtsInWorldView()) classes.push("thoughts-pill");
+  classes.push("thoughts-bubble--" + model.state);
+  const meta = [
+    model.loading ? "обновляю…" : "",
+    thoughtsTtlText(model.offer, model.now),
+    model.count > 1 ? `${model.index + 1} из ${model.count}` : "",
+  ].filter(Boolean).join(" · ");
+  const text = model.offer && typeof model.offer.source_text === "string"
+    ? model.offer.source_text.trim() : "";
+  const reason = model.offer && typeof model.offer.reason === "string"
+    ? model.offer.reason.trim() : "";
+  const status = thoughtsStatus(model.state, model.offer);
+  const statusNode = status ? el("p", {
+    class: "thoughts-status thoughts-status--" + status.tone,
+    role: status.tone === "bad" ? "alert" : "status",
+    ...(status.reason ? { "data-reason": status.reason } : {}),
+  }, status.text) : null;
+  return el("section", {
+    id: "thoughts-bubble",
+    class: classes.join(" "),
+    "aria-label": "Мысли героя",
+    "data-thoughts-state": model.state,
+  },
+    el("header", { class: "thoughts-head" },
+      el("span", { class: "thoughts-title" }, svgIcon(ICON_THOUGHT), "Мысль"),
+      meta ? el("span", { class: "thoughts-meta" }, meta) : null),
+    text ? el("p", { class: "thoughts-text" }, text) : null,
+    reason ? el("p", { class: "thoughts-reason" }, el("b", {}, "Почему: "), reason) : null,
+    statusNode,
+    el("div", { class: "thoughts-actions" },
+      ...thoughtsActions(model)),
+    thoughtsRuntime.commandOpen ? thoughtsCommandPanel() : null);
+}
+
+function thoughtsInWorldView() {
+  return !!document.querySelector(".world-shell");
+}
+
+/* Fallback HUD clears the world nav pill; measured at render time (no new
+   media query), with the desktop-safe default when layout is unreadable. */
+function thoughtsHudBottom() {
+  const pill = document.querySelector(".world-pill");
+  if (!pill || typeof pill.getBoundingClientRect !== "function") return 96;
+  const box = pill.getBoundingClientRect();
+  return box && box.height ? Math.round(box.height + 24) : 96;
+}
+
+/* Exactly one bubble in the DOM: drop the tracked node, release its marker,
+   and sweep any copy orphaned by a host rebuild. */
+function thoughtsRemoveNode() {
+  if (thoughtsDom.marker) {
+    thoughtsDom.marker.classList.remove("thoughts-anchored");
+    thoughtsDom.marker = null;
+  }
+  if (thoughtsDom.node) {
+    thoughtsDom.node.remove();
+    thoughtsDom.node = null;
+  }
+  for (const node of document.querySelectorAll(".thoughts-bubble")) node.remove();
+}
+
+/* Keep the marker-anchored bubble inside the map card: clamp horizontally,
+   flip below when the marker is too close to the top edge. Measured only when
+   the environment really has layout (the vm harness has none). */
+function thoughtsPlaceMarkerBubble(node, marker) {
+  if (typeof marker.getBoundingClientRect !== "function") return;
+  const card = marker.closest ? marker.closest(".map-card") : null;
+  if (!card || typeof card.getBoundingClientRect !== "function") return;
+  const markerBox = marker.getBoundingClientRect();
+  const cardBox = card.getBoundingClientRect();
+  if (!markerBox.width || !cardBox.width) return;
+  const width = node.offsetWidth || 0;
+  if (width) {
+    const pad = 8;
+    const center = markerBox.left + markerBox.width / 2 - cardBox.left;
+    const clamped = Math.max(width / 2 + pad,
+      Math.min(cardBox.width - width / 2 - pad, center));
+    const shift = Math.round(clamped - center);
+    if (shift) node.style.left = `calc(50% + ${shift}px)`;
+  }
+  const height = node.offsetHeight || 0;
+  node.classList.toggle("thoughts-below",
+    height > 0 && markerBox.top - cardBox.top < height + 24);
+}
+
+/* #441 PR4c2: the poll rebuild replaces the whole bubble, so the focused
+   control (typically the command input) and its caret are captured first and
+   restored onto the fresh node. Anything without an id is not restorable. */
+function thoughtsFocusSnapshot() {
+  const active = document.activeElement;
+  if (!active || !active.id) return null;
+  const snap = { id: String(active.id), start: null, end: null };
+  if (typeof active.selectionStart === "number") {
+    snap.start = active.selectionStart;
+    snap.end = typeof active.selectionEnd === "number"
+      ? active.selectionEnd : active.selectionStart;
+  }
+  return snap;
+}
+
+function thoughtsRestoreFocus(snap) {
+  if (!snap) return;
+  const node = document.getElementById(snap.id);
+  if (!node || node.disabled || typeof node.focus !== "function") return;
+  node.focus();
+  if (snap.start != null && typeof node.setSelectionRange === "function") {
+    try { node.setSelectionRange(snap.start, snap.end); } catch (e) { /* no caret */ }
+  }
+}
+
+function thoughtsRender() {
+  // #441 PR4c2: «Скрыть» parks the bubble for the rest of the presence
+  // session -- a poll-driven revalidation updates state but never repaints
+  // the bubble back; only a fresh acquisition (presenceJoin) clears hidden.
+  if (thoughtsRuntime.hidden) { thoughtsRemoveNode(); return; }
+  const model = thoughtsModel();
+  if (!model) { thoughtsRemoveNode(); return; }
+  const marker = document.getElementById("player-marker");
+  // Capture before the old bubble is dropped; restore after the fresh one is
+  // mounted (a map-poll rebuild must never steal the caret mid-typing).
+  const focus = thoughtsFocusSnapshot();
+  const node = thoughtsBuildNode(model, marker);
+  thoughtsRemoveNode();
+  if (marker) {
+    thoughtsDom.marker = marker;
+    marker.classList.add("thoughts-anchored");
+    marker.append(node);
+    thoughtsPlaceMarkerBubble(node, marker);
+  } else {
+    document.body.append(node);
+    if (thoughtsInWorldView()) node.style.bottom = thoughtsHudBottom() + "px";
+  }
+  thoughtsDom.node = node;
+  thoughtsRestoreFocus(focus);
 }
 
 /* ---------- chat (§77, #88 Dialogue alpha) ---------- */
