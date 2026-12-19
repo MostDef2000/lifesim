@@ -4419,6 +4419,142 @@ body:has(.profile-shell) .topbar .tabs button,
   min-width: 44px;
 }
 
+/* ---------- #441 PR4b: thoughts bubble ----------
+   One semantic bubble for the current thought: anchored inside
+   #player-marker on the living map, or a compact HUD pill when no marker is
+   mounted. Warm tokens only, each with its fallback; no new token, and no
+   animation/transition at all — the existing reduced-motion policy therefore
+   has nothing to disable here (no new media query). Text never drops below
+   11px and every button keeps the 44px touch minimum. Inserted BEFORE the
+   #175 conn-banner block: the append-only tail convention pins
+   .conn-banner.hidden as the file's last rule. */
+.thoughts-bubble {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(280px, 64vw);
+  padding: 10px 12px;
+  border: 1px solid var(--w-warm-line, rgba(134, 85, 30, 0.45));
+  border-radius: 12px;
+  background: var(--w-panel, #FFF9EF);
+  color: var(--w-text, #30271F);
+  box-shadow: var(--w-shadow-soft, 0 2px 8px rgba(48, 39, 31, 0.14));
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  /* .anchor.player sets pointer-events: none on the marker; the bubble and
+     its buttons must still be operable. */
+  pointer-events: auto;
+  cursor: default;
+}
+/* Fallback HUD: fixed pill above the world nav pill. JS writes the measured
+   bottom inline when the world view is mounted; 96px is the desktop-safe
+   default. */
+.thoughts-bubble--hud {
+  position: fixed;
+  left: 50%;
+  bottom: 96px;
+  transform: translateX(-50%);
+  width: min(340px, calc(100vw - 32px));
+  z-index: 9;
+}
+.thoughts-pill { padding: 8px 10px; }
+/* Flip below the marker when it sits too close to the map card's top edge
+   (toggled by thoughtsPlaceMarkerBubble after measuring). */
+.thoughts-bubble--marker.thoughts-below {
+  top: calc(100% + 10px);
+  bottom: auto;
+}
+.thoughts-bubble--pending,
+.thoughts-bubble--stale,
+.thoughts-bubble--deferred {
+  border-color: var(--w-warning, #805316);
+}
+.thoughts-bubble--accepted { border-color: var(--w-success, #42613E); }
+.thoughts-bubble--failed,
+.thoughts-bubble--disconnected,
+.thoughts-bubble--unavailable {
+  border-color: var(--w-critical, #A13D32);
+}
+.thoughts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+.thoughts-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--w-accent, #86551E);
+}
+.thoughts-title svg { width: 14px; height: 14px; flex: 0 0 auto; }
+.thoughts-meta {
+  color: var(--w-dim, #69594C);
+  font-size: 11px;
+  text-align: right;
+}
+.thoughts-text {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.thoughts-reason,
+.thoughts-status {
+  margin: 0;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.thoughts-reason { color: var(--w-dim, #69594C); }
+.thoughts-status--warn { color: var(--w-warning, #805316); }
+.thoughts-status--ok { color: var(--w-success, #42613E); }
+.thoughts-status--bad { color: var(--w-critical, #A13D32); }
+.thoughts-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+/* The own-command panel is the same touch surface: the draft input (AT name
+   «Своя команда») and its buttons keep the 44px minimum as well. */
+.thoughts-actions button,
+.thoughts-command input,
+.thoughts-command button {
+  min-width: 44px;
+  min-height: 44px;
+}
+.thoughts-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--w-warm-line, rgba(134, 85, 30, 0.45));
+  border-radius: 8px;
+  background: transparent;
+  color: var(--w-text, #30271F);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.thoughts-btn--primary {
+  border-color: var(--w-accent, #86551E);
+  background: var(--w-accent, #86551E);
+  color: var(--w-warm-ink, #FFF9EF);
+}
+.thoughts-btn--ghost { border-style: dashed; }
+.thoughts-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.thoughts-btn:focus-visible {
+  outline: 3px solid var(--w-accent, #86551E);
+  outline-offset: 2px;
+}
+.thoughts-btn--primary:focus-visible { outline-color: var(--w-text, #30271F); }
+
 /* #175: connection banner — persistent offline signal driven by consecutive
    pollEvents failures (WS close is routine on navigation, never drives it).
    Warm-warn family on the dark panel bg; fixed top-center, below nothing —

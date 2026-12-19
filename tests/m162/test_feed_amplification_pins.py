@@ -252,10 +252,11 @@ def test_regression_byte_pins_of_b3_survive():
     # #303: +1 — the scene-act catch persistent line localizes refusals
     assert JS.count("AUTONOMOUS_HINT") == 9
     assert JS.count("isAutonomousRefusal") == 7  # #303: +1 same-catch persistent-line hint
-    # m158 oracle pins `sceneActDraft == 7` (6× S.sceneActDraft + 1× init
-    # field); the bare-S count itself is 6 — #175 added the oninput capture
+    # Before #441 PR4, m158 pinned 7 (6× S.sceneActDraft + 1× init
+    # field). #175 added the oninput capture
     # (draft saved on every keystroke, not only on submit), #304 added the
     # session-teardown clear in resetGameUiContext. See module
     # docstring for the pre-#175 counts.
-    assert JS.count("sceneActDraft") == 7
-    assert JS.count("S.sceneActDraft") == 6
+    # #441 PR4: the own-command adapter comment adds one S.sceneActDraft to both counts.
+    assert JS.count("sceneActDraft") == 8
+    assert JS.count("S.sceneActDraft") == 7
