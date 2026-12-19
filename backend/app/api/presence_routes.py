@@ -6,15 +6,19 @@ stays byte-equivalent. The router copies ``current_user``/``db`` from
 ``app.state`` (assigned in ``create_app`` before registration).
 
 Routes:
-- ``POST /presence/join`` — body ``{character_id, client_instance_id}`` ONLY
-  (never owner/generation — both are derived from the authenticated user).
-  Join is the entry point that CREATES the lease, so it must NOT gate on
-  ``arbiter.validate_authority`` (which fails closed with
+- ``POST /presence/join`` — body ``{character_id, client_instance_id}`` plus
+  the OPTIONAL ``return_summary: bool = False`` flag (never
+  owner/generation/cursor — all are derived server-side from the
+  authenticated user). Join is the entry point that CREATES the lease, so it
+  must NOT gate on ``arbiter.validate_authority`` (which fails closed with
   ``PRESENCE_UNAVAILABLE`` when there is no live PRESENT lease). It re-reads
   the live user + owned character under the write lock, reads the published
   runtime generation (fail-closed 503 when absent) and calls
   ``lease.join`` with the published ``runtime_generation`` and the LIVE user
-  ``session_generation``. Returns ``{"authority_epoch": <row.epoch>, ...}``.
+  ``session_generation``. Returns ``{"authority_epoch": <row.epoch>, ...}``;
+  with the flag ON it additionally carries ``return_summary`` (read-only
+  projection, #441 PR3) only for the acquiring ABSENT->PRESENT transition and
+  only after the commit succeeded.
 - ``POST /presence/heartbeat`` / ``POST /presence/leave`` — body adds
   ``authority_epoch``. Same auth pattern; ``arbiter.validate_authority``
   (stale → 409 ``PRESENCE_STALE`` via the global ``PresenceError`` handler),
@@ -45,7 +49,7 @@ def register_presence_routes(app, settings: Settings, session_factory: sessionma
 
     from app.actions import arbiter
     from app.db.models import Character, PresenceRuntimeState, User, WorldClock
-    from app.presence import lease
+    from app.presence import lease, return_summary
     from app.presence.lease import PresenceError
 
     current_user = app.state.current_user
@@ -56,9 +60,12 @@ def register_presence_routes(app, settings: Settings, session_factory: sessionma
     class JoinIn(BaseModel):
         # Body carries ONLY the character + the client instance. Owner and
         # session generation are NEVER client-supplied — they are derived
-        # from the authenticated user under the write lock.
+        # from the authenticated user under the write lock. The optional
+        # projection flag is a boolean, never a cursor: #441 PR3 computes the
+        # return summary server-side from committed journal events.
         character_id: str
         client_instance_id: str
+        return_summary: bool = False
 
     class AuthorityIn(BaseModel):
         # Heartbeat/leave add the caller's current authority epoch (the
@@ -139,16 +146,30 @@ def register_presence_routes(app, settings: Settings, session_factory: sessionma
     ):
         """Acquire/extend the owner's lease. Creates the presence row on the
         first join; never gates on ``validate_authority`` (join IS the entry
-        point that makes a PRESENT lease exist)."""
+        point that makes a PRESENT lease exist).
+
+        With the optional ``return_summary`` flag the #441 PR3 projection is
+        computed INSIDE the serialized transaction right after ``lease.join``
+        journalled its event (read-only), but it is attached to the response
+        only after the single commit succeeds. Only the acquiring
+        ABSENT->PRESENT transition yields a summary; a reconnect/session
+        fence gets no field (at-most-once)."""
         # The shared request session already has a read transaction from
         # current_user; serialized() requires a fresh session, so drop it
         # first (the /build route's established pattern).
         session.rollback()
         with lease.serialized(session):
             live_user = _live_user(session, user.id)
-            _owned_character(session, live_user, body.character_id)
+            character = _owned_character(session, live_user, body.character_id)
             runtime_generation = _published_generation(session)
             game_timestamp, event_cursor = _game_boundary(session)
+            # Watermark before join: rows appended by join are the only ones
+            # the projection may treat as "just recorded" (at-most-once).
+            prior_event_id = (
+                return_summary.latest_event_id(session, character.id)
+                if body.return_summary
+                else 0
+            )
             result = lease.join(
                 session,
                 world_id=settings.world.world_id,
@@ -160,8 +181,37 @@ def register_presence_routes(app, settings: Settings, session_factory: sessionma
                 game_timestamp=game_timestamp,
                 event_cursor=event_cursor,
             )
-        session.commit()
-        return {"authority_epoch": result["epoch"], **result}
+            summary = None
+            if body.return_summary:
+                join_event, loss_event = return_summary.acquiring_events(
+                    session,
+                    character_id=character.id,
+                    after_event_id=prior_event_id,
+                    epoch=result["epoch"],
+                )
+                if join_event is not None:
+                    summary = return_summary.build_return_summary(
+                        session,
+                        character=character,
+                        world_id=settings.world.world_id,
+                        loss_event=loss_event,
+                        join_event=join_event,
+                        game_timestamp=game_timestamp,
+                        settings=settings,
+                    )
+        try:
+            session.commit()
+        except Exception:
+            # A failed commit (e.g. a deferred constraint) leaves the pooled
+            # request session holding uncommitted presence/epoch/event state;
+            # roll it back so no later request can observe authority that
+            # never committed. The error still propagates (500, no summary).
+            session.rollback()
+            raise
+        payload = {"authority_epoch": result["epoch"], **result}
+        if summary is not None:
+            payload["return_summary"] = summary
+        return payload
 
     @router.post("/presence/heartbeat")
     def presence_heartbeat(
