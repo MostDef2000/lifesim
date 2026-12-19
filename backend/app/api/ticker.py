@@ -41,6 +41,32 @@ _TICK_LOCK_FD = None
 # successful tick path (pause / sub-minute no-ops must stay commit-free).
 _STEPPED_INFO = "ticker.step_world_live_in_session.stepped"
 
+# session.info marker set by the tick's expiry-first presence sweep (C2a,
+# #441) lives on app.presence.lease.PRESENCE_MUTATED_INFO: the lease service
+# marks it whenever it mutates a presence row OR participant, so the legacy
+# wrapper commits that mutation even when the tick itself is paused or earns
+# no whole game minute. The marker is popped by step_world_live.
+
+
+class _FixedPresenceClock:
+    """``PresenceClock``-shaped source pinned to the tick's authority instant.
+
+    One serialized tick transaction takes ONE UTC reading; every presence
+    decision inside it (expiry sweep, pause check, simulation presence) reads
+    this fixed value, so no decision can straddle a lease TTL boundary.
+    """
+
+    def __init__(self, now_utc: float) -> None:
+        self._now_utc = float(now_utc)
+
+    def now_utc(self) -> float:
+        return self._now_utc
+
+    def monotonic_now(self) -> float:
+        # Constant, never decreasing: a single transaction has no ordering
+        # between two readings that a monotonic guard would need to preserve.
+        return 0.0
+
 
 def _live_presence_holds(session) -> bool:
     """#399 PR4 A3b (C3): any live PRESENT lease in this world?
@@ -48,12 +74,22 @@ def _live_presence_holds(session) -> bool:
     Live means PRESENT with a real-time TTL in the future of the presence
     clock (the same clock the lease service uses). Read-only; the caller
     owns the transaction.
+
+    C2a (#441): inside a live tick the driver pins ONE UTC authority instant
+    on ``session.info`` -- this check reads it instead of sampling again, so
+    the pause decision uses the same instant as the expiry sweep. Outside a
+    tick the key is absent and the real clock is used.
     """
     from app.actions import arbiter
     from app.db.models import CharacterPresence
     from app.presence import lease as presence_lease
 
-    now = arbiter.utc_now(None)
+    authority_now = session.info.get(presence_lease.AUTHORITY_NOW_INFO)
+    now = (
+        float(authority_now)
+        if authority_now is not None
+        else arbiter.utc_now(None)
+    )
     return (
         session.query(CharacterPresence)
         .filter(
@@ -112,11 +148,34 @@ def step_world_live_in_session(session, settings, carry: float) -> float:
     serializes the call owns the single transaction and commit.
     Engine.step runs with ``commit_interval=False`` so the persistence
     interval does not commit from inside the step.
+
+    C2a (#441): with ``presence_authority_enabled`` and a published runtime
+    generation, ONE UTC instant is taken at the top of the serialized
+    transaction and pinned on ``session.info``. The expiry sweep, the pause
+    decision and every simulation presence decision in this tick read that
+    same instant -- never a second sample. The expiry sweep runs BEFORE the
+    pause check and BEFORE Engine.step, so an expired lease is recorded
+    before any effect it newly permits; the wrapper commits it even when the
+    tick itself is paused or too short. Without a published generation there
+    is no authority to fence with: the sweep is skipped (no fabricated
+    generation, no expiry boundary written) and the legacy pause/step path
+    runs on the real clock as before.
     """
+    from app.actions import arbiter
+    from app.db.models import PresenceRuntimeState
     from app.db.models import WorldClock as WorldClockModel
+    from app.presence import lease as presence_lease
     from app.simulation.engine import Engine, TickScheduler, WorldClock
 
     world_id = settings.world.world_id
+    authority_clock = None
+    runtime = None
+    if settings.world.presence_authority_enabled:
+        runtime = session.get(PresenceRuntimeState, 1)
+        if runtime is not None:
+            authority_now = float(arbiter.utc_now(None))
+            session.info[presence_lease.AUTHORITY_NOW_INFO] = authority_now
+            authority_clock = _FixedPresenceClock(authority_now)
     row = (
         session.query(WorldClockModel)
         .filter_by(world_id=world_id)
@@ -124,6 +183,19 @@ def step_world_live_in_session(session, settings, carry: float) -> float:
     )
     if row is None:
         return carry
+    if authority_clock is not None:
+        # Expiry-first: record the real-time sweep at boundary G in THIS
+        # transaction before any effect it newly permits (the pause bypass)
+        # and before Engine.step.
+        expired = presence_lease.expire(
+            session,
+            runtime_generation=runtime.generation,
+            game_timestamp=int(row.game_timestamp),
+            event_cursor=presence_lease.journal_cursor(session, world_id),
+            clock=authority_clock,
+        )
+        if expired:
+            session.info[presence_lease.PRESENCE_MUTATED_INFO] = True
     if bool(row.is_paused):
         # #399 PR4 A3b (C3/A02/A09): under presence authority the pause only
         # holds while a live PRESENT lease exists (real-time TTL). After the
@@ -165,7 +237,9 @@ def step_world_live(session_factory, settings, carry: float) -> float:
 
     Legacy wrapper: opens the session, runs step_world_live_in_session and
     commits exactly once on the successful tick path (pause / sub-minute
-    no-ops commit nothing).
+    no-ops commit nothing) -- or when the tick's expiry-first presence sweep
+    mutated rows (C2a, #441), so a paused / no-step tick still records an
+    expired lease. One commit at most, never two.
 
     #399 PR4 A3a: with ``presence_authority_enabled`` ON the tick takes
     SQLite's write lock (``BEGIN IMMEDIATE``) BEFORE its first read, so the
@@ -179,9 +253,14 @@ def step_world_live(session_factory, settings, carry: float) -> float:
 
             with presence_lease.serialized(session):
                 result = step_world_live_in_session(session, settings, carry)
+            presence_mutated = session.info.pop(
+                presence_lease.PRESENCE_MUTATED_INFO, False
+            )
         else:
             result = step_world_live_in_session(session, settings, carry)
-        if session.info.pop(_STEPPED_INFO, False):
+            presence_mutated = False
+        stepped = session.info.pop(_STEPPED_INFO, False)
+        if stepped or presence_mutated:
             session.commit()
         return result
 
@@ -271,12 +350,18 @@ def _publish_runtime_generation(settings, session_factory) -> str:
                 )
             ]
             for old_generation in prior_generations:
+                # The journal cursor is world-scoped: pass None so every
+                # invalidated row records its OWN world's watermark. The
+                # alternative -- restricting the sweep to the configured
+                # world -- would leave stale-generation rows in other worlds
+                # un-fenced, so the per-row cursor is the choice that keeps
+                # the existing generation-fencing semantics intact.
                 presence_lease.invalidate_runtime(
                     session,
                     old_generation=old_generation,
                     new_generation=new_generation,
                     game_timestamp=game_timestamp,
-                    event_cursor=game_timestamp // 10,
+                    event_cursor=None,
                 )
         session.commit()
     return new_generation

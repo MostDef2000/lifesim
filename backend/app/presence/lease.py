@@ -24,7 +24,7 @@ import time
 from contextlib import contextmanager
 from typing import Any, Protocol
 
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -33,6 +33,7 @@ from app.db.models import (
     CharacterPresence,
     CharacterPresenceEvent,
     CharacterPresenceParticipant,
+    WorldEvent,
 )
 
 # 032 §4.1 defaults: UI beats every 10 s, a lease lives 45 s from the last
@@ -51,6 +52,42 @@ STATE_NPC = "NPC"
 STATE_ABSENT = "ABSENT"
 STATE_PRESENT = "PRESENT"
 STATE_UNAVAILABLE = "UNAVAILABLE"
+
+# Version marker for journal-derived presence event cursors. Legacy rows carry
+# a game-time-derived value (unflagged, v1); new boundaries carry the
+# world-scoped WorldEvent watermark under this high bit (v2). No migration and
+# no legacy-row rewrite: decode_journal_cursor() tells the two apart.
+JOURNAL_CURSOR_FLAG = 1 << 60
+
+# session.info key carrying the ONE transaction-scoped UTC authority instant of
+# a live tick (C2a, #441). Every presence decision inside that serialized
+# transaction -- expiry sweep, pause check, simulation presence -- reads this
+# value instead of sampling the wall clock again; outside a tick the key is
+# absent and callers fall back to the real clock.
+AUTHORITY_NOW_INFO = "presence_authority_now"
+
+# session.info marker set by expire() whenever it actually mutated a presence
+# row or participant (C2a, #441). The tick wrapper commits on this marker even
+# when expire() returns no PRESENT row (orphan participants only), so a closed
+# participant is never left unrecorded. Callers own the commit.
+PRESENCE_MUTATED_INFO = "presence_mutated"
+
+# Every reason this service writes when a PRESENT interval ends: expire,
+# owner leave, system revocations (logout/disable/death) and runtime
+# invalidation (restart or generation mismatch). The target is ABSENT except
+# for death, which revokes to UNAVAILABLE because the character is already
+# dead. A v2-flagged journal event with one of these reasons is verified
+# evidence that a PRESENT interval ended at its game timestamp (C2b, #441).
+# Legacy v1 rows prove nothing.
+PRESENT_LOSS_REASONS = (
+    "expire",
+    "leave",
+    "logout",
+    "disable",
+    "death",
+    "runtime_invalidated",
+    "runtime_generation_mismatch",
+)
 
 
 class PresenceError(Exception):
@@ -117,6 +154,42 @@ def _now(clock: PresenceClock | None) -> float:
     return _validated_utc(source.now_utc(), "UTC clock is unusable")
 
 
+class FixedClock:
+    """``PresenceClock`` pinned to one already-sampled UTC instant (C2a, #441)."""
+
+    def __init__(self, now_utc: float) -> None:
+        self._now_utc = float(now_utc)
+
+    def now_utc(self) -> float:
+        return self._now_utc
+
+    def monotonic_now(self) -> float:
+        # Constant, never decreasing: no ordering exists between readings of
+        # one instant, so the backwards-clock guard has nothing to compare.
+        return 0.0
+
+
+def _session_clock(
+    session: Session, clock: PresenceClock | None
+) -> PresenceClock | None:
+    """Pin the tick's authority instant when the caller supplied no clock.
+
+    Inside a live tick the driver samples UTC exactly once and stores it on
+    ``session.info``; a presence write reached from another phase (death
+    revocation from the health phase) must reuse that instant instead of
+    sampling the wall clock again. Outside a tick the key is absent and the
+    caller's clock -- or the default clock -- is unchanged.
+    """
+    if clock is not None:
+        return clock
+    authority_now = session.info.get(AUTHORITY_NOW_INFO)
+    if authority_now is None:
+        return None
+    return FixedClock(
+        _validated_utc(authority_now, "authority instant is unusable")
+    )
+
+
 @contextmanager
 def serialized(session: Session):
     """Take SQLite's write lock before the first read; never commit inside.
@@ -137,6 +210,37 @@ def serialized(session: Session):
     except BaseException:
         session.rollback()
         raise
+
+
+def journal_cursor(session: Session, world_id: str) -> int:
+    """Versioned world-scoped journal watermark at the caller's boundary.
+
+    Returns ``JOURNAL_CURSOR_FLAG | COALESCE(MAX(WorldEvent.id), 0)`` for
+    ``world_id``. Must be called INSIDE the caller's serialized transaction:
+    AUTOINCREMENT ids are never reused, so the max committed event id of this
+    world is a stable upper bound for "already in the journal" and excludes
+    events appended later by the same transaction. ``no_autoflush`` keeps
+    pending caller writes out of the query.
+    """
+    with session.no_autoflush:
+        watermark = (
+            session.query(func.max(WorldEvent.id))
+            .filter(WorldEvent.world_id == world_id)
+            .scalar()
+        )
+    return JOURNAL_CURSOR_FLAG | (int(watermark) if watermark is not None else 0)
+
+
+def decode_journal_cursor(value: int) -> tuple[bool, int]:
+    """Split a stored cursor into ``(is_v2, watermark_id)``.
+
+    Unflagged legacy values are game-time-derived (v1) and decode as
+    ``(False, value)``; the later projection treats them as incomplete.
+    """
+    raw = int(value)
+    if raw & JOURNAL_CURSOR_FLAG:
+        return True, raw & ~JOURNAL_CURSOR_FLAG
+    return False, raw
 
 
 def _presence(session: Session, character_id: str) -> CharacterPresence | None:
@@ -163,7 +267,7 @@ def _active_participants(
 
 def _mark_expired_participants_left(
     session: Session, character_id: str, now: float
-) -> None:
+) -> int:
     expired = (
         session.query(CharacterPresenceParticipant)
         .filter(
@@ -175,6 +279,7 @@ def _mark_expired_participants_left(
     )
     for participant in expired:
         participant.left_at = now
+    return len(expired)
 
 
 def _clear_lease(row: CharacterPresence) -> None:
@@ -206,7 +311,7 @@ def _record_event(
             game_timestamp=game_timestamp,
             event_cursor=event_cursor,
             reason=reason,
-            created_at=_now(clock),
+            created_at=_now(_session_clock(session, clock)),
         )
     )
 
@@ -584,8 +689,10 @@ def expire(
         .all()
     )
     expired: list[dict[str, Any]] = []
+    mutated = False
     for row in rows:
-        _mark_expired_participants_left(session, row.character_id, now)
+        if _mark_expired_participants_left(session, row.character_id, now):
+            mutated = True
         if _active_participants(session, row.character_id, now):
             continue  # a live participant still holds the lease
         row.state = STATE_ABSENT
@@ -604,17 +711,25 @@ def expire(
             clock=clock,
         )
         expired.append(_presence_dict(session, row))
+        mutated = True
 
     # Orphaned expired participants (no PRESENT row) still get closed out.
-    for participant in (
+    orphans = (
         session.query(CharacterPresenceParticipant)
         .filter(
             CharacterPresenceParticipant.left_at.is_(None),
             CharacterPresenceParticipant.expires_at <= now,
         )
         .all()
-    ):
+    )
+    for participant in orphans:
         participant.left_at = now
+    if orphans:
+        mutated = True
+    if mutated:
+        # Commit signal for the tick wrapper: participant-only mutations
+        # return no PRESENT row but must still be recorded.
+        session.info[PRESENCE_MUTATED_INFO] = True
 
     session.flush()
     return expired
@@ -632,10 +747,19 @@ def revoke(
     clock: PresenceClock | None = None,
 ) -> dict[str, Any]:
     """System-side revocation (logout/disable/death): all participants leave."""
+    # C2a (#441): inside a live tick reuse the transaction's single pinned UTC
+    # instant (death revocation runs in the health phase) instead of sampling
+    # the wall clock again; outside a tick the caller's clock is unchanged.
+    clock = _session_clock(session, clock)
     now = _now(clock)
     character = _character(session, character_id)
     if character is None:
         raise PresenceError(PRESENCE_UNAVAILABLE, 409, "character not available")
+    # Logout/disable callers pass no cursor: the event still records the
+    # world-scoped journal watermark at this boundary (same value a caller
+    # would compute itself). An explicitly supplied cursor is kept as-is.
+    if event_cursor is None:
+        event_cursor = journal_cursor(session, character.world_id)
     row = _presence(session, character_id)
     if row is None:
         row = CharacterPresence(
@@ -697,21 +821,36 @@ def invalidate_runtime(
     event_cursor: int | None,
     clock: PresenceClock | None = None,
 ) -> int:
-    """Restart invalidation: every old-generation row drops to ABSENT; returns count."""
+    """Restart invalidation: every old-generation row drops to ABSENT; returns count.
+
+    A journal cursor is world-scoped, so a caller that cannot supply one
+    cursor valid for every affected row passes ``event_cursor=None``: each
+    row's event then records the watermark of ITS OWN ``world_id``. An
+    explicit cursor is still stamped as-is for a single-world caller. Every
+    old-generation row is invalidated either way -- only the recorded cursor
+    is world-scoped, never the fencing.
+    """
     now = _now(clock)
     rows = (
         session.query(CharacterPresence)
         .filter(CharacterPresence.runtime_generation == old_generation)
         .all()
     )
+    world_cursors: dict[str, int] = {}
     for row in rows:
+        row_cursor = event_cursor
+        if row_cursor is None:
+            row_cursor = world_cursors.get(row.world_id)
+            if row_cursor is None:
+                row_cursor = journal_cursor(session, row.world_id)
+                world_cursors[row.world_id] = row_cursor
         _invalidate_character_runtime(
             session,
             row,
             new_generation=new_generation,
             now=now,
             game_timestamp=game_timestamp,
-            event_cursor=event_cursor,
+            event_cursor=row_cursor,
             reason="runtime_invalidated",
             clock=clock,
         )
