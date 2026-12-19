@@ -14,6 +14,7 @@ from app.db.models import (
     CharacterTask,
     CharacterWish,
     Organization,
+    WorldObject,
 )
 from app.economy import transfer as economy_transfer
 from app.events.events import EventType, log_event
@@ -237,6 +238,38 @@ def activate(
                 )
                 continue
             break
+
+    if (
+        next_task is not None
+        and arbiter.flag_enabled(settings)
+        and getattr(character, "user_id", None) is not None
+    ):
+        # M2 (#441): factual revalidation. Acceptance proved the facts of
+        # that moment; activation must prove them again (the action may have
+        # left the configuration, the character may be unavailable or another
+        # task may hold it busy). The same pure availability check the offers
+        # projection uses decides -- no new domain logic, no side effects.
+        # Ownerless characters (NPCs) keep the legacy path byte-equivalent.
+        # An unavailable wish never starts its task: only terminal_reason is
+        # recorded (status/task_id/history stay untouched), active work keeps
+        # running and this activation moves on to the next planned task.
+        while next_task is not None:
+            wish = (
+                session.query(CharacterWish)
+                .filter_by(task_id=next_task.id, status=WISH_STATUS_ACCEPTED)
+                .first()
+            )
+            if wish is None or not _wish_unavailable_at_activation(
+                session, character, wish, settings
+            ):
+                break
+            wish.terminal_reason = "unavailable_at_activation"
+            next_task = (
+                next_task_query
+                .filter(CharacterTask.id > next_task.id)
+                .order_by(CharacterTask.id)
+                .first()
+            )
 
     if not next_task:
         return None
@@ -1078,6 +1111,47 @@ def _mark_stale_wish_tasks(
     return tuple(fenced)
 
 
+def _wish_unavailable_at_activation(
+    session: Session,
+    character: Character,
+    wish: CharacterWish,
+    settings: Settings,
+) -> bool:
+    """M2 (#441): factual revalidation of an accepted wish before it starts.
+
+    Between acceptance and activation the facts behind a wish can change:
+    the action may no longer be configured, the character may be unavailable
+    or another task may hold the character busy. The SAME read-only
+    availability check the offers projection uses decides -- no domain logic
+    is re-invented and nothing is written here: no task is enqueued, no row
+    is transitioned and no history is rebound. ``True`` means the linked
+    planned task must not start; the caller records the explicit non-running
+    outcome (``terminal_reason`` only) and moves on to the next planned task.
+    """
+    busy = (
+        session.query(CharacterTask.id)
+        .filter_by(character_id=character.id, status="active")
+        .first()
+        is not None
+    )
+    available, _reason = _wish_offer_availability(
+        character, wish, settings, busy=busy
+    )
+    if not available:
+        return True
+    # M2 (#441): an explicit target can be depleted between acceptance and
+    # activation (an accepted EAT wish whose food was consumed elsewhere).
+    # Read-only row lookup -- never validators.validate, which can write
+    # through open_account.
+    params = wish.params if isinstance(wish.params, dict) else {}
+    object_id = params.get("object_id")
+    if object_id is not None:
+        target = session.get(WorldObject, object_id)
+        if target is None or target.quantity < 1:
+            return True
+    return False
+
+
 def _verified_loss_game_timestamp(
     session: Session, character_id: str
 ) -> Optional[int]:
@@ -1478,14 +1552,34 @@ def settle_wish_for_task(
     return wish
 
 
-def _wish_is_live(wish: CharacterWish, game_timestamp: int) -> bool:
-    """A wish that still blocks a same-dedup-key proposal."""
-    if wish.status in WISH_LIVE_STATUSES:
+def _wish_is_live(
+    wish: CharacterWish,
+    game_timestamp: int,
+    authority_epoch: Optional[int] = None,
+) -> bool:
+    """A wish that still blocks a same-dedup-key proposal.
+
+    M1 (#441 PR2): a ``proposed`` row is stale -- not live -- once it is
+    expired at the current game time or was proposed under an authority
+    epoch other than the caller's. Accepted/running rows are real work and
+    stay live regardless of epoch; a deferred row blocks only inside its
+    cooldown and before its TTL. This is a pure read: no row is rewritten or
+    transitioned.
+    """
+    if wish.status in (WISH_STATUS_ACCEPTED, WISH_STATUS_RUNNING):
         return True
+    if wish.status == WISH_STATUS_PROPOSED:
+        if _wish_expired(wish, game_timestamp):
+            return False
+        return (
+            authority_epoch is None
+            or int(wish.authority_epoch) == int(authority_epoch)
+        )
     return (
         wish.status == WISH_STATUS_DEFERRED
         and wish.deferred_until_game is not None
         and int(wish.deferred_until_game) > int(game_timestamp)
+        and not _wish_expired(wish, game_timestamp)
     )
 
 
@@ -1648,7 +1742,7 @@ def propose_wish(
         .filter_by(character_id=character.id, dedup_key=dedup_key)
         .all()
     ):
-        if _wish_is_live(existing, game_timestamp):
+        if _wish_is_live(existing, game_timestamp, authority_epoch):
             return None
 
     stamp = int(game_timestamp)
@@ -1945,3 +2039,108 @@ def expire_wish(
         wish.terminal_reason = "ttl"
         wish.updated_at = int(game_timestamp)
     return _wish_outcome(wish)
+
+
+# ---------- #441 PR2: read-only wish offer projection ----------
+#
+# The offers endpoint is a PROJECTION of the wish service, never a command:
+# it reuses the acceptance predicates (world/owner, live authority epoch,
+# proposed-only liveness, inclusive TTL, action availability, busy guard)
+# and mutates nothing -- no wish/task/receipt/lease row, no event, no commit.
+# The route owns authentication and the live-authority gate; this function
+# only reads.
+
+WISH_OFFERS_LIMIT = 3
+WISH_OFFER_CHARACTER_UNAVAILABLE = "character_unavailable"
+WISH_OFFER_UNKNOWN_ACTION = "unknown_action"
+WISH_OFFER_BUSY = "busy"
+
+
+def wish_offers(
+    session: Session,
+    world_id: str,
+    character: Character,
+    *,
+    authority_epoch: int,
+    game_timestamp: int,
+    settings: Settings,
+    limit: int = WISH_OFFERS_LIMIT,
+) -> list[Dict[str, Any]]:
+    """Latest proposed wish per semantic key for the caller's live epoch.
+
+    Only rows a live PRESENT lease could act on are projected: this
+    character's world, ``proposed`` status (a deferred row is never an offer,
+    even after its cooldown), ``created_game <= G``, unexpired at the
+    inclusive TTL boundary (``valid_until_game`` NULL or ``> G``) and the
+    validated live ``authority_epoch``. Newest first
+    (``created_game DESC, id DESC``), one row per ``dedup_key``, at most
+    ``limit`` offers -- the first one is the active one. Raw params and the
+    dedup key are never exposed.
+    """
+    now = int(game_timestamp)
+    rows = (
+        session.query(CharacterWish)
+        .filter(
+            CharacterWish.world_id == world_id,
+            CharacterWish.character_id == character.id,
+            CharacterWish.status == WISH_STATUS_PROPOSED,
+            CharacterWish.created_game <= now,
+            or_(
+                CharacterWish.valid_until_game.is_(None),
+                CharacterWish.valid_until_game > now,
+            ),
+            CharacterWish.authority_epoch == int(authority_epoch),
+        )
+        .order_by(CharacterWish.created_game.desc(), CharacterWish.id.desc())
+    )
+    busy = (
+        session.query(CharacterTask.id)
+        .filter_by(character_id=character.id, status="active")
+        .first()
+        is not None
+    )
+    offers: list[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for wish in rows:
+        if wish.dedup_key in seen:
+            continue
+        seen.add(wish.dedup_key)
+        available, unavailable_reason = _wish_offer_availability(
+            character, wish, settings, busy=busy
+        )
+        offers.append({
+            "wish_id": wish.id,
+            "status": wish.status,
+            "action_type": wish.action_type,
+            "source_text": wish.source_text,
+            "reason": wish.reason,
+            "context_revision": wish.context_revision,
+            "created_game": wish.created_game,
+            "valid_until_game": wish.valid_until_game,
+            "available": available,
+            "unavailable_reason": unavailable_reason,
+        })
+        if len(offers) >= limit:
+            break
+    return offers
+
+
+def _wish_offer_availability(
+    character: Character,
+    wish: CharacterWish,
+    settings: Settings,
+    *,
+    busy: bool,
+) -> tuple[bool, Optional[str]]:
+    """The acceptance predicates as a pure check (same reasons accept records).
+
+    Order mirrors ``_accept_wish_effect``: character usability, action
+    availability, then the enqueue busy guard. Nothing here changes state.
+    """
+    if not character.alive:
+        return False, WISH_OFFER_CHARACTER_UNAVAILABLE
+    if not _wish_action_available(settings, wish.action_type):
+        return False, WISH_OFFER_UNKNOWN_ACTION
+    if busy:
+        return False, WISH_OFFER_BUSY
+    return True, None
