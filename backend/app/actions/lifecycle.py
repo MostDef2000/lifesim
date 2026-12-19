@@ -1,7 +1,7 @@
 import json
 from typing import Any, Dict, Optional
 
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.actions import arbiter
@@ -10,6 +10,7 @@ from app.config.config import Settings
 from app.db.models import (
     Account,
     Character,
+    CharacterPresenceEvent,
     CharacterTask,
     CharacterWish,
     Organization,
@@ -202,6 +203,40 @@ def activate(
             ~CharacterTask.id.in_(exclude_task_ids)
         )
     next_task = next_task_query.order_by(CharacterTask.id).first()
+
+    if (
+        next_task is not None
+        and arbiter.flag_enabled(settings)
+        and authority_epoch is None
+        and session_generation is None
+        and getattr(character, "user_id", None) is not None
+    ):
+        # M2 (#441): autonomous activation inherits no authority from an
+        # earlier presence. A planned task linked to an accepted wish may
+        # start only under the live PRESENT lease's CURRENT epoch; otherwise
+        # the wish records an explicit non-running outcome (its status,
+        # task_id and history stay untouched -- historical authority is
+        # never rebound to the new epoch) and this activation moves on to
+        # the next planned task. Active work is not touched here.
+        live_epoch = _live_presence_epoch(session, character, settings)
+        while next_task is not None:
+            wish = (
+                session.query(CharacterWish)
+                .filter_by(task_id=next_task.id, status=WISH_STATUS_ACCEPTED)
+                .first()
+            )
+            if wish is not None and (
+                live_epoch is None or int(wish.authority_epoch) != live_epoch
+            ):
+                wish.terminal_reason = "stale_authority"
+                next_task = (
+                    next_task_query
+                    .filter(CharacterTask.id > next_task.id)
+                    .order_by(CharacterTask.id)
+                    .first()
+                )
+                continue
+            break
 
     if not next_task:
         return None
@@ -940,6 +975,20 @@ def _apply_gradual_restore(
     task.parameters = json.dumps(params)
 
 
+def _presence_now(session: Session, now_utc: Optional[float] = None) -> float:
+    """The tick transaction's single UTC authority instant, else real now.
+
+    C2a (#441): inside a live tick the driver pins ONE UTC reading on
+    ``session.info``; every presence decision in that transaction reads it
+    instead of sampling the wall clock again. Outside a tick the key is
+    absent and the legacy caller-supplied value / default clock is unchanged.
+    """
+    scoped = session.info.get(lease.AUTHORITY_NOW_INFO)
+    if scoped is not None:
+        return float(scoped)
+    return arbiter.utc_now(now_utc)
+
+
 def _owner_present(
     session: Session, character: Character, settings: Settings
 ) -> bool:
@@ -947,7 +996,8 @@ def _owner_present(
 
     The lease TTL is real UTC time (independent of game pause/time_scale),
     so an expired row is not PRESENT even before the sweep marks it. Flag OFF
-    or an NPC (ownerless) character is never present.
+    or an NPC (ownerless) character is never present. C2a (#441): inside a
+    tick the decision uses the transaction's pinned authority instant.
     """
     if not arbiter.flag_enabled(settings):
         return False
@@ -957,7 +1007,121 @@ def _owner_present(
     if state.get("state") != lease.STATE_PRESENT:
         return False
     expires_at = state.get("expires_at")
-    return expires_at is not None and float(expires_at) > arbiter.utc_now(None)
+    return expires_at is not None and float(expires_at) > _presence_now(session)
+
+
+def _live_presence_epoch(
+    session: Session, character: Character, settings: Settings
+) -> Optional[int]:
+    """M2 (#441): the owner's live PRESENT authority epoch, else None.
+
+    Same liveness rule as ``_owner_present`` (flag ON, ownerful character,
+    PRESENT row, unexpired lease at the transaction's pinned instant), but it
+    exposes the epoch so an activation can compare a wish's historical
+    authority with the CURRENT one instead of rebinding it.
+    """
+    if not arbiter.flag_enabled(settings):
+        return None
+    if getattr(character, "user_id", None) is None:
+        return None
+    state = lease.get_state(session, character.id)
+    if state.get("state") != lease.STATE_PRESENT:
+        return None
+    expires_at = state.get("expires_at")
+    if expires_at is None or float(expires_at) <= _presence_now(session):
+        return None
+    epoch = state.get("epoch")
+    return int(epoch) if epoch is not None else None
+
+
+def _mark_stale_wish_tasks(
+    session: Session, character: Character, settings: Settings,
+) -> tuple[int, ...]:
+    """M2 (#441): record and fence accepted wish tasks under stale authority.
+
+    The check inside ``activate`` only sees the task it is about to start, so
+    a task removed by the ``exclude_task_ids`` fence would never record why
+    it did not run. This pass runs BEFORE that fence: every planned player
+    task linked to an accepted wish whose epoch is not the live PRESENT epoch
+    gets ``wish.terminal_reason = "stale_authority"`` -- only that field;
+    status, task_id and updated_at stay untouched, historical authority is
+    never rebound -- and its id is returned for exclusion.
+
+    Ownerless characters are included: they can never hold a live lease, so
+    an accepted wish of theirs is stale by definition. Flag OFF returns ()
+    and changes nothing.
+    """
+    if not arbiter.flag_enabled(settings):
+        return ()
+    live_epoch = _live_presence_epoch(session, character, settings)
+    fenced: list[int] = []
+    seen: set[int] = set()
+    wishes = (
+        session.query(CharacterWish)
+        .join(CharacterTask, CharacterWish.task_id == CharacterTask.id)
+        .filter(
+            CharacterTask.character_id == character.id,
+            CharacterTask.status == "planned",
+            CharacterTask.source == "player",
+            CharacterWish.status == WISH_STATUS_ACCEPTED,
+        )
+        .order_by(CharacterTask.id)
+    )
+    for wish in wishes:
+        if live_epoch is not None and int(wish.authority_epoch) == live_epoch:
+            continue
+        wish.terminal_reason = "stale_authority"
+        task_id = int(wish.task_id)
+        if task_id not in seen:
+            seen.add(task_id)
+            fenced.append(task_id)
+    return tuple(fenced)
+
+
+def _verified_loss_game_timestamp(
+    session: Session, character_id: str
+) -> Optional[int]:
+    """C2b (#441): game time of the latest VERIFIED PRESENT-interval end.
+
+    A loss is verified evidence only when its ``event_cursor`` decodes as v2
+    (C1: the world-scoped WorldEvent watermark behind ``JOURNAL_CURSOR_FLAG``)
+    and the event ends a PRESENT interval. Every reason the lease service
+    writes for such a transition counts -- owner ``expire``/``leave``, system
+    ``logout``/``disable``/``death`` revocations and runtime invalidation
+    (restart or generation mismatch) -- because each one really ended the
+    owner's PRESENT interval. The target state of a real loss is ABSENT, with
+    one exception: ``handle_death`` clears ``alive`` before revoking, so
+    ``revoke`` records the death as PRESENT→UNAVAILABLE. That single reason
+    is accepted at UNAVAILABLE; every other UNAVAILABLE transition is not a
+    verified loss. Legacy v1 rows carry a game-time-derived cursor and prove
+    nothing about it, so they never bound autonomous catch-up. Returns None
+    when no verified loss exists.
+    """
+    rows = (
+        session.query(
+            CharacterPresenceEvent.game_timestamp,
+            CharacterPresenceEvent.event_cursor,
+        )
+        .filter(
+            CharacterPresenceEvent.character_id == character_id,
+            CharacterPresenceEvent.from_state == lease.STATE_PRESENT,
+            CharacterPresenceEvent.reason.in_(lease.PRESENT_LOSS_REASONS),
+            CharacterPresenceEvent.event_cursor.isnot(None),
+            or_(
+                CharacterPresenceEvent.to_state == lease.STATE_ABSENT,
+                and_(
+                    CharacterPresenceEvent.reason == "death",
+                    CharacterPresenceEvent.to_state == lease.STATE_UNAVAILABLE,
+                ),
+            ),
+        )
+        .order_by(CharacterPresenceEvent.id.desc())
+    )
+    for game_timestamp, event_cursor in rows:
+        is_v2, _watermark = lease.decode_journal_cursor(event_cursor)
+        if is_v2:
+            return int(game_timestamp)
+    return None
 
 
 def _propose_present_warning(
@@ -1043,6 +1207,18 @@ def _advance_character(
     # unstarted AI work is fenced, player work activates at the current
     # game clock (no backdating) and no new AI decision starts.
     present = _owner_present(session, char, settings)
+
+    # C2b (#441): while the owner is ABSENT under the flag, autonomous
+    # catch-up must not replay the earlier PRESENT interval. The latest
+    # verified loss boundary is a floor for new task starts; no verified
+    # loss invents no bound. Active work is untouched.
+    verified_loss: int | None = None
+    if (
+        arbiter.flag_enabled(settings)
+        and not present
+        and getattr(char, "user_id", None) is not None
+    ):
+        verified_loss = _verified_loss_game_timestamp(session, char.id)
 
     for _ in range(1000):  # safety cap against pathological loops
         active_task = session.query(CharacterTask).filter_by(
@@ -1143,23 +1319,19 @@ def _advance_character(
         # it (#261), so their new tasks start at max(start_at, now).
         if getattr(char, "user_id", None) is not None and char.control_mode == "DIRECT":
             start_at = max(start_at, now)
+        # C2b (#441): never start autonomous work inside the verified
+        # PRESENT interval that ended at this boundary.
+        if verified_loss is not None:
+            start_at = max(start_at, verified_loss)
         fenced_ids: tuple[int, ...] = ()
         if arbiter.flag_enabled(settings) and not present:
-            # #400 W2-B (M02-D1): no execution after leave. An accepted
-            # wish's planned player task may only start under the live
-            # PRESENT lease; while the owner is ABSENT it stays planned and
-            # the wish stays accepted. Flag OFF keeps the legacy path.
-            fenced_ids = tuple(
-                row.id
-                for row in session.query(CharacterTask.id)
-                .join(CharacterWish, CharacterWish.task_id == CharacterTask.id)
-                .filter(
-                    CharacterTask.character_id == char.id,
-                    CharacterTask.status == "planned",
-                    CharacterTask.source == "player",
-                    CharacterWish.status == WISH_STATUS_ACCEPTED,
-                )
-            )
+            # #400 W2-B (M02-D1) + M2 (#441): no execution after leave. An
+            # accepted wish's planned player task may only start under the
+            # live PRESENT lease; while the owner is ABSENT it stays planned
+            # and the wish keeps its status, but the stale authority is
+            # recorded BEFORE the fence hides the task from activate().
+            # Flag OFF keeps the legacy path.
+            fenced_ids = _mark_stale_wish_tasks(session, char, settings)
         activated = activate(
             session, char, start_at, settings,
             sources=("player",) if present else None,
@@ -1465,7 +1637,7 @@ def propose_wish(
         settings,
         authority_epoch=authority_epoch,
         session_generation=session_generation,
-        now_utc=arbiter.utc_now(None),
+        now_utc=_presence_now(session),
     )
     if character.world_id != world_id:
         raise lease.PresenceError(

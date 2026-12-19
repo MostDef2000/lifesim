@@ -14,20 +14,18 @@ from app.events.events import EventType, log_event
 from app.inventory import transfer_object
 
 
-def _committed_event_watermark(session: Session) -> int:
-    """Journal position at the caller's boundary: the last WorldEvent id.
+def _committed_event_watermark(session: Session, world_id: str) -> int:
+    """Journal position at the caller's boundary: world-scoped WorldEvent id.
 
-    Queried with autoflush disabled and before this transaction appends its
-    own death events, so the cursor points at the events already in the
-    journal at boundary G instead of the death it is about to record.
+    Delegates to the shared presence helper so the cursor carries the same
+    version flag as every other presence boundary. Queried with autoflush
+    disabled and before this transaction appends its own death events, so the
+    cursor points at the events already in the journal at boundary G instead
+    of the death it is about to record.
     """
-    from sqlalchemy import func
+    from app.presence.lease import journal_cursor
 
-    from app.db.models import WorldEvent
-
-    with session.no_autoflush:
-        watermark = session.query(func.max(WorldEvent.id)).scalar()
-    return int(watermark) if watermark is not None else 0
+    return journal_cursor(session, world_id)
 
 
 def _revoke_death_presence(
@@ -169,7 +167,7 @@ def process_deaths(
 
     event_cursor = None
     if settings is not None and settings.world.presence_authority_enabled:
-        event_cursor = _committed_event_watermark(session)
+        event_cursor = _committed_event_watermark(session, world_id)
     characters = iter_alive_characters(session, world_id)
     for char in characters:
         health = session.query(CharacterHealth).filter_by(character_id=char.id).one()

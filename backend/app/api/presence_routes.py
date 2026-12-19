@@ -111,11 +111,12 @@ def register_presence_routes(app, settings: Settings, session_factory: sessionma
         return state_row.generation
 
     def _game_boundary(session: Session) -> tuple[int, int]:
-        """(boundary G, event cursor) from the world clock.
+        """(boundary G, event cursor) at the caller's serialized boundary.
 
         ``game_timestamp`` is the current game time (the lease boundary G);
-        ``event_cursor`` derives from it with the same convention the ticker
-        publish path uses (``game_timestamp // 10``).
+        ``event_cursor`` is the versioned world-scoped journal watermark
+        (``lease.journal_cursor``), never game time. Runs inside the caller's
+        ``lease.serialized`` transaction.
         """
         clock_row = (
             session.query(WorldClock)
@@ -123,7 +124,7 @@ def register_presence_routes(app, settings: Settings, session_factory: sessionma
             .first()
         )
         game_timestamp = int(clock_row.game_timestamp) if clock_row is not None else 0
-        return game_timestamp, game_timestamp // 10
+        return game_timestamp, lease.journal_cursor(session, settings.world.world_id)
 
     @router.post("/presence/join")
     def presence_join(
