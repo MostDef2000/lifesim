@@ -365,10 +365,13 @@ def test_reconnect_and_heartbeat_do_not_reload_or_request_summary(results):
     assert r["recovered"]["presence"] == "Присутствие: в мире"
     [[method, url, body]] = requests(r["recovered"], JOIN)
     assert (method, url) == ("POST", JOIN)
-    assert set(body) == {"character_id", "client_instance_id"}
+    # #441 PR5: only the acquiring join opts into the return summary.
+    assert set(body) == {"character_id", "client_instance_id", "return_summary"}
+    assert body["return_summary"] is True
+    heartbeat_body = {key: body[key] for key in ("character_id", "client_instance_id")}
     heartbeats = requests(r["recovered"], HEARTBEAT)
     assert len(heartbeats) == 2
-    assert all(row == ["POST", HEARTBEAT, {**body, "authority_epoch": 7}]
+    assert all(row == ["POST", HEARTBEAT, {**heartbeat_body, "authority_epoch": 7}]
                for row in heartbeats)
     assert requests(r["recovered"], WISHES) == [["GET", LOAD, None]]
     assert not any("summary" in url for _, url, _ in r["recovered"]["traffic"])

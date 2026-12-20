@@ -4555,6 +4555,117 @@ body:has(.profile-shell) .topbar .tabs button,
 }
 .thoughts-btn--primary:focus-visible { outline-color: var(--w-text, #30271F); }
 
+/* ---------- #441 PR5b: return summary (non-modal) ----------
+   One informational aside, fixed bottom-left. JS writes the measured bottom
+   (clears the world nav pill and stacks above a HUD thoughts bubble); 96px
+   is the desktop-safe default. Warm tokens only, each with its fallback for
+   surfaces outside .world-shell; no new token, and no animation/transition --
+   the existing reduced-motion policy has nothing to disable here (no new
+   media query). z-index 8: under the nav pill / HUD bubble (9), the
+   connection banner and the toast (10). Text stays 11-12px and every control
+   keeps the 44px touch minimum. Inserted BEFORE the #175 conn-banner block:
+   the append-only tail convention pins .conn-banner.hidden as the file's
+   last rule. */
+.return-summary {
+  position: fixed;
+  left: 12px;
+  bottom: 96px;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(380px, calc(100vw - 24px));
+  max-height: min(60vh, 480px);
+  overflow-y: auto;
+  padding: 12px;
+  border: 1px solid var(--w-warm-line, rgba(134, 85, 30, 0.45));
+  border-radius: 12px;
+  background: var(--w-panel, #FFF9EF);
+  color: var(--w-text, #30271F);
+  box-shadow: var(--w-shadow-soft, 0 2px 8px rgba(48, 39, 31, 0.14));
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+}
+.return-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.return-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--w-accent, #86551E);
+}
+.return-close {
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--w-warm-line, rgba(134, 85, 30, 0.45));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.return-close:focus-visible {
+  outline: 3px solid var(--w-accent, #86551E);
+  outline-offset: 2px;
+}
+.return-now,
+.return-message,
+.return-note {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.return-now { font-weight: 600; }
+.return-note { color: var(--w-dim, #69594C); font-size: 11px; }
+.return-events {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+}
+.return-event { overflow-wrap: anywhere; }
+.return-event-time {
+  display: block;
+  color: var(--w-dim, #69594C);
+  font-size: 11px;
+}
+.return-event-text { display: block; }
+.return-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.return-links a {
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 12px;
+  border: 1px solid var(--w-warm-line, rgba(134, 85, 30, 0.45));
+  border-radius: 8px;
+  color: var(--w-text, #30271F);
+  font-size: 12px;
+  text-align: center;
+  text-decoration: none;
+}
+.return-links a:hover { background: var(--w-warm, rgba(134, 85, 30, 0.12)); }
+.return-links a:focus-visible {
+  outline: 3px solid var(--w-accent, #86551E);
+  outline-offset: 2px;
+}
+
 /* #175: connection banner — persistent offline signal driven by consecutive
    pollEvents failures (WS close is routine on navigation, never drives it).
    Warm-warn family on the dark panel bg; fixed top-center, below nothing —
