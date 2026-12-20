@@ -1,0 +1,1425 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#375 · Чат — свободная реплика, история и возврат · интерактивный handoff</title>
+<style>
+  :root {
+    --bg: #F3ECDF;
+    --panel: #FFF9EF;
+    --ink: #30271F;
+    --dim: #69594C;
+    --accent: #86551E;
+    --accent-hover: #6E4519;
+    --success: #42613E;
+    --warning: #805316;
+    --critical: #A13D32;
+    --border: rgba(48, 39, 31, 0.14);
+    --line: rgba(48, 39, 31, 0.12);
+    --focus: rgba(134, 85, 30, 0.45);
+    --warm: rgba(134, 85, 30, 0.12);
+    --shadow-panel: 0 12px 32px rgba(48, 39, 31, 0.16), 0 2px 8px rgba(48, 39, 31, 0.10);
+    --shadow-soft: 0 2px 8px rgba(48, 39, 31, 0.14);
+    --r-panel: 12px;
+    --r-control: 8px;
+    --s1: 4px;
+    --s2: 8px;
+    --s3: 12px;
+    --s4: 20px;
+    --s5: 28px;
+    --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: Georgia, "Times New Roman", serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font-body); }
+  h1, h2, h3, h4 { margin: 0; font-family: var(--font-head); font-weight: 400; line-height: 1.18; }
+  h1 { font-size: clamp(30px, 4vw, 44px); text-wrap: balance; }
+  h2 { font-size: 30px; }
+  h3 { font-size: 22px; }
+  h4 { font-size: 17px; font-family: var(--font-body); font-weight: 700; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--warm); font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button {
+    min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: inherit; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); background: var(--warm); }
+  button:focus-visible, textarea:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--focus); outline-offset: 2px;
+  }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button:disabled:hover { border-color: var(--border); background: var(--panel); }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button[aria-pressed="true"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .concept-flag {
+    display: flex; flex-wrap: wrap; gap: 8px 12px;
+    align-items: center; justify-content: center; padding: 8px 16px;
+    border-bottom: 1px solid rgba(161, 61, 50, 0.32); background: #F8E8DC; color: #6B2A22;
+    font-size: 13px; line-height: 1.35; text-align: center;
+  }
+  .concept-flag strong { letter-spacing: 0.02em; }
+
+  .sheet { width: min(1320px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+  .sheet-header { display: grid; gap: 20px; padding: 28px 0 24px; border-bottom: 1px solid var(--line); }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+  .lede { max-width: 84ch; color: var(--dim); font-size: 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 13px; }
+  .pill strong { color: var(--ink); font-weight: 600; }
+  .note { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 14px; }
+  .note strong { color: var(--ink); }
+  .note-critical { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .note-success { border-left-color: var(--success); background: rgba(66, 97, 62, 0.08); }
+  .note-warning { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+  .note a { color: var(--accent); }
+
+  .toolbar {
+    display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; justify-content: space-between; margin: 20px 0; padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
+  .toolbar-label { color: var(--dim); font-size: 13px; }
+  .toolbar button { max-width: 100%; padding: 8px 14px; font-size: 14px; overflow-wrap: anywhere; }
+
+  .section { display: grid; gap: 12px; margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .section-head { display: grid; gap: 8px; max-width: 88ch; }
+  .section-head p { color: var(--dim); }
+  .section h3 { margin-top: 8px; }
+
+  .viewport-stage { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; width: 100%; overflow: auto; padding: 4px 0 8px; --scale: 1; }
+  .viewport-stage[data-view="desktop"] .frame-mobile,
+  .viewport-stage[data-view="mobile"] .frame-desktop { display: none; }
+  .viewport-stage[data-view="mobile"] { justify-content: center; }
+  .frame-wrap {
+    position: relative; flex: 0 0 auto; width: calc(var(--fw) * var(--scale)); height: calc(var(--fh) * var(--scale) + 22px);
+    overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--bg); box-shadow: var(--shadow-panel);
+  }
+  .frame-wrap.frame-desktop { --fw: 1440px; --fh: 900px; }
+  .frame-wrap.frame-mobile { --fw: 390px; --fh: 844px; }
+  .frame { width: var(--fw); height: var(--fh); overflow: hidden; transform: scale(var(--scale)); transform-origin: top left; background: var(--bg); }
+  .frame-slot { width: 100%; height: 100%; }
+  .frame-label { position: static; display: block; height: 22px; line-height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; pointer-events: none; }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .rule-card { display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .rule-card h3 { font-size: 20px; }
+  .rule-card ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; }
+  .rule-card .mini { color: var(--dim); font-size: 13px; }
+  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border); color: var(--dim); background: var(--bg); }
+  .tag-ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.1); }
+  .tag-bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .tag-warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; background: var(--panel); border-radius: var(--r-panel); overflow: hidden; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+  th { font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+  td code { white-space: normal; }
+
+  .flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .flow-step { display: grid; grid-template-columns: 32px 1fr; gap: 10px; align-content: start; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .flow-step[aria-current="step"] { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(134, 85, 30, 0.18); }
+  .flow-num { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--warm); color: var(--accent); font-weight: 700; }
+  .flow-body { display: grid; gap: 4px; }
+  .flow-body b { font-size: 15px; }
+  .flow-body > span { color: var(--dim); font-size: 13px; }
+  .flow-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .flow-actions button { min-height: 44px; padding: 6px 12px; font-size: 13px; }
+
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .footer { display: grid; gap: 6px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+  .footer strong { color: var(--ink); }
+
+  /* =====================================================================
+     Simulated game shell inside the fixed frames (#364 semantics).
+     Desktop: brand + 9-item rail; mobile: context header + 9-item dock.
+     ===================================================================== */
+  .app { width: 100%; height: 100%; display: grid; grid-template-columns: 270px minmax(0, 1fr); grid-template-rows: 88px minmax(0, 1fr); background: var(--bg); color: var(--ink); overflow: hidden; }
+  .app a { color: var(--accent); }
+  .app .brand { grid-column: 1; grid-row: 1; display: grid; align-content: center; gap: 2px; padding: 0 20px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .brand b { font-family: var(--font-head); font-size: 24px; font-weight: 400; }
+  .app .brand span { color: var(--dim); font-size: 11px; }
+  .app .top { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .ctx { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .app .avatar { display: grid; place-items: center; flex: 0 0 auto; width: 44px; height: 44px; border-radius: 50%; background: var(--warm); color: var(--accent); font-size: 13px; font-weight: 700; }
+  .app .who { display: grid; line-height: 1.25; min-width: 0; }
+  .app .who b { font-size: 15px; }
+  .app .who span { color: var(--dim); font-size: 12px; }
+  .app .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; justify-content: flex-end; }
+  .app .meta span { padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; color: var(--dim); background: var(--bg); white-space: nowrap; }
+  .app .meta .hud { color: var(--accent); border-color: rgba(134, 85, 30, 0.35); background: var(--warm); }
+  .app .meta .hud.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.08); }
+  .app .meta .hud.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.08); }
+  .app .rail { grid-column: 1; grid-row: 2; display: grid; align-content: start; gap: 2px; padding: 10px; border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
+  .app .rail button { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--dim); font: inherit; font-size: 14px; text-align: left; }
+  .app .rail button:hover { background: var(--warm); }
+  .app .rail button[aria-current="page"] { background: var(--warm); color: var(--accent); font-weight: 700; box-shadow: inset 3px 0 0 var(--accent); }
+  .app .rail .ico { width: 22px; text-align: center; font-size: 16px; }
+  .app .main { grid-column: 2; grid-row: 2; min-width: 0; overflow: auto; display: grid; gap: 10px; align-content: start; padding: 16px 24px 24px; scrollbar-width: thin; scrollbar-color: rgba(48, 39, 31, 0.28) transparent; }
+  .app .main::-webkit-scrollbar { width: 8px; }
+  .app .main::-webkit-scrollbar-thumb { background: rgba(48, 39, 31, 0.24); border-radius: 999px; }
+  .app .dock { display: none; }
+  .app button { min-height: 44px; }
+
+  .app.m { grid-template-columns: 1fr; grid-template-rows: 84px minmax(0, 1fr) 96px; }
+  .app.m .brand, .app.m .rail { display: none; }
+  .app.m .top { grid-column: 1; grid-row: 1; padding: 8px 14px; border-right: 0; }
+  .app.m .avatar { width: 38px; height: 38px; font-size: 12px; }
+  .app.m .who b { font-size: 14px; }
+  .app.m .who span { font-size: 11px; }
+  .app.m .meta { display: none; }
+  .app.m .main { grid-column: 1; grid-row: 2; padding: 10px 12px 14px; gap: 8px; }
+  .app.m .dock { grid-column: 1; grid-row: 3; display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); align-items: center; padding: 4px 6px; border-top: 1px solid var(--line); background: var(--panel); }
+  .app.m .dock button { grid-column: span 2; display: grid; justify-items: center; gap: 2px; min-height: 44px; padding: 2px; border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 11px; line-height: 1.05; text-align: center; white-space: nowrap; hyphens: none; }
+  .app.m .dock button:nth-child(6) { grid-column: 2 / span 2; }
+  .app.m .dock button span:last-child { white-space: nowrap; hyphens: none; }
+  .app.m .dock button:hover { background: var(--warm); }
+  .app.m .dock button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+  .app.m .dock .ico { font-size: 15px; }
+
+  /* Narrow-frame containment: grid children shrink, long labels wrap. */
+  .app .chat-grid > *, .app .panel > *, .app .msg, .app .npc > * { min-width: 0; }
+  .app .chip, .app .badge, .app .npc-name b, .app .npc-name span, .app .presence,
+  .app .state-line, .app .kv dd, .app .msg, .app .micro { overflow-wrap: anywhere; }
+
+  /* ---------- route head / HUD ---------- */
+  .app .route-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 4px 12px; }
+  .app .route-head h2 { font-size: 30px; }
+  .app .route-head p { color: var(--dim); font-size: 12px; }
+  .app .route-head .badge { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 11px; white-space: nowrap; }
+  .app .eyebrow { font-size: 11px; letter-spacing: 0.08em; }
+
+  .app .hud-row { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; color: var(--dim); font-size: 11px; }
+  .app .hud-row .hchip { padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); white-space: nowrap; }
+  .app .hud-row .hchip b { color: var(--ink); font-weight: 600; }
+  .app .hud-row .hchip.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); }
+  .app .hud-row .hchip.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); }
+
+  /* ---------- panels ---------- */
+  .app .panel { min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); box-shadow: var(--shadow-soft); }
+  .app .panel h3 { font-size: 20px; }
+  .app .panel > h4 { margin: 0 0 8px; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+  .app .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+  .app .panel-head h4 { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+
+  /* ---------- chat layout ---------- */
+  .app .chat-grid { display: grid; grid-template-columns: 270px minmax(0, 1fr) 280px; gap: 12px; align-items: stretch; min-height: 0; }
+  .app.d.route-chat .main { grid-template-rows: auto auto auto minmax(0, 1fr); align-content: stretch; overflow: hidden; }
+  .app.d.route-chat .chat-grid { height: 100%; }
+  .app.m .chat-grid { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+  .app.m.route-chat .main { display: flex; flex-direction: column; overflow: hidden; }
+  .app.m.route-chat .chat-grid { flex: 1 1 auto; }
+  .app.m .npc-panel, .app.m .ctx-panel { display: none; }
+
+  /* Mobile frame at 390×844: compact the chrome so the chooser, history and composer
+     all keep real height inside the fixed frame; the history scrolls on its own. */
+  .app.m .route-head h2 { font-size: 24px; }
+  .app.m .route-head p, .app.m .route-head .badge { display: none; }
+  .app.m .hud-row { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .app.m .hud-row::-webkit-scrollbar { display: none; }
+  .app.m.route-chat .main > .route-head,
+  .app.m.route-chat .main > .hud-row,
+  .app.m.route-chat .main > .status-line { flex: 0 0 auto; }
+  .app.m .chat-grid > .npc-strip { flex: 0 0 auto; }
+  .app.m .conv-panel { flex: 1 1 auto; min-height: 0; }
+  .app.m .msgs { flex: 1 1 auto; min-height: 88px; }
+  .app.m .quick { flex: 0 0 auto; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .app.m .quick::-webkit-scrollbar { display: none; }
+  .app.m .quick button { flex: 0 0 auto; }
+  .app.m .composer { flex: 0 0 auto; }
+  .app.m .composer textarea { min-height: 44px; }
+
+  .app .npc-list { display: grid; gap: 6px; }
+  .app .npc { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 4px 8px; align-items: center; width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; text-align: left; }
+  .app .npc:hover { border-color: var(--accent); background: var(--warm); }
+  .app .npc.is-selected { border-color: rgba(134, 85, 30, 0.5); background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+  .app .npc[aria-disabled="true"] { opacity: 0.72; }
+  .app .mono { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--border); background: var(--warm); color: var(--accent); font-weight: 700; font-size: 11px; }
+  .app .npc-name { display: grid; min-width: 0; line-height: 1.25; }
+  .app .npc-name b { font-size: 12px; }
+  .app .npc-name span { color: var(--dim); font-size: 11px; }
+  .app .npc .presence { grid-column: 2; justify-self: start; }
+  .app .npc-strip { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 2px; }
+  .app .npc-strip button { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; min-height: 44px; padding: 4px 8px; border-radius: 999px; font-size: 11px; }
+  .app .npc-strip button.is-selected { border-color: rgba(134, 85, 30, 0.5); background: var(--warm); color: var(--accent); font-weight: 700; }
+  .app .npc-strip .mono { width: 26px; height: 26px; font-size: 11px; }
+
+  .app .presence { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; color: var(--dim); background: var(--panel); white-space: nowrap; }
+  .app .presence .dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+  .app .presence.ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.08); }
+  .app .presence.ok .dot { background: var(--success); }
+  .app .presence.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+  .app .presence.warn .dot { background: var(--warning); }
+  .app .presence.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .app .presence.bad .dot { background: var(--critical); }
+
+  .app .conv-panel { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+  .app .conv-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  .app .conv-head .mono { width: 40px; height: 40px; font-size: 12px; }
+  .app .conv-who { display: grid; min-width: 0; line-height: 1.25; }
+  .app .conv-who b { font-size: 14px; }
+  .app .conv-who span { color: var(--dim); font-size: 11px; }
+  .app .conv-head .btn { margin-left: auto; }
+  .app .mini-btn { padding: 4px 10px; font-size: 11px; }
+
+  .app .msgs { flex: 1 1 auto; min-height: 0; overflow: auto; list-style: none; margin: 0; padding: 2px 4px 2px 0; display: flex; flex-direction: column; gap: 5px; scrollbar-width: thin; }
+  .app .msg { align-self: flex-start; max-width: 88%; padding: 5px 9px; border: 1px solid var(--border); border-radius: 10px; border-bottom-left-radius: 3px; background: var(--bg); font-size: 12px; line-height: 1.4; }
+  .app .msg-hero { align-self: flex-end; border-bottom-left-radius: 10px; border-bottom-right-radius: 3px; border-color: rgba(134, 85, 30, 0.3); background: var(--warm); }
+  .app .msg-system { align-self: center; max-width: 100%; border-style: dashed; color: var(--dim); font-size: 11px; text-align: center; }
+  .app .msg-pending { border-style: dashed; color: var(--dim); }
+  .app .msg-error { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+  .app .msg-who { display: block; margin-bottom: 1px; color: var(--dim); font-size: 11px; }
+  .app .msg-error .msg-who { color: var(--critical); }
+  .app .typing { display: inline-flex; gap: 4px; align-items: center; color: var(--dim); font-size: 11px; }
+  .app .typing i { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); opacity: 0.7; }
+
+  .app .quick { display: flex; flex-wrap: wrap; gap: 4px; }
+  .app .quick button { min-height: 44px; padding: 4px 9px; border-radius: 999px; font-size: 11px; }
+  .app .quick button:disabled { opacity: 0.55; }
+
+  .app .composer { display: grid; gap: 4px; }
+  .app .composer textarea { width: 100%; min-height: 54px; max-height: 96px; resize: vertical; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; line-height: 1.4; }
+  .app .composer textarea:disabled { opacity: 0.65; background: var(--bg); }
+  .app .composer-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; }
+  .app .composer-row .btn { min-height: 44px; }
+
+  .app .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; margin: 0; font-size: 11px; }
+  .app .kv dt { color: var(--dim); }
+  .app .kv dd { margin: 0; }
+
+  .app .privacy-box { display: grid; gap: 3px; padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .privacy-box b { color: var(--ink); }
+
+  .app .empty-line { padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .empty-line b { color: var(--ink); }
+
+  .app .state-line { display: flex; align-items: center; gap: 8px; margin: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 12px; font-weight: 600; line-height: 1.4; }
+  .app .state-line .dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .app .state-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .state-line.warn { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); color: var(--warning); }
+  .app .state-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+
+  /* ---------- status / buttons / misc ---------- */
+  .app .status-line { margin: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .status-line:empty { display: none; }
+  .app .status-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .status-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+  .app .status-line.warn { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); color: var(--warning); }
+
+  .app .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; text-align: center; text-decoration: none; }
+  .app .btn:hover { border-color: var(--accent); background: var(--warm); }
+  .app .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
+  .app .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .app .btn.ghost { border-style: dashed; color: var(--accent); }
+  .app .btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+  .app .btn[aria-disabled="true"]:hover { border-color: var(--border); background: var(--panel); }
+
+  .app .micro { margin: 0; color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .micro strong { color: var(--ink); }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+  @media (max-width: 720px) {
+    table, thead, tbody, tr, th, td { display: block; width: 100%; }
+    thead { display: none; }
+    tr { margin-bottom: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
+    td { border-bottom: 0; padding: 4px 6px; }
+    td::before { content: attr(data-label) ": "; color: var(--dim); font-weight: 700; }
+  }
+</style>
+</head>
+<body>
+<div class="concept-flag" role="note">
+  <strong>ДИЗАЙН-МАКЕТ · #375 · НЕ PRODUCTION-КОД И НЕ ИГРОВОЙ ФАКТ</strong>
+  <span>ПРЕДВАРИТЕЛЬНЫЙ КОНЦЕПТ, НЕ УТВЕРЖДЁННЫЙ PRODUCTION-АССЕТ · §18/§27/§27.1 · приёмка владельцем отдельно</span>
+</div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div class="eyebrow">#375 · Чат · волна 4 · внутри игровой оболочки</div>
+    <h1>Свободная реплика остаётся свободной, а черновик не теряется</h1>
+    <p class="lede">
+      Экран <code>#/chat</code> в общей оболочке «Тёплый вечер»: выбрать доступного собеседника,
+      прочитать историю и подтверждённый социальный контекст, написать свободный текст, отправить
+      и получить ответ или честный отказ, вернуться в исходное место. Поле свободного текста
+      доступно всегда, когда разговор разрешён; отправка — только явным действием. Переход
+      «Место ↔ Чат» не отправляет сообщение и не перемещает героя, а черновик переживает переход,
+      ошибку и возврат.
+    </p>
+    <div class="meta-row">
+      <span class="pill"><strong>Канон:</strong> §18, §27, §27.1</span>
+      <span class="pill"><strong>Компоненты:</strong> #363</span>
+      <span class="pill"><strong>Навигация:</strong> #364</span>
+      <span class="pill"><strong>Семантика:</strong> #397</span>
+      <span class="pill"><strong>Атлас:</strong> #390</span>
+      <span class="pill"><strong>Борд v1:</strong> 375-chat.svg · не изменяется</span>
+    </div>
+    <div class="note">
+      <strong>Граница артефакта.</strong> Это design handoff, не production-код и не игровой факт.
+      Макет не меняет симуляцию, API, БД, LLM/Flux, права или другие экраны и не закрывает #375.
+      Имена, реплики, время и отношения условны и иллюстративны. Переключателя режимов нет (#397).
+      Концепт-борд v1 <code>375-chat.svg</code> остаётся бордом, не редактируется и не заменяется этим файлом.
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Управление просмотром макета">
+    <div class="toolbar-group" data-group="view">
+      <span class="toolbar-label">Композиция:</span>
+      <button type="button" data-view="desktop" aria-pressed="false">Desktop 1440×900</button>
+      <button type="button" data-view="mobile" aria-pressed="false">Mobile 390×844</button>
+      <button type="button" data-view="both" aria-pressed="true">Оба рядом</button>
+    </div>
+    <div class="toolbar-group" data-group="state">
+      <span class="toolbar-label">Состояние:</span>
+      <button type="button" data-state="empty" aria-pressed="false">Пусто</button>
+      <button type="button" data-state="typing" aria-pressed="false">Печатает</button>
+      <button type="button" data-state="sending" aria-pressed="false">Отправка</button>
+      <button type="button" data-state="reply" aria-pressed="true">Ответ</button>
+      <button type="button" data-state="error" aria-pressed="false">Ошибка</button>
+      <button type="button" data-state="left" aria-pressed="false">Собеседник ушёл</button>
+      <button type="button" data-state="offline" aria-pressed="false">Нет сети</button>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" id="chat-reset">Сбросить демо</button>
+    </div>
+  </div>
+
+  <p class="sr-only" aria-live="polite" data-announcer></p>
+
+  <section class="section" id="screen">
+    <div class="section-head">
+      <h2>Экран</h2>
+      <p>
+        Desktop 1440×900 и mobile 390×844 в одном листе, внутри оболочки #364: девять пунктов
+        навигации, «Чат» активен как <code>#/chat</code>, контекст героя и HUD в шапке.
+        Тулбар переключает состояния; выбор собеседника, быстрые ответы, поле и кнопки внутри
+        макета имитируют ответ мира. Сеть, симуляция и модели не вызываются.
+      </p>
+    </div>
+    <div class="viewport-stage" data-view="both" id="viewport-stage">
+      <div class="frame-wrap frame-desktop">
+        <span class="frame-label">DESKTOP · 1440×900 · логический размер</span>
+        <div class="frame"><div class="frame-slot" data-frame="desktop"></div></div>
+      </div>
+      <div class="frame-wrap frame-mobile">
+        <span class="frame-label">MOBILE · 390×844</span>
+        <div class="frame"><div class="frame-slot" data-frame="mobile"></div></div>
+      </div>
+    </div>
+    <div class="note note-critical">
+      <strong>Главное правило.</strong> Свободный текст всегда доступен, когда разговор разрешён;
+      отправка — только явная кнопка (Enter в поле вставляет перенос строки). Черновик не теряется:
+      он сохраняется при переходе к месту и обратно, при ошибке отправки и при смене состояния.
+      Переход «Место ↔ Чат» никогда не отправляет сообщение и не двигает героя. Если собеседник
+      ушёл или нет сети, поле и отправка честно недоступны с причиной, а не выглядят рабочими.
+    </div>
+  </section>
+
+  <section class="section" id="atlas">
+    <div class="section-head">
+      <h2>Кликабельный фрагмент для атласа #390</h2>
+      <p>
+        Из места → выбрать собеседника → прочитать историю → свободная реплика → отправить →
+        ответ или отказ → вернуться к месту. Клик по шагу меняет состояние макета выше:
+        это узлы фрагмента для общего атласа, а не настоящий сервер.
+      </p>
+    </div>
+    <ol class="flow" aria-label="Сценарий экрана «Чат»">
+      <li class="flow-step" data-step="open">
+        <span class="flow-num" aria-hidden="true">1</span>
+        <div class="flow-body">
+          <b>Открыть чат из места</b>
+          <span>Исходное место — «Пекарня»; «Чат» активен в оболочке; сообщение не отправлено.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="open">Показать экран</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="choose">
+        <span class="flow-num" aria-hidden="true">2</span>
+        <div class="flow-body">
+          <b>Выбрать доступного собеседника</b>
+          <span>Недоступные видны с причиной, но не выглядят доступными.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="choose">Выбрать Миру</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="read">
+        <span class="flow-num" aria-hidden="true">3</span>
+        <div class="flow-body">
+          <b>Прочитать историю и контекст</b>
+          <span>Подтверждённые отношения, присутствие, место-источник; неизвестное подписано.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="read">Открыть контекст</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="compose">
+        <span class="flow-num" aria-hidden="true">4</span>
+        <div class="flow-body">
+          <b>Свободная реплика</b>
+          <span>Быстрый ответ только заполняет поле; черновик сохраняется.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="compose">Заполнить черновик</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="send">
+        <span class="flow-num" aria-hidden="true">5</span>
+        <div class="flow-body">
+          <b>Отправить явно</b>
+          <span>Отправка → ответ / отказ / ошибка; успех не имитируется при отказе.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="send">Отправить</button>
+            <button type="button" data-flow="error">Показать ошибку</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="return">
+        <span class="flow-num" aria-hidden="true">6</span>
+        <div class="flow-body">
+          <b>Вернуться к месту</b>
+          <span>Место открыто как контекст; черновик и история сохранены; MOVE не выполнен.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="place">К месту</button>
+            <button type="button" data-flow="return">Назад в чат</button>
+          </div>
+        </div>
+      </li>
+    </ol>
+    <div class="note note-warning">
+      <strong>Граница фрагмента.</strong> Фрагмент не меняет мир, не двигает героя и не отправляет
+      сообщений: переход только открывает контекст. Связанные фрагменты:
+      <a href="374-people.html">374-people.html</a> ·
+      <a href="364-navigation.html">#364 навигация</a> ·
+      <a href="363-component-sheet.html">#363 компоненты</a> ·
+      статический борд <a href="375-chat.svg">375-chat.svg</a>.
+    </div>
+  </section>
+
+  <section class="section" id="matrix">
+    <div class="section-head">
+      <h2>Матрица состояний</h2>
+      <p>Семь состояний из issue #375 и честные ответы макета. Отправка подтверждается миром, а не клиентом.</p>
+    </div>
+    <table>
+      <thead><tr><th>Состояние</th><th>Что видит игрок</th><th>Что можно</th><th>Честный выход</th></tr></thead>
+      <tbody>
+        <tr>
+          <td data-label="Состояние">Пусто (<code>empty</code>)</td>
+          <td data-label="Что видит игрок">«История пуста · это начало разговора»; имя и присутствие собеседника; поле свободного текста доступно</td>
+          <td data-label="Что можно">написать свободный текст, быстрый ответ, вернуться к месту</td>
+          <td data-label="Выход">→ отправка / ответ</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Печатает (<code>typing</code>)</td>
+          <td data-label="Что видит игрок">индикатор «печатает…»; история выше; поле доступно</td>
+          <td data-label="Что можно">продолжить писать, отправить, вернуться</td>
+          <td data-label="Выход">→ отправка / ответ</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Отправка (<code>sending</code>)</td>
+          <td data-label="Что видит игрок">реплика помечена «отправляется…»; черновик сохраняется до подтверждения; кнопка отправки занята</td>
+          <td data-label="Что можно">дождаться ответа, вернуться к месту (черновик сохранится)</td>
+          <td data-label="Выход">→ ответ / ошибка</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Ответ (<code>reply</code>)</td>
+          <td data-label="Что видит игрок">ответ собеседника в истории; поле снова доступно; черновик очищен после подтверждения</td>
+          <td data-label="Что можно">писать дальше, быстрый ответ, вернуться</td>
+          <td data-label="Выход">→ следующая отправка</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Ошибка (<code>error</code>)</td>
+          <td data-label="Что видит игрок">«Сообщение не отправлено · черновик сохранён»; причина честная; успех не имитируется</td>
+          <td data-label="Что можно">повторить позже, скопировать текст, вернуться</td>
+          <td data-label="Выход">→ повтор только по явному действию</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Собеседник ушёл (<code>left</code>)</td>
+          <td data-label="Что видит игрок">«Мира ушла · разговор завершён»; поле недоступно, причина видна; черновик сохранён</td>
+          <td data-label="Что можно">прочитать историю, вернуться к людям, к месту</td>
+          <td data-label="Выход">→ новый разговор только после подтверждённой встречи</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Нет сети (<code>offline</code>)</td>
+          <td data-label="Что видит игрок">«Нет сети · черновик сохранён»; поле редактируется, отправка недоступна</td>
+          <td data-label="Что можно">править черновик, повторить соединение, вернуться</td>
+          <td data-label="Выход">→ после связи: отправка снова доступна</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Переключатель режима</td>
+          <td data-label="Что видит игрок"><span class="tag tag-bad">отсутствует</span> никакой кнопки режима управления</td>
+          <td data-label="Что можно">разговор регулируется присутствием и явными действиями, не режимом</td>
+          <td data-label="Выход">снят решением #397</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Правила честности разговора</h3>
+    <table>
+      <thead><tr><th>Правило</th><th>Как показано в макете</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Правило">Свободный текст всегда при допустимости</td><td data-label="Как показано">поле доступно в пустом, печатает, ответе и при ошибке; блокируется только когда разговор невозможен (ушёл) или сеть не даёт отправить</td></tr>
+        <tr><td data-label="Правило">Отправка только явно</td><td data-label="Как показано">быстрый ответ заполняет поле, но не отправляет; Enter в поле — перенос строки; отправляет кнопка</td></tr>
+        <tr><td data-label="Правило">Черновик не теряется</td><td data-label="Как показано">сохраняется при переходе к месту и возврате, при ошибке и смене собеседника; очищается только после подтверждённой отправки</td></tr>
+        <tr><td data-label="Правило">Переход не действие</td><td data-label="Как показано">«К месту» и «Назад в чат» не отправляют сообщение и не выполняют MOVE</td></tr>
+        <tr><td data-label="Правило">Собеседник не выдуман</td><td data-label="Как показано">только подтверждённые имя, роль и отношения; неизвестное подписано «не уточнено»</td></tr>
+        <tr><td data-label="Правило">Нет Flux — нет блокировки</td><td data-label="Как показано">без Flux доступны выбор, история, свободный текст, отправка по правилам мира и возврат; макет не рисует LLM-ответ</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="components">
+    <div class="section-head">
+      <h2>Использование компонентов #363</h2>
+      <p>Каждый элемент опирается на токены и правила из <code>363-design-tokens.md</code>, без новой палитры.</p>
+    </div>
+    <table>
+      <thead><tr><th>Компонент</th><th>Где в макете</th><th>Токены и правила #363</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Компонент">Оболочка игры</td><td data-label="Где">рейл из девяти пунктов (desktop), dock (mobile), шапка контекста и HUD</td><td data-label="Токены"><code>--game-bg</code>, <code>--game-panel</code>, <code>--game-border</code>; активный пункт <code>--game-warm</code> + <code>--game-accent</code>; цель ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Список собеседников</td><td data-label="Где">desktop-колонка «Кто рядом»; mobile-полоса</td><td data-label="Токены"><code>--game-bg</code> строки, <code>--game-border</code>, радиус 8; выбранный — <code>--game-warm</code> + inset <code>--game-accent</code></td></tr>
+        <tr><td data-label="Компонент">Пузырь сообщения</td><td data-label="Где">история разговора</td><td data-label="Токены">NPC — <code>--game-bg</code>, герой — <code>--game-warm</code>; системный/ожидающий — пунктир; ошибка — <code>--game-critical</code> + заливка 7%</td></tr>
+        <tr><td data-label="Компонент">Чип присутствия</td><td data-label="Где">на месте / не рядом / ушёл / не подтверждено</td><td data-label="Токены">success / warning / critical + заливка 8%; точка и текст, не только цвет</td></tr>
+        <tr><td data-label="Компонент">Быстрые ответы</td><td data-label="Где">над полем ввода</td><td data-label="Токены">радиус 999, <code>--game-border</code>, 11px; ≥ 44px; заполняют поле, не отправляют</td></tr>
+        <tr><td data-label="Компонент">Поле свободной реплики</td><td data-label="Где">низ разговора</td><td data-label="Токены"><code>--game-panel</code>, <code>--game-border</code>, радиус 8; <code>:focus-visible</code>; подпись про свободный текст и явную отправку</td></tr>
+        <tr><td data-label="Компонент">Primary-кнопка</td><td data-label="Где">«Отправить»</td><td data-label="Токены"><code>--game-accent</code>, текст <code>--game-panel</code>, hover <code>--game-accent-hover</code>; ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Secondary-кнопка / ссылка</td><td data-label="Где">«← К месту», «Назад в чат», «К людям», retry</td><td data-label="Токены"><code>--game-panel</code>, <code>--game-border</code>, текст <code>--game-accent</code>; ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Контекст</td><td data-label="Где">правая колонка desktop и строка mobile</td><td data-label="Токены"><code>--game-panel</code>, <code>--game-dim</code> 11px; подтверждённое отдельно от «не уточнено»</td></tr>
+        <tr><td data-label="Компонент">Блок приватности</td><td data-label="Где">контекст и шапка разговора</td><td data-label="Токены">пунктир <code>--game-border</code>, 11px <code>--game-dim</code>; монограмма вместо чужого портрета</td></tr>
+        <tr><td data-label="Компонент">Focus ring</td><td data-label="Где">все кнопки, поле, ссылки, собеседники</td><td data-label="Токены"><code>:focus-visible</code>, 2px <code>--game-focus</code>, offset 2</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      <strong>Только существующий язык.</strong> Палитра, типографика, радиусы и цели взяты из §27/§27.1
+      и #363; новых цветов нет. Реплики, имена и время в кадре условны и подписаны как данные.
+    </div>
+  </section>
+
+  <section class="section" id="capabilities">
+    <div class="section-head">
+      <h2>Существующие возможности и границы</h2>
+      <p>Что уже есть как контекст, что предлагает макет и что он намеренно не делает.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Существует <span class="tag tag-ok">real</span></h3>
+        <ul>
+          <li>оболочка #364: девять пунктов навигации и общий контекст героя;</li>
+          <li>маршрут <code>#/chat</code> и разговор с жителем;</li>
+          <li>история сообщений и свободное поле ввода с явной отправкой;</li>
+          <li>имя собеседника, место и присутствие как контекст;</li>
+          <li>возврат в исходный контекст места без потери разговора;</li>
+          <li>контракт личности #397 как design input, без переключателя режимов.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Предлагает макет <span class="tag tag-warn">design</span></h3>
+        <ul>
+          <li>выбор собеседника с честной доступностью;</li>
+          <li>подтверждённый социальный контекст отдельно от «не уточнено»;</li>
+          <li>свободный текст как основное поле, быстрые ответы как подсказки;</li>
+          <li>черновик, который переживает переход, ошибку и возврат;</li>
+          <li>состояния «пусто / печатает / отправка / ответ / ошибка / ушёл / нет сети»;</li>
+          <li>матрицу состояний и кликабельный фрагмент атласа.</li>
+          <li class="mini">Ничего из этого не заявлено как существующая функция.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не добавляется <span class="tag tag-bad">boundary</span></h3>
+        <ul>
+          <li>никакого переключателя режимов (#397);</li>
+          <li>никакой отправки при навигации или смене состояния;</li>
+          <li>никакого перемещения героя (MOVE) из чата;</li>
+          <li>никаких выдуманных отношений, репутации или портретов;</li>
+          <li>никакого фальшивого LLM/Flux-ответа;</li>
+          <li>никакого production-кода, тестов, specs и других бордов.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Правила разговора <span class="tag">contract</span></h3>
+        <ul>
+          <li>свободный текст всегда доступен, когда взаимодействие разрешено;</li>
+          <li>отправка — только явное действие игрока;</li>
+          <li>черновик не теряется при переходе, ошибке и возврате;</li>
+          <li>переход «Место ↔ Чат» не отправляет сообщение и не двигает героя;</li>
+          <li>недоступный собеседник не выглядит доступным;</li>
+          <li>ответ, отказ и ошибка различаются и не подменяются успехом.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-success">
+      <strong>Пример приёмки (Gherkin).</strong> Дано: разговор с доступным жителем открыт.
+      Когда игрок вводит свободный текст, тогда поле принимает его, а отправка происходит только
+      по явному действию. Дано: черновик введён. Когда игрок уходит к месту и возвращается,
+      тогда черновик сохранён. Дано: переход «Место → Чат» или «Чат → Место». Когда он происходит,
+      тогда ни одно сообщение не отправлено и герой не перемещён. Дано: отправка не удалась.
+      Когда показана ошибка, тогда черновик остаётся, а повтор не выдаётся за успех. Дано: собеседник
+      ушёл. Когда открыт разговор, тогда поле недоступно с причиной, а не выглядит рабочим.
+      Дано: нет сети. Когда открыт разговор, тогда черновик сохранён, отправка недоступна и причина
+      видна. Дано: Flux недоступен. Когда открыт чат, тогда выбор, история, свободное поле и возврат
+      остаются доступными, а макет не рисует LLM-ответ.
+    </div>
+  </section>
+
+  <section class="section" id="handoff">
+    <div class="section-head">
+      <h2>Design handoff: что фиксирует макет и что реализует production</h2>
+      <p>Утверждение дизайна не равно приёмке реализации и не закрывает issue.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Этот handoff фиксирует <span class="tag tag-ok">design</span></h3>
+        <ul>
+          <li>композицию desktop 1440×900 и mobile 390×844 в оболочке #364;</li>
+          <li>иерархию: собеседник → история → быстрые ответы → свободное поле;</li>
+          <li>доступность собеседника отдельно от его присутствия в истории;</li>
+          <li>правило «свободный текст при допустимости, отправка только явно»;</li>
+          <li>сохранение черновика при переходе, ошибке и возврате;</li>
+          <li>честные состояния и границы: 44×44, focus, 11px-пол, reduced motion.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Production реализует отдельно <span class="tag tag-warn">impl</span></h3>
+        <ul>
+          <li>загрузку собеседников, истории и подтверждённого социального контекста;</li>
+          <li>проверку доступности на момент отправки и честный отказ;</li>
+          <li>отправку свободного текста и различение ответа / отказа / ошибки;</li>
+          <li>сохранение черновика per собеседник при переходах и ошибках;</li>
+          <li>маршруты «к месту» и «назад» без MOVE и без отправки;</li>
+          <li>тесты, keyboard/focus и a11y-проверку в браузере на реальных данных.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не в этом артефакте <span class="tag tag-bad">scope</span></h3>
+        <ul>
+          <li>production-код, backend, тесты и specs;</li>
+          <li>изменение <code>374-people.svg</code>, <code>375-chat.svg</code> и других бордов;</li>
+          <li>README каталога вне строк #374/#375;</li>
+          <li>новые персонажи, отношения, репутация или портреты;</li>
+          <li>переключатель режимов и любые его состояния;</li>
+          <li>визуальная приёмка владельцем и закрытие #375.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Доступность <span class="tag">a11y</span></h3>
+        <ul>
+          <li>собеседники — кнопки, история — список, контекст — именованный регион;</li>
+          <li>все цели ≥ 44×44, включая поле и отключённые действия;</li>
+          <li>видимый <code>:focus-visible</code> на кнопках, ссылках и поле;</li>
+          <li>не меньше 11px для подписей, включая dock и чипы;</li>
+          <li>клавиатурный путь: собеседник → история → быстрое поле → отправка → возврат;</li>
+          <li>Enter в поле не отправляет; статусы через <code>role="status"</code> / <code>role="alert"</code>;</li>
+          <li><code>prefers-reduced-motion</code> отключает переходы; горизонтальной прокрутки нет.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-warning">
+      <strong>Отношение к #390.</strong> Фрагмент атласа выше даёт узлы и переходы, но не является
+      полным атласом. #390 потребляет ветку «Место → Чат → реплика → ответ/отказ → место»
+      как одну из ветвей и не переопределяет её.
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span><strong>#375 · Чат.</strong> Интерактивный design handoff, не production-ассет и не игровой факт. Приёмка владельцем и реализация — отдельные шаги.</span>
+    <span>Источники: docs/VISUAL-BIBLE.md §18, §27, §27.1; #363 токены и компоненты; #364 навигация; #374 люди; #390 атлас; issue #375; #397 семантика; 375-chat.svg; README каталога.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  function slice(list) { return Array.prototype.slice.call(list); }
+
+  var stage = document.getElementById("viewport-stage");
+  var viewButtons = slice(document.querySelectorAll("button[data-view]"));
+  var stateButtons = slice(document.querySelectorAll("button[data-state]"));
+  var announcer = document.querySelector("[data-announcer]");
+  var focusAfter = null;
+
+  var NAV = [
+    ["Мир", "◎"], ["Чат", "✉"], ["Люди", "☺"], ["Инвентарь", "▣"], ["Рынок", "◇"],
+    ["Дела", "✎"], ["Цель", "⚑"], ["Профиль", "☰"], ["Образ", "◧"]
+  ];
+
+  /* Условные демонстрационные записи: не игровые факты. */
+  var NPCS = [
+    { id: "mira", name: "Мира Соколова", role: "Пекарь", place: "Пекарня", presence: "available", relation: "знакомый" },
+    { id: "boris", name: "Борис Лебедев", role: "Плотник", place: "Причал", presence: "away", relation: "" },
+    { id: "sonya", name: "Соня Ветрова", role: "Рыбачка", place: "Причал", presence: "left", relation: "" }
+  ];
+
+  var BASE = {
+    mira: [
+      { from: "npc", text: "Добрый день. Чем помочь?", when: "08:03" },
+      { from: "hero", text: "Хочу узнать о товарах.", when: "08:03" }
+    ],
+    boris: [
+      { from: "npc", text: "Плотницкая у причала. Что нужно?", when: "07:58" }
+    ],
+    sonya: []
+  };
+
+  var QUICK = ["Что сегодня свежее?", "Сколько стоит хлеб?", "Можно заказать к вечеру?"];
+
+  var STATE_LABEL = {
+    empty: "пусто",
+    typing: "печатает",
+    sending: "отправка",
+    reply: "ответ",
+    error: "ошибка",
+    left: "собеседник ушёл",
+    offline: "нет сети"
+  };
+
+  var S = {
+    view: "both",
+    state: "reply",
+    npc: "mira",
+    route: "chat",
+    flowStep: "open",
+    thread: [],
+    drafts: { mira: "", boris: "", sonya: "" },
+    pending: "",
+    flash: "",
+    flashKind: "status",
+    lastGood: "reply",
+    timer: null
+  };
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function narrow() { return window.matchMedia("(max-width: 720px)").matches; }
+
+  function fitFrames() {
+    var view = stage.getAttribute("data-view") || "both";
+    var available = Math.max(240, stage.clientWidth - 4) - (view === "both" ? 20 : 0);
+    var total = view === "desktop" ? 1440 : view === "mobile" ? 390 : 1440 + 390;
+    stage.style.setProperty("--scale", String(Math.max(0.2, Math.min(1, available / total))));
+  }
+
+  function npc() {
+    for (var i = 0; i < NPCS.length; i++) if (NPCS[i].id === S.npc) return NPCS[i];
+    return NPCS[0];
+  }
+
+  function initials(name) {
+    return name.split(" ").map(function (p) { return p.charAt(0); }).join("").slice(0, 2).toUpperCase();
+  }
+
+  function presenceOf(r) {
+    if (!r) return "unknown";
+    if (S.state === "left" && r.id === S.npc) return "left";
+    return r.presence;
+  }
+
+  function presenceChip(p) {
+    if (p === "available") return '<span class="presence ok"><span class="dot" aria-hidden="true"></span>На месте</span>';
+    if (p === "away") return '<span class="presence warn"><span class="dot" aria-hidden="true"></span>Не рядом</span>';
+    if (p === "left") return '<span class="presence bad"><span class="dot" aria-hidden="true"></span>Ушёл</span>';
+    return '<span class="presence warn"><span class="dot" aria-hidden="true"></span>Не подтверждено</span>';
+  }
+
+  function canWrite() {
+    var r = npc();
+    return r.presence === "available" && S.state !== "left";
+  }
+
+  function canSend() {
+    return canWrite() && S.state !== "offline" && S.state !== "sending";
+  }
+
+  function navHtml() {
+    return NAV.map(function (item) {
+      var current = item[0] === "Чат";
+      return '<button type="button" data-act="nav" data-nav="' + esc(item[0]) + '"' +
+        (current ? ' aria-current="page"' : "") + ">" +
+        '<span class="ico" aria-hidden="true">' + item[1] + "</span><span>" + esc(item[0]) + "</span></button>";
+    }).join("");
+  }
+
+  function ctxHtml() {
+    var chip = '<span class="hud">+18°C · ясно</span>';
+    if (S.state === "offline") chip = '<span class="hud bad">Нет сети</span>';
+    if (S.state === "error") chip = '<span class="hud warn">Ответ не подтверждён</span>';
+    return '<div class="ctx">' +
+        '<span class="avatar" aria-hidden="true">АМ</span>' +
+        '<span class="who"><b>Алиса Морозова</b><span>Фермер · Дом · День 17 · 08:03</span></span>' +
+      "</div>" +
+      '<div class="meta">' + chip + '<span>08:03</span><span>Чат · #/chat</span><span>Рейнеке</span>' +
+      "</div>";
+  }
+
+  function headHtml(mobile) {
+    return '<header class="route-head"><div>' +
+        '<div class="eyebrow">Чат · #/chat</div>' +
+        "<h2>Чат</h2>" +
+        "<p>Разговор · история · свободная реплика · возврат к месту</p>" +
+      "</div>" +
+      '<span class="badge">' + (mobile ? "390×844" : "1440×900") + " · условный кадр</span></header>";
+  }
+
+  function hudRowHtml() {
+    var chips = '<span class="hchip">День 17 · 08:03</span>' +
+      '<span class="hchip">+18°C · ясно</span>' +
+      '<span class="hchip">Место-источник: Пекарня</span>' +
+      '<span class="hchip">Портреты: только владельцу</span>';
+    if (S.state === "offline") chips += '<span class="hchip bad">Нет сети</span>';
+    if (S.state === "error") chips += '<span class="hchip warn">Последнее подтверждение: 08:01</span>';
+    return '<div class="hud-row" aria-label="HUD мира">' + chips + "</div>";
+  }
+
+  /* ---------- thread ---------- */
+
+  function buildThread(state, r) {
+    if (state === "empty") return [];
+    var base = (BASE[r.id] || []).slice();
+    if (state === "typing") {
+      return base.concat([
+        { from: "hero", text: "Что сегодня свежее?", when: "08:04" },
+        { from: "npc", typing: true, text: r.name + " печатает…", when: "" }
+      ]);
+    }
+    if (state === "sending") {
+      return base.concat([
+        { from: "hero", text: "Возьму один хлеб.", when: "08:04" },
+        { from: "hero", pending: true, text: "Возьму один хлеб.", when: "08:04" }
+      ]);
+    }
+    if (state === "reply") {
+      return base.concat([
+        { from: "hero", text: "Возьму один хлеб.", when: "08:04" },
+        { from: "npc", text: "Свежий вышел в 07:40. Один?", when: "08:04" }
+      ]);
+    }
+    if (state === "error") {
+      return base.concat([
+        { from: "hero", text: "Возьму один хлеб.", when: "08:04" },
+        { from: "hero", error: true, text: "Возьму один хлеб.", when: "08:04" },
+        { from: "system", text: "Сообщение не отправлено · черновик сохранён", when: "" }
+      ]);
+    }
+    if (state === "left") {
+      return base.concat([
+        { from: "npc", text: "Мне нужно идти. До вечера!", when: "08:04" },
+        { from: "system", text: r.name + " ушла · разговор завершён", when: "" }
+      ]);
+    }
+    if (state === "offline") {
+      return base.concat([{ from: "system", text: "Нет сети · черновик сохранён, отправка недоступна", when: "" }]);
+    }
+    return base;
+  }
+
+  function resetThread() {
+    if (S.timer) { clearTimeout(S.timer); S.timer = null; }
+    S.thread = buildThread(S.state, npc());
+    S.pending = "";
+  }
+
+  function msgsHtml() {
+    if (!S.thread.length) {
+      return '<li class="empty-line"><b>История пуста · это начало разговора.</b> Напишите свободно или выберите быстрый ответ — он только заполнит поле.</li>';
+    }
+    return S.thread.map(function (m) {
+      if (m.from === "system") {
+        return '<li class="msg msg-system">' + esc(m.text) + "</li>";
+      }
+      if (m.typing) {
+        return '<li class="msg msg-npc"><span class="msg-who">' + esc(npc().name) + '</span><span class="typing">печатает<i></i><i></i><i></i></span></li>';
+      }
+      var cls = m.from === "hero" ? "msg-hero" : "msg-npc";
+      if (m.pending) cls += " msg-pending";
+      if (m.error) cls += " msg-error";
+      var who = m.from === "hero" ? "Вы" : npc().name;
+      return '<li class="msg ' + cls + '"><span class="msg-who">' + esc(who) + (m.when ? " · " + esc(m.when) : "") + "</span>" +
+        esc(m.text) + (m.pending ? " · отправляется…" : "") + (m.error ? " · не отправлено" : "") + "</li>";
+    }).join("");
+  }
+
+  /* ---------- npc list ---------- */
+
+  function npcButton(r, compact) {
+    var p = presenceOf(r);
+    var selected = r.id === S.npc;
+    var disabled = p !== "available";
+    if (compact) {
+      return '<button type="button" class="' + (selected ? "is-selected" : "") + '" data-act="pick-npc" data-id="' + esc(r.id) + '"' +
+        ' aria-pressed="' + (selected ? "true" : "false") + '"' + (disabled ? ' aria-disabled="true"' : "") + ">" +
+        '<span class="mono" aria-hidden="true">' + esc(initials(r.name)) + "</span>" + esc(r.name.split(" ")[0]) + "</button>";
+    }
+    return '<button type="button" class="npc' + (selected ? " is-selected" : "") + '" data-act="pick-npc" data-id="' + esc(r.id) + '"' +
+      ' aria-pressed="' + (selected ? "true" : "false") + '"' + (disabled ? ' aria-disabled="true"' : "") + ">" +
+      '<span class="mono" aria-hidden="true">' + esc(initials(r.name)) + "</span>" +
+      '<span class="npc-name"><b>' + esc(r.name) + "</b><span>" + esc(r.role) + " · " + esc(r.place || "место не уточнено") + "</span></span>" +
+      presenceChip(p) + "</button>";
+  }
+
+  function npcPanel() {
+    return '<section class="panel npc-panel" aria-label="Кто рядом"><div class="panel-head"><h4>Кто рядом</h4><span class="presence">выбор</span></div>' +
+      '<div class="npc-list">' + NPCS.map(function (r) { return npcButton(r, false); }).join("") + "</div>" +
+      '<p class="micro">Недоступный собеседник виден с причиной, но не выглядит доступным. Портрет не выдумывается: монограмма.</p></section>';
+  }
+
+  function npcStrip() {
+    return '<div class="npc-strip" aria-label="Собеседники">' + NPCS.map(function (r) { return npcButton(r, true); }).join("") + "</div>";
+  }
+
+  /* ---------- conversation ---------- */
+
+  function quickHtml() {
+    var dis = (!canWrite() || S.state === "left" || S.state === "sending") ? " disabled" : "";
+    return '<div class="quick" aria-label="Быстрые ответы">' +
+      QUICK.map(function (q) {
+        return '<button type="button" data-act="quick" data-text="' + esc(q) + '"' + dis + ">" + esc(q) + "</button>";
+      }).join("") + "</div>";
+  }
+
+  function composerHtml() {
+    var r = npc();
+    var writable = canWrite();
+    var sendable = canSend();
+    var draft = S.drafts[S.npc] || "";
+    var placeholder = writable ? "Напишите сообщение…" : "Разговор недоступен";
+    var retryBtn = '<button type="button" class="btn mini-btn" data-act="retry">Повторить соединение</button>';
+    var reason = "";
+    if (!writable) reason = '<p class="micro"><strong>Поле недоступно:</strong> ' + (presenceOf(r) === "left" ? "собеседник ушёл" : "собеседник не рядом") + '. Черновик сохранён.</p>';
+    else if (S.state === "offline") reason = '<p class="micro"><strong>Нет сети:</strong> можно писать, отправка — после связи. Черновик сохранён.</p>' + retryBtn;
+    else if (S.state === "sending") reason = '<p class="micro">Отправляется… Кнопка занята; правки в поле сохранятся.</p>';
+    else if (S.state === "error") reason = '<p class="micro"><strong>Ошибка отправки:</strong> черновик сохранён; повтор только явно.</p>' + retryBtn;
+    return '<div class="composer">' +
+      '<textarea data-draft aria-label="Свободная реплика"' + (writable ? "" : " disabled") + ' placeholder="' + placeholder + '">' + esc(draft) + "</textarea>" +
+      '<div class="composer-row"><span class="micro">Свободный текст · отправка только явно</span>' +
+        '<button type="button" class="btn primary" data-act="send"' + (sendable ? "" : ' aria-disabled="true"') + ">Отправить</button></div>" +
+      reason +
+      "</div>";
+  }
+
+  function convPanel(mobile) {
+    var r = npc();
+    var p = presenceOf(r);
+    return '<section class="panel conv-panel" aria-label="Разговор с ' + esc(r.name) + '">' +
+      '<div class="conv-head">' +
+        '<span class="mono" aria-hidden="true">' + esc(initials(r.name)) + "</span>" +
+        '<span class="conv-who"><b>' + esc(r.name) + "</b><span>" + esc(r.role) + " · " + esc(r.place || "место не уточнено") + " · портрет недоступен</span></span>" +
+        presenceChip(p) +
+        '<button type="button" class="btn mini-btn" data-act="go-place">← К месту: ' + esc(r.place || "место") + "</button>" +
+      "</div>" +
+      '<ol class="msgs" aria-label="История разговора">' + msgsHtml() + "</ol>" +
+      quickHtml() + composerHtml() +
+      (mobile ? '<p class="micro">Контекст: ' + esc(r.relation || "отношение не уточнено") + " · черновик: " + (S.drafts[S.npc] ? "сохранён" : "пуст") + " · Flux/LLM не вызываются.</p>" : "") +
+      "</section>";
+  }
+
+  function ctxPanel() {
+    var r = npc();
+    var p = presenceOf(r);
+    return '<section class="panel ctx-panel" aria-label="Контекст разговора"><div class="panel-head"><h4>Контекст</h4><span class="presence">подтверждённое</span></div>' +
+      '<dl class="kv">' +
+        "<dt>Собеседник</dt><dd>" + esc(r.name) + "</dd>" +
+        "<dt>Роль</dt><dd>" + esc(r.role) + "</dd>" +
+        "<dt>Отношение</dt><dd>" + esc(r.relation || "не уточнено") + "</dd>" +
+        "<dt>Присутствие</dt><dd>" + esc(p === "available" ? "на месте" : p === "away" ? "не рядом" : p === "left" ? "ушёл" : "не подтверждено") + "</dd>" +
+        "<dt>Место-источник</dt><dd>" + esc(r.place || "не уточнено") + "</dd>" +
+        "<dt>Черновик</dt><dd>" + (S.drafts[S.npc] ? "сохранён · " + esc(S.drafts[S.npc]).slice(0, 40) : "пуст") + "</dd>" +
+      "</dl>" +
+      '<div class="privacy-box"><b>Портрет и приватность.</b><span>Изображения других жителей не показываются: монограмма вместо лица; портрет доступен только владельцу из его референсов (#357/#378).</span></div>' +
+      '<p class="micro">Ответы в макете имитированы. Flux/LLM не вызываются; без них выбор, история, свободный текст и возврат остаются доступными.</p>' +
+      "</section>";
+  }
+
+  /* ---------- place route ---------- */
+
+  function placeHtml() {
+    var r = npc();
+    return '<section class="panel" aria-label="Место: ' + esc(r.place || "место") + '">' +
+      '<div class="panel-head"><h4>Место · ' + esc(r.place || "не уточнено") + '</h4><span class="presence ok"><span class="dot" aria-hidden="true"></span>Возврат к разговору возможен</span></div>' +
+      "<h3>" + esc(r.place || "Место") + "</h3>" +
+      '<p class="micro">Вы вернулись в исходный контекст места. Разговор и черновик сохранены; ничего не отправлено, герой не перемещён (без MOVE).</p>' +
+      '<dl class="kv">' +
+        "<dt>Место</dt><dd>" + esc(r.place || "не уточнено") + "</dd>" +
+        "<dt>Собеседник</dt><dd>" + esc(r.name) + "</dd>" +
+        "<dt>Черновик</dt><dd>" + (S.drafts[S.npc] ? "сохранён" : "пуст") + "</dd>" +
+        "<dt>История</dt><dd>" + S.thread.length + " сообщений</dd>" +
+      "</dl>" +
+      '<div class="rcard-actions">' +
+        '<button type="button" class="btn primary" data-act="back-chat">← Назад в чат</button>' +
+        '<a class="btn" href="374-people.html">К людям →</a>' +
+      "</div>" +
+      '<div class="privacy-box"><b>Переход не действие.</b><span>Открытие места не отправляет сообщение и не перемещает героя.</span></div>' +
+      "</section>";
+  }
+
+  /* ---------- screen ---------- */
+
+  function defaultStatus() {
+    if (S.route === "place") return "Место открыто как контекст: черновик и история сохранены, MOVE не выполнен.";
+    switch (S.state) {
+      case "empty": return "История пуста: свободный текст доступен, отправка только явно.";
+      case "typing": return "Собеседник печатает; поле остаётся доступным.";
+      case "sending": return "Отправка идёт: черновик сохраняется до подтверждения.";
+      case "reply": return "Ответ получен; можно писать дальше.";
+      case "error": return "Ошибка отправки: черновик сохранён, успех не имитируется.";
+      case "left": return "Собеседник ушёл: поле недоступно с причиной, история читается.";
+      case "offline": return "Нет сети: черновик сохранён, отправка недоступна.";
+      default: return "";
+    }
+  }
+
+  function statusHtml() {
+    var text = S.flash || defaultStatus();
+    var cls = S.flash ? (S.flashKind === "alert" ? "bad" : S.flashKind === "ok" ? "ok" : S.flashKind === "warn" ? "warn" : "") : "";
+    var role = S.flash && S.flashKind === "alert" ? "alert" : "status";
+    return '<p class="status-line ' + cls + '" role="' + role + '">' + esc(text) + "</p>";
+  }
+
+  function mainView(mobile) {
+    if (S.route === "place") return placeHtml();
+    if (mobile) {
+      return '<div class="chat-grid">' + npcStrip() + convPanel(true) + "</div>";
+    }
+    return '<div class="chat-grid">' + npcPanel() + convPanel(false) + ctxPanel() + "</div>";
+  }
+
+  function screenHtml(mobile) {
+    return headHtml(mobile) + hudRowHtml() + statusHtml() + mainView(mobile);
+  }
+
+  function appClass(mobile) {
+    return "app " + (mobile ? "m" : "d") + " route-" + S.route;
+  }
+
+  function shellHtml(mobile) {
+    return '<div class="' + appClass(mobile) + '" role="group" aria-label="Макет экрана «Чат», ' + (mobile ? "mobile 390×844" : "desktop 1440×900") + '">' +
+      '<div class="brand"><b>ВЛ1: Рейнеке</b><span>Северный остров · Тёплый вечер</span></div>' +
+      '<header class="top">' + ctxHtml() + "</header>" +
+      '<nav class="rail" aria-label="Разделы">' + navHtml() + "</nav>" +
+      '<main class="main">' + screenHtml(mobile) + "</main>" +
+      '<nav class="dock" aria-label="Разделы">' + navHtml() + "</nav>" +
+      "</div>";
+  }
+
+  /* After every history re-render the thread DOM is replaced; bring the latest
+     message back into view so the mobile frame never hides it below the scroll. */
+  function scrollMsgsToLatest() {
+    slice(document.querySelectorAll(".msgs")).forEach(function (box) {
+      if (box.scrollHeight > box.clientHeight) box.scrollTop = box.scrollHeight;
+    });
+  }
+
+  function render() {
+    var ae = document.activeElement;
+    var act = ae && ae.getAttribute ? ae.getAttribute("data-act") : null;
+    var key = "";
+    if (ae && ae.getAttribute) {
+      if (act === "pick-npc") key = ae.getAttribute("data-id") || "";
+      else if (act === "nav") key = ae.getAttribute("data-nav") || "";
+    }
+    var frame = ae && ae.closest ? ae.closest("[data-frame]") : null;
+    var frameName = frame ? frame.getAttribute("data-frame") : null;
+
+    var d = document.querySelector('[data-frame="desktop"]');
+    var m = document.querySelector('[data-frame="mobile"]');
+    if (d) d.innerHTML = shellHtml(false);
+    if (m) m.innerHTML = shellHtml(true);
+    scrollMsgsToLatest();
+
+    if (announcer) announcer.textContent = "Состояние: " + STATE_LABEL[S.state] + "; маршрут: " + S.route + "; собеседник: " + npc().name + ".";
+
+    if (focusAfter) {
+      var el = document.querySelector(focusAfter);
+      if (el && el.focus) el.focus({ preventScroll: true });
+      focusAfter = null;
+    } else if (frameName && act) {
+      var sel = '[data-frame="' + frameName + '"] [data-act="' + act + '"]' + (key ? '[data-id="' + key + '"]' : "");
+      var next = document.querySelector(sel);
+      if (next && next.focus) next.focus({ preventScroll: true });
+    }
+  }
+
+  function syncToolbar() {
+    viewButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-view") === S.view ? "true" : "false"); });
+    stateButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-state") === S.state ? "true" : "false"); });
+    slice(document.querySelectorAll(".flow-step")).forEach(function (li) {
+      if (li.getAttribute("data-step") === S.flowStep) li.setAttribute("aria-current", "step");
+      else li.removeAttribute("aria-current");
+    });
+  }
+
+  function setView(view) {
+    S.view = view;
+    stage.setAttribute("data-view", view);
+    syncToolbar();
+    fitFrames();
+  }
+
+  function setState(name) {
+    S.state = name;
+    S.route = "chat";
+    S.flash = "";
+    S.flashKind = "status";
+    if (name !== "error" && name !== "offline" && name !== "left" && name !== "sending") S.lastGood = name;
+    resetThread();
+    syncToolbar();
+    render();
+  }
+
+  function setNpc(id) {
+    var r = null;
+    for (var i = 0; i < NPCS.length; i++) if (NPCS[i].id === id) r = NPCS[i];
+    if (!r) return;
+    S.npc = id;
+    S.route = "chat";
+    resetThread();
+    if (r.presence !== "available") {
+      S.flash = "Собеседник недоступен: " + (r.presence === "away" ? "не рядом" : "ушёл") + ". Поле ввода не выглядит рабочим.";
+      S.flashKind = "warn";
+    } else {
+      S.flash = "Собеседник выбран: " + r.name + ". История и черновик сохранены.";
+      S.flashKind = "status";
+    }
+    syncToolbar();
+    render();
+  }
+
+  function flash(text, kind) {
+    S.flash = text;
+    S.flashKind = kind || "status";
+    render();
+  }
+
+  function send() {
+    var r = npc();
+    if (S.state === "sending") {
+      flash("Отправка уже идёт: дождитесь ответа. Черновик и правки не потеряются.", "warn");
+      return;
+    }
+    if (!canWrite()) {
+      flash("Отправка недоступна: " + (presenceOf(r) === "left" ? "собеседник ушёл" : "собеседник не рядом") + ".", "warn");
+      return;
+    }
+    var text = (S.drafts[S.npc] || "").trim();
+    if (S.state === "offline") {
+      flash("Нет сети: сообщение не отправлено, черновик сохранён.", "warn");
+      return;
+    }
+    if (S.state === "error") {
+      flash("Мир не принял сообщение: ошибка не выдаётся за успех. Черновик сохранён.", "alert");
+      return;
+    }
+    if (!text) {
+      flash("Пустая реплика: введите свободный текст или выберите быстрый ответ.", "status");
+      return;
+    }
+    S.pending = text;
+    S.thread = S.thread.concat([{ from: "hero", pending: true, text: text, when: "08:05" }]);
+    S.state = "sending";
+    S.flash = "Отправляется… Черновик сохранится до подтверждения.";
+    S.flashKind = "status";
+    syncToolbar();
+    render();
+    if (S.timer) clearTimeout(S.timer);
+    S.timer = setTimeout(function () {
+      S.timer = null;
+      var sent = S.pending;
+      S.thread = S.thread.filter(function (m) { return !m.typing; }).map(function (m) {
+        if (!m.pending) return m;
+        return { from: m.from, text: m.text, when: m.when, sent: true };
+      }).concat([
+        { from: "npc", text: "Принято. Уточню и вернусь с ответом.", when: "08:05" }
+      ]);
+      S.pending = "";
+      /* Clear only the confirmed text: a new draft typed during flight survives. */
+      var draftNow = S.drafts[S.npc] || "";
+      if (draftNow.trim() === sent.trim() || !draftNow) {
+        S.drafts[S.npc] = "";
+        S.flash = "Ответ получен: черновик очищен после подтверждения.";
+      } else {
+        S.flash = "Ответ получен: реплика подтверждена, новый черновик сохранён.";
+      }
+      S.state = "reply";
+      S.flashKind = "ok";
+      syncToolbar();
+      render();
+    }, 900);
+  }
+
+  function goPlace() {
+    S.route = "place";
+    S.flowStep = "return";
+    S.flash = "Место открыто как контекст: сообщение не отправлено, MOVE не выполнен.";
+    S.flashKind = "ok";
+    syncToolbar();
+    render();
+  }
+
+  function backChat() {
+    S.route = "chat";
+    S.flowStep = "read";
+    S.flash = "Возврат в чат: история и черновик сохранены.";
+    S.flashKind = "ok";
+    syncToolbar();
+    render();
+  }
+
+  function retryConnection() {
+    S.state = S.lastGood;
+    resetThread();
+    S.flash = "Связь восстановлена (имитация): отправка снова доступна; отправьте сообщение явно.";
+    S.flashKind = "ok";
+    focusAfter = '[data-frame="' + visibleFrame() + '"] [data-draft]';
+    syncToolbar();
+    render();
+  }
+
+  function navClick(name) {
+    if (name === "Чат") {
+      S.flash = "Вы уже в разделе «Чат».";
+      S.flashKind = "status";
+    } else if (name === "Люди") {
+      S.flash = "Раздел «Люди» открывается отдельным фрагментом 374-people.html.";
+      S.flashKind = "status";
+    } else {
+      S.flash = "Раздел «" + name + "» в этот фрагмент не входит; макет не меняет маршрут.";
+      S.flashKind = "status";
+    }
+    render();
+  }
+
+  function quick(text) {
+    if (!canWrite()) return;
+    S.drafts[S.npc] = text;
+    S.flash = "Быстрый ответ заполнил поле. Отправка остаётся явной.";
+    S.flashKind = "status";
+    focusAfter = '[data-frame="' + visibleFrame() + '"] [data-draft]';
+    render();
+  }
+
+  function visibleFrame() {
+    return stage.getAttribute("data-view") === "mobile" ? "mobile" : "desktop";
+  }
+
+  function runFlow(step) {
+    if (step === "open") {
+      S.route = "chat"; S.state = "reply"; S.flowStep = "open";
+      resetThread();
+      S.flash = "Чат открыт из места «Пекарня»; сообщение не отправлено.";
+      S.flashKind = "status";
+      syncToolbar(); render();
+    } else if (step === "choose") {
+      setNpc("mira");
+      S.flowStep = "choose";
+      syncToolbar(); render();
+    } else if (step === "read") {
+      S.route = "chat"; S.flowStep = "read";
+      S.flash = "Контекст прочитан: подтверждённое отдельно от «не уточнено».";
+      S.flashKind = "status";
+      syncToolbar(); render();
+    } else if (step === "compose") {
+      quick(QUICK[0]);
+      S.flowStep = "compose";
+      syncToolbar(); render();
+    } else if (step === "send") {
+      S.flowStep = "send";
+      send();
+    } else if (step === "error") {
+      setState("error");
+      S.flowStep = "send";
+      syncToolbar(); render();
+    } else if (step === "place") {
+      goPlace();
+    } else if (step === "return") {
+      backChat();
+    }
+  }
+
+  document.addEventListener("input", function (ev) {
+    var t = ev.target;
+    if (!t || !t.matches || !t.matches("[data-draft]")) return;
+    S.drafts[S.npc] = t.value;
+    slice(document.querySelectorAll("[data-draft]")).forEach(function (x) {
+      if (x !== t) x.value = t.value;
+    });
+  });
+
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter" && ev.target && ev.target.matches && ev.target.matches("[data-draft]") && (ev.ctrlKey || ev.metaKey)) {
+      ev.preventDefault();
+      send();
+    }
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-act]") : null;
+    if (!el) return;
+    var act = el.getAttribute("data-act");
+    if (act === "nav") navClick(el.getAttribute("data-nav"));
+    else if (act === "pick-npc") setNpc(el.getAttribute("data-id"));
+    else if (act === "quick") quick(el.getAttribute("data-text"));
+    else if (act === "send") send();
+    else if (act === "go-place") goPlace();
+    else if (act === "back-chat") backChat();
+    else if (act === "retry") retryConnection();
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-flow]") : null;
+    if (el) runFlow(el.getAttribute("data-flow"));
+  });
+
+  viewButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+  });
+  stateButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setState(b.getAttribute("data-state")); });
+  });
+
+  document.getElementById("chat-reset").addEventListener("click", function () {
+    var view = narrow() ? "mobile" : "both";
+    S.view = view;
+    S.state = "reply";
+    S.npc = "mira";
+    S.route = "chat";
+    S.flowStep = "open";
+    S.drafts = { mira: "", boris: "", sonya: "" };
+    S.flash = "";
+    S.flashKind = "status";
+    S.lastGood = "reply";
+    stage.setAttribute("data-view", view);
+    resetThread();
+    syncToolbar();
+    fitFrames();
+    render();
+  });
+
+  resetThread();
+  /* On a narrow viewport "both" frames shrink to an unreadable scale; show the mobile frame. */
+  if (narrow()) {
+    S.view = "mobile";
+    stage.setAttribute("data-view", "mobile");
+  }
+  fitFrames();
+  window.addEventListener("resize", fitFrames);
+  syncToolbar();
+  render();
+})();
+</script>
+</body>
+</html>
