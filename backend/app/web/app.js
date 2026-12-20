@@ -3711,8 +3711,9 @@ function ctxBackHash() {
 }
 
 /* Module-level once-guard: the Escape handler is bound exactly once per
-   page load; it acts only while a selection card is open. No other Escape
-   handling exists in app.js. */
+   page load; it acts only while a selection card is open. The #441 PR5b
+   return summary binds its own Escape handler earlier (boot, before
+   route()) and suppresses this one only when it actually closed the panel. */
 let poiKeydownBound = false;
 function bindPoiSelectionKeys() {
   if (poiKeydownBound) return;
@@ -7240,6 +7241,8 @@ function presenceStop() {
   // #441 PR4a: the thoughts runtime is owned by the presence session — a
   // stop (flag OFF, character switch, 404, teardown) voids it.
   thoughtsReset();
+  // #441 PR5a: the return summary rides the same session ownership.
+  returnReset();
 }
 
 function presenceArmRetry(gen) {
@@ -7255,6 +7258,10 @@ function presenceArmRetry(gen) {
 async function presenceJoin() {
   if (!presenceClient.enabled || presenceClient.inFlight) return;
   const gen = presenceClient.generation;
+  const cid = presenceClient.characterId;
+  // #441 PR5a: the return runtime's token for this join attempt -- a reset
+  // during the flight advances it and voids the response.
+  const returnSeq = ++returnRuntime.seq;
   presenceClient.inFlight = true;
   presenceShowIndicator();
   presenceIndicatorState("reconnecting");
@@ -7262,10 +7269,17 @@ async function presenceJoin() {
     const r = await api("/presence/join", { method: "POST", body: {
       character_id: presenceClient.characterId,
       client_instance_id: presenceInstanceId(),
+      // #441 PR5a: ask for the acquiring-join return summary; the backend
+      // answers with the field only on the ABSENT->PRESENT transition.
+      return_summary: true,
     } });
     if (presenceClient.generation !== gen || !presenceClient.enabled) return;
     presenceClient.joined = true;
-    presenceClient.epoch = r && r.authority_epoch;
+    const epoch = r && r.authority_epoch;
+    presenceClient.epoch = epoch;
+    // #441 PR5a: publish the summary only while the tokens captured at
+    // dispatch are still current (a late response is dropped).
+    returnCapture(gen, cid, epoch, returnSeq, r && r.return_summary);
     // #441 PR4c2: a fresh acquisition resets the user's «Скрыть» -- the new
     // authority session owns a new bubble (a poll-driven revalidation never
     // does).
@@ -7320,6 +7334,8 @@ async function presenceHeartbeat(isRetry) {
       // #441 PR4a: authority loss voids the thoughts state; a fresh join
       // is the only way back.
       thoughtsReset();
+      // #441 PR5a: the return summary is voided by the same authority loss.
+      returnReset();
     }
     presenceIndicatorState("disconnected");
     presenceArmRetry(gen);
@@ -7345,6 +7361,222 @@ function presenceReconcile() {
   presenceClient.characterId = S.character.id;
   presenceShowIndicator();
   presenceJoin();
+}
+
+/* ---------- #441 PR5a: session-owned return-summary runtime ----------
+   The client half of the «while you were away» surface: the state (PR5a)
+   and its non-modal render (PR5b, below the capture).
+   The acquiring join may carry `return_summary` (the backend projects it
+   inside the join's serialized transaction and attaches it only after the
+   commit). The runtime is owned by the presence session, so every capture is
+   guarded by the tokens taken when the join flew:
+   - generation/character come from the presence client at join dispatch and
+     the epoch is the authority epoch that join issued;
+   - seq is this runtime's own monotonic token: one per join dispatch, and
+     every reset advances it, so a late response can never publish into a
+     newer session.
+   A successful join without a summary (reconnect/session fence) parks the
+   state as "none". Flag OFF: there is no /presence/* traffic at all, so the
+   summary rides only the existing join attempt.
+   States: idle | none | first | returned | empty | incomplete. */
+const RETURN_IDLE = {
+  characterId: null, epoch: null, summary: null, state: "idle", hidden: true,
+};
+
+const returnRuntime = {
+  generation: 0,   // presence generation the captured summary belongs to
+  characterId: null,
+  epoch: null,     // authority epoch issued by that join
+  seq: 0,          // monotonic token: one per join dispatch and per reset
+  summary: null,   // the backend payload the panel renders
+  state: "idle",   // idle | none | first | returned | empty | incomplete
+  hidden: true,    // nothing is showable (idle/none)
+};
+
+/* Restore the idle shape IN PLACE (the object is shared, the const is never
+   reassigned); the monotonic tokens advance so a late response can never
+   match a newer session. */
+function returnReset() {
+  returnRuntime.generation += 1;
+  returnRuntime.seq += 1;
+  Object.assign(returnRuntime, RETURN_IDLE);
+  // #441 PR5b: the panel goes with the state -- an authority loss is not a
+  // user close, so no focus restore.
+  returnRender();
+}
+
+/* Publish the join's summary only while every captured token is still
+   current: same presence session, character and epoch, and no reset or newer
+   join in between. A late response is dropped without a trace. */
+function returnCapture(gen, cid, epoch, seq, summary) {
+  if (!presenceClient.joined || !presenceClient.enabled
+      || presenceClient.generation !== gen
+      || presenceClient.characterId !== cid
+      || presenceClient.epoch !== epoch
+      || returnRuntime.seq !== seq) return;
+  returnRuntime.generation = gen;
+  returnRuntime.characterId = cid;
+  returnRuntime.epoch = epoch;
+  returnRuntime.summary = summary && typeof summary === "object" ? summary : null;
+  returnRuntime.state = returnRuntime.summary
+    ? String(returnRuntime.summary.state || "none") : "none";
+  returnRuntime.hidden = returnRuntime.summary === null;
+  // #441 PR5b: publish the panel (hidden summary -> this removes it).
+  returnRender();
+}
+
+/* ---------- #441 PR5b: the return summary render (non-modal) ----------
+   One <aside> on document.body -- never a dialog: no aria-modal, no focus
+   trap, and no focus capture on open. Every action inside it is a plain
+   navigation link, plus the close button. Focus is captured only so that
+   returnClose() can RESTORE it; an active task keeps running untouched.
+   Placement is fixed bottom-left: the bottom offset clears the world nav pill
+   (thoughtsHudBottom, the same measurement the HUD thoughts bubble uses) and
+   stacks above a mounted HUD bubble. Every measurement is guarded -- the vm
+   harness has no layout. */
+const RETURN_MESSAGES = {
+  first: "Это ваш первый вход в мир.",
+  returned: "Пока вас не было, произошли события.",
+  empty: "Пока вас не было, ничего значимого не произошло.",
+  incomplete: "Часть истории отсутствует",
+};
+const RETURN_EVENT_CAP = 5;
+
+/* The panel's own bookkeeping: the mounted node and the element to restore
+   focus to on close (captured at open, never focused into the panel). */
+const returnDom = { node: null, focus: null };
+
+function returnTaskText(task) {
+  if (!task) return "";
+  return [codeLabel(TASK_TYPE_RU, task.task_type),
+    codeLabel(TASK_STATUS_RU, task.status)].filter(Boolean).join(" · ");
+}
+
+function returnNowText(summary) {
+  const bits = [];
+  const loc = summary && summary.location;
+  if (loc && loc.name) bits.push(String(loc.name));
+  const task = returnTaskText(summary && summary.task);
+  if (task) bits.push(task);
+  return bits.length ? `Сейчас: ${bits.join(" · ")}` : "";
+}
+
+function returnMessageText(summary) {
+  const message = summary && typeof summary.message === "string"
+    ? summary.message.trim() : "";
+  if (message) return message;
+  return RETURN_MESSAGES[summary && summary.state] || "";
+}
+
+function returnEventsList(summary) {
+  const events = summary && Array.isArray(summary.events) ? summary.events : [];
+  const items = [];
+  for (const evt of events) {
+    if (items.length >= RETURN_EVENT_CAP) break;  // server caps at 5 too
+    if (!evt || typeof evt.text !== "string" || !evt.text) continue;
+    const ts = Number(evt.game_timestamp);
+    items.push(el("li", { class: "return-event" },
+      el("span", { class: "return-event-time" },
+        dayTime(Number.isFinite(ts) ? ts : 0)),
+      el("span", { class: "return-event-text" }, evt.text)));
+  }
+  return items;
+}
+
+function returnBuildNode(summary) {
+  const state = summary && summary.state;
+  const now = returnNowText(summary);
+  const message = returnMessageText(summary);
+  const events = returnEventsList(summary);
+  const task = summary && summary.task;
+  return el("aside", { id: "return-summary", class: "return-summary",
+      "aria-label": "Сводка возвращения" },
+    el("header", { class: "return-head" },
+      el("h2", { class: "return-title" }, "Сводка возвращения"),
+      el("button", { class: "return-close", type: "button",
+        "aria-label": "Закрыть", onclick: () => returnClose() }, "×")),
+    now ? el("p", { class: "return-now" }, now) : null,
+    message ? el("p", { class: "return-message" }, message) : null,
+    events.length ? el("ol", { class: "return-events" }, ...events) : null,
+    state === "incomplete"
+      ? el("p", { class: "return-note" },
+        "События за это время могли не сохраниться.") : null,
+    el("nav", { class: "return-links", "aria-label": "Куда вернуться" },
+      el("a", { href: "#/world", onclick: () => returnClose() }, "К миру"),
+      el("a", { href: "#/events" }, "Журнал событий"),
+      task ? el("a", { href: "#/tasks" }, "Продолжить задачу") : null));
+}
+
+function returnPlace(node) {
+  if (!node) return;
+  let bottom = thoughtsHudBottom();
+  const bubble = document.getElementById("thoughts-bubble");
+  if (bubble && bubble.classList
+      && bubble.classList.contains("thoughts-bubble--hud")
+      && typeof bubble.getBoundingClientRect === "function") {
+    const box = bubble.getBoundingClientRect();
+    if (box && box.height) bottom += Math.round(box.height) + 10;
+  }
+  node.style.bottom = bottom + "px";
+}
+
+function returnRemoveNode() {
+  if (returnDom.node) {
+    returnDom.node.remove();
+    returnDom.node = null;
+  }
+}
+
+function returnRender() {
+  if (returnRuntime.hidden || !returnRuntime.summary) {
+    returnRemoveNode();
+    returnDom.focus = null;
+    return;
+  }
+  // Capture where the player was BEFORE the panel exists; a re-render keeps
+  // the original target (never the panel's own control).
+  if (!returnDom.node) returnDom.focus = document.activeElement || null;
+  returnRemoveNode();
+  const node = returnBuildNode(returnRuntime.summary);
+  document.body.append(node);
+  returnPlace(node);
+  returnDom.node = node;
+}
+
+/* Close: drop the node, then restore focus to the captured element when it is
+   still mounted, else to <main> made programmatically focusable. Nothing here
+   restarts or completes the active task -- it keeps running. */
+function returnClose() {
+  returnRemoveNode();
+  const target = returnDom.focus;
+  returnDom.focus = null;
+  if (target && target.isConnected && typeof target.focus === "function") {
+    target.focus();
+    return;
+  }
+  const main = document.querySelector("main");
+  if (!main || typeof main.focus !== "function") return;
+  if (main.getAttribute("tabindex") === null) main.setAttribute("tabindex", "-1");
+  main.focus();
+}
+
+/* Once-guarded Escape close path, bound at boot (before route(), hence before
+   the world's #310 POI binding). A handled Escape suppresses the #313
+   contextual back via stopImmediatePropagation -- called only when the
+   panel really closed, and only when the environment provides it. */
+let returnKeydownBound = false;
+function bindReturnKeys() {
+  if (returnKeydownBound) return;
+  returnKeydownBound = true;
+  window.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape") return;
+    // #336 rule: Escape inside a form control belongs to the control.
+    const keyTarget = ev.target;
+    if (keyTarget && ["INPUT", "TEXTAREA", "SELECT"].indexOf(keyTarget.tagName) >= 0) return;
+    if (!document.getElementById("return-summary")) return;
+    returnClose();
+    if (typeof ev.stopImmediatePropagation === "function") ev.stopImmediatePropagation();
+  });
 }
 
 /* ---------- #441 PR4a: session-owned thoughts runtime ----------
@@ -8074,6 +8306,8 @@ function thoughtsRender() {
   } else {
     document.body.append(node);
     if (thoughtsInWorldView()) node.style.bottom = thoughtsHudBottom() + "px";
+    // #441 PR5b: the return summary stacks above the HUD bubble.
+    returnPlace(returnDom.node);
   }
   thoughtsDom.node = node;
   thoughtsRestoreFocus(focus);
@@ -11896,4 +12130,8 @@ function onViewportResize() {
   reconcileTerrain("resize");
 }
 window.addEventListener("resize", onViewportResize);
+// #441 PR5b: bind the return summary's Escape close path BEFORE route()
+// (and therefore before the world's #310 POI binding), so the handler that
+// runs first can suppress the #313 contextual back when it closes the panel.
+bindReturnKeys();
 route();

@@ -208,8 +208,8 @@ def test_career_bridge_pins():
     # File-wide #/desire hash links: 8 pre-#75 + 1 career = 9 (m170/m173/
     # m239 record the same total).
     assert js.count('href: "#/desire"') == 9
-    # The career bridge is the file's only #/tasks hash link.
-    assert js.count('href: "#/tasks"') == 1
+    # #441 PR5 adds the return summary's «Продолжить задачу» link.
+    assert js.count('href: "#/tasks"') == 2
 
 
 # ---------- h: profile entry link ----------

@@ -366,7 +366,8 @@ def test_place_back_affordance_goto_world():
 
 def test_presence_literals_intact():
     # F17: verdict literal counts; #441 PR4 adds four "unavailable" thoughts-state sites.
-    for word, n in (("none", 7), ("checking", 1), ("valid", 6),
+    # #441 PR5 adds three "none" occurrences: two in returnCapture and one in its comment block.
+    for word, n in (("none", 10), ("checking", 1), ("valid", 6),
                     ("departed", 5), ("unavailable", 13)):
         assert APP_JS.count(f'"{word}"') == n, f'presence literal "{word}" drifted'
 
