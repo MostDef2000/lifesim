@@ -1,0 +1,1987 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#390 · Атлас POI — один связанный маршрут · интерактивный handoff</title>
+<style>
+  :root {
+    --bg: #F3ECDF;
+    --panel: #FFF9EF;
+    --ink: #30271F;
+    --dim: #69594C;
+    --accent: #86551E;
+    --accent-hover: #6E4519;
+    --success: #42613E;
+    --warning: #805316;
+    --critical: #A13D32;
+    --border: rgba(48, 39, 31, 0.14);
+    --line: rgba(48, 39, 31, 0.12);
+    --focus: rgba(134, 85, 30, 0.45);
+    --warm: rgba(134, 85, 30, 0.12);
+    --shadow-panel: 0 12px 32px rgba(48, 39, 31, 0.16), 0 2px 8px rgba(48, 39, 31, 0.10);
+    --shadow-soft: 0 2px 8px rgba(48, 39, 31, 0.14);
+    --r-panel: 12px;
+    --r-control: 8px;
+    --s1: 4px;
+    --s2: 8px;
+    --s3: 12px;
+    --s4: 20px;
+    --s5: 28px;
+    --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: Georgia, "Times New Roman", serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font-body); }
+  h1, h2, h3, h4 { margin: 0; font-family: var(--font-head); font-weight: 400; line-height: 1.18; }
+  h1 { font-size: clamp(30px, 4vw, 44px); text-wrap: balance; }
+  h2 { font-size: 30px; }
+  h3 { font-size: 22px; }
+  h4 { font-size: 17px; font-family: var(--font-body); font-weight: 700; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--warm); font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button {
+    min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: inherit; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); background: var(--warm); }
+  button:focus-visible, a:focus-visible, input:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--focus); outline-offset: 2px;
+  }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button:disabled:hover { border-color: var(--border); background: var(--panel); }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button[aria-pressed="true"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .skip { position: absolute; left: -999px; top: 8px; z-index: 99; padding: 8px 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--panel); color: var(--ink); font-size: 14px; }
+  .skip:focus { left: 8px; }
+
+  .concept-flag {
+    display: flex; flex-wrap: wrap; gap: 8px 12px;
+    align-items: center; justify-content: center; padding: 8px 16px;
+    border-bottom: 1px solid rgba(161, 61, 50, 0.32); background: #F8E8DC; color: #6B2A22;
+    font-size: 13px; line-height: 1.35; text-align: center;
+  }
+  .concept-flag strong { letter-spacing: 0.02em; }
+
+  .sheet { width: min(1320px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+  .sheet-header { display: grid; gap: 20px; padding: 28px 0 24px; border-bottom: 1px solid var(--line); }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+  .lede { max-width: 84ch; color: var(--dim); font-size: 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 13px; }
+  .pill strong { color: var(--ink); font-weight: 600; }
+  .note { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 14px; }
+  .note strong { color: var(--ink); }
+  .note-critical { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .note-success { border-left-color: var(--success); background: rgba(66, 97, 62, 0.08); }
+  .note-warning { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+  .note a { color: var(--accent); }
+
+  .toolbar {
+    display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; justify-content: space-between; margin: 20px 0; padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
+  .toolbar-label { color: var(--dim); font-size: 13px; }
+  .toolbar button { max-width: 100%; padding: 8px 14px; font-size: 14px; overflow-wrap: anywhere; }
+
+  .section { display: grid; gap: 12px; margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .section-head { display: grid; gap: 8px; max-width: 88ch; }
+  .section-head p { color: var(--dim); }
+  .section h3 { margin-top: 8px; }
+
+  .viewport-stage { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; width: 100%; overflow: auto; padding: 4px 0 8px; --scale: 1; }
+  .viewport-stage[data-view="desktop"] .frame-mobile,
+  .viewport-stage[data-view="mobile"] .frame-desktop { display: none; }
+  .viewport-stage[data-view="mobile"] { justify-content: center; }
+  .frame-wrap {
+    position: relative; flex: 0 0 auto; width: calc(var(--fw) * var(--scale)); height: calc(var(--fh) * var(--scale) + 22px);
+    overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--bg); box-shadow: var(--shadow-panel);
+  }
+  .frame-wrap.frame-desktop { --fw: 1440px; --fh: 900px; }
+  .frame-wrap.frame-mobile { --fw: 390px; --fh: 844px; }
+  .frame { width: var(--fw); height: var(--fh); overflow: hidden; transform: scale(var(--scale)); transform-origin: top left; background: var(--bg); }
+  .frame-slot { width: 100%; height: 100%; }
+  .frame-label { position: static; display: block; height: 22px; line-height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; pointer-events: none; }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .rule-card { display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .rule-card h3 { font-size: 20px; }
+  .rule-card ul, .rule-card ol { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; }
+  .rule-card .mini { color: var(--dim); font-size: 13px; }
+  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border); color: var(--dim); background: var(--bg); display: inline-block; }
+  .tag-ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.1); }
+  .tag-bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .tag-warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; background: var(--panel); border-radius: var(--r-panel); overflow: hidden; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+  th { font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+  td code { white-space: normal; }
+  td .micro, th .micro { color: var(--dim); font-size: 11px; }
+
+  .flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .flow-step { display: grid; grid-template-columns: 32px 1fr; gap: 10px; align-content: start; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .flow-step[aria-current="step"] { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(134, 85, 30, 0.18); }
+  .flow-num { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--warm); color: var(--accent); font-weight: 700; }
+  .flow-body { display: grid; gap: 4px; min-width: 0; }
+  .flow-body b { font-size: 15px; }
+  .flow-body > span { color: var(--dim); font-size: 13px; overflow-wrap: anywhere; }
+  .flow-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .flow-actions button { min-height: 44px; padding: 6px 12px; font-size: 13px; }
+
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .footer { display: grid; gap: 6px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+  .footer strong { color: var(--ink); }
+
+  /* =====================================================================
+     Game Shell inside the fixed frames (#364): brand + 9-item rail on
+     desktop, context header + 9-item dock on mobile. Same shell everywhere.
+     ===================================================================== */
+  .app { position: relative; width: 100%; height: 100%; display: grid; grid-template-columns: 270px minmax(0, 1fr); grid-template-rows: 88px minmax(0, 1fr); background: var(--bg); color: var(--ink); overflow: hidden; font-size: 14px; }
+  .app a { color: var(--accent); }
+  .app .brand { grid-column: 1; grid-row: 1; display: grid; align-content: center; gap: 2px; padding: 0 20px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .brand b { font-family: var(--font-head); font-size: 24px; font-weight: 400; }
+  .app .brand span { color: var(--dim); font-size: 11px; }
+  .app .top { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .ctx { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .app .avatar { display: grid; place-items: center; flex: 0 0 auto; width: 44px; height: 44px; border-radius: 50%; background: var(--warm); color: var(--accent); font-size: 13px; font-weight: 700; }
+  .app .who { display: grid; line-height: 1.25; min-width: 0; }
+  .app .who b { font-size: 15px; }
+  .app .who span { color: var(--dim); font-size: 11px; }
+  .app .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; justify-content: flex-end; }
+  .app .meta span { padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; color: var(--dim); background: var(--bg); white-space: nowrap; }
+  .app .meta .hud { color: var(--accent); border-color: rgba(134, 85, 30, 0.35); background: var(--warm); }
+  .app .meta .hud.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.08); }
+  .app .rail { grid-column: 1; grid-row: 2; display: grid; align-content: start; gap: 2px; padding: 10px; border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
+  .app .rail button { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--dim); font: inherit; font-size: 14px; text-align: left; }
+  .app .rail button:hover { background: var(--warm); }
+  .app .rail button[aria-current="page"] { background: var(--warm); color: var(--accent); font-weight: 700; box-shadow: inset 3px 0 0 var(--accent); }
+  .app .rail .ico { width: 22px; text-align: center; font-size: 16px; }
+  .app .main { grid-column: 2; grid-row: 2; min-width: 0; overflow: auto; display: grid; gap: 10px; align-content: start; padding: 16px 24px 24px; scrollbar-width: thin; scrollbar-color: rgba(48, 39, 31, 0.28) transparent; }
+  .app .main::-webkit-scrollbar { width: 8px; }
+  .app .main::-webkit-scrollbar-thumb { background: rgba(48, 39, 31, 0.24); border-radius: 999px; }
+  .app .dock { display: none; }
+  .app button { min-height: 44px; }
+
+  .app.m { grid-template-columns: minmax(0, 1fr); grid-template-rows: 84px minmax(0, 1fr) 96px; }
+  .app.m .brand, .app.m .rail { display: none; }
+  .app.m .top { grid-column: 1; grid-row: 1; padding: 8px 14px; border-right: 0; }
+  .app.m .avatar { width: 38px; height: 38px; font-size: 12px; }
+  .app.m .who b { font-size: 14px; }
+  .app.m .who span { font-size: 11px; }
+  .app.m .meta { display: none; }
+  .app.m .main { grid-column: 1; grid-row: 2; padding: 10px 12px 14px; gap: 8px; }
+  .app.m .dock { grid-column: 1; grid-row: 3; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); align-content: center; gap: 2px 0; padding: 4px 6px; border-top: 1px solid var(--line); background: var(--panel); }
+  .app.m .dock button { display: grid; justify-items: center; gap: 2px; min-height: 44px; padding: 2px; border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 11px; line-height: 1.1; text-align: center; white-space: nowrap; hyphens: none; }
+  .app.m .dock button:hover { background: var(--warm); }
+  .app.m .dock button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+  .app.m .dock .ico { font-size: 15px; }
+
+  .app.pregame { grid-template-columns: minmax(0, 1fr); }
+  .app.pregame .brand, .app.pregame .rail, .app.pregame .dock { display: none; }
+  .app.pregame .top { grid-column: 1; grid-row: 1; }
+  .app.pregame .main { grid-column: 1; grid-row: 2; }
+  .app.m.pregame { grid-template-rows: 84px minmax(0, 1fr); }
+
+  /* ---------- shared screen pieces ---------- */
+  .app .route-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 4px 12px; }
+  .app .route-head h2 { font-size: 26px; }
+  .app.m .route-head h2 { font-size: 22px; }
+  .app .route-head p { color: var(--dim); font-size: 11px; line-height: 1.4; max-width: 72ch; }
+  .app .badge, .app .chip { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 11px; line-height: 1.3; }
+  .app .chip.ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.08); }
+  .app .chip.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+  .app .chip.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .app .eyebrow { font-size: 11px; letter-spacing: 0.08em; }
+  .app .hud-row { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; color: var(--dim); font-size: 11px; }
+  .app .hud-row .hchip { padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); font-size: 11px; overflow-wrap: anywhere; }
+  .app .hud-row .hchip b { color: var(--ink); font-weight: 600; }
+  .app .hud-row .hchip.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); }
+  .app .hud-row .hchip.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); }
+
+  .app .panel { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); box-shadow: var(--shadow-soft); display: grid; gap: 8px; align-content: start; }
+  .app .panel h3 { font-size: 19px; }
+  .app .panel > h4 { margin: 0; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+  .app .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+  .app .panel-head h4 { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+
+  .app .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; margin: 0; font-size: 11px; }
+  .app .kv dt { color: var(--dim); }
+  .app .kv dd { margin: 0; overflow-wrap: anywhere; }
+
+  .app .state-line { display: flex; align-items: center; gap: 8px; margin: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; font-weight: 600; line-height: 1.4; }
+  .app .state-line .dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .app .state-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .state-line.warn { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); color: var(--warning); }
+  .app .state-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+
+  .app .status-line { margin: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .status-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .status-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+  .app .status-line.warn { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); color: var(--warning); }
+
+  .app .return-bar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+  .app .return-bar .micro { flex: 1 1 180px; }
+
+  .app .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .app .actions .btn { flex: 1 1 auto; }
+  .app .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; line-height: 1.25; text-align: center; text-decoration: none; overflow-wrap: anywhere; }
+  .app .btn:hover { border-color: var(--accent); background: var(--warm); }
+  .app .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
+  .app .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .app .btn.ghost { border-style: dashed; color: var(--accent); }
+  .app .btn.small { min-height: 44px; padding: 6px 10px; font-size: 11px; }
+  .app .btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+  .app .btn[aria-disabled="true"]:hover { border-color: var(--border); background: var(--panel); }
+
+  .app .micro { margin: 0; color: var(--dim); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+  .app .micro strong { color: var(--ink); }
+  .app code { font-size: max(11px, 0.92em); }
+
+  .app .grid2 { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 10px; align-items: start; }
+  .app.m .grid2 { grid-template-columns: minmax(0, 1fr); }
+
+  /* ---------- world ---------- */
+  .app .world-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(260px, 1fr); gap: 10px; align-items: start; }
+  .app.m .world-grid { grid-template-columns: minmax(0, 1fr); }
+  .app .lod { display: flex; flex-wrap: wrap; gap: 6px; }
+  .app .lod button { min-height: 44px; padding: 4px 12px; font-size: 12px; }
+  .app .map { position: relative; height: 300px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: #648391; }
+  .app.m .map { height: 220px; }
+  .app .map-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .app .map[data-lod="1"] .lod2, .app .map[data-lod="1"] .lod3,
+  .app .map[data-lod="2"] .lod3 { display: none; }
+  .app .poi-dot { position: absolute; transform: translate(-50%, -50%); display: grid; place-items: center; width: 44px; height: 44px; min-height: 44px; padding: 0; border: 2px solid var(--dim); border-radius: 50%; background: var(--panel); color: var(--accent); font: 700 12px/1 var(--font-body); }
+  .app .poi-dot:hover { border-color: var(--accent); background: var(--warm); }
+  .app .poi-dot[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: var(--panel); box-shadow: 0 0 0 4px rgba(134, 85, 30, 0.2); }
+  .app .hero-dot { position: absolute; transform: translate(-50%, -50%); display: grid; justify-items: center; gap: 1px; margin-top: 30px; color: var(--success); font-size: 11px; font-weight: 700; pointer-events: none; text-shadow: 0 1px 0 var(--panel); }
+  .app .hero-dot .dot { width: 14px; height: 14px; border: 2px solid var(--panel); border-radius: 50%; background: var(--success); }
+  .app .map-legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 4px; }
+  .app .poi-legend-btn { display: grid; gap: 0; min-height: 44px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; text-align: left; }
+  .app .poi-legend-btn .micro { font-size: 11px; }
+  .app .poi-legend-btn.is-selected { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); background: var(--warm); }
+
+  /* ---------- people / chat ---------- */
+  .app .person-list { display: grid; gap: 6px; }
+  .app .rcard { display: grid; gap: 5px; width: 100%; padding: 9px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; font-size: 12px; text-align: left; }
+  .app button.rcard { cursor: pointer; }
+  .app button.rcard:hover { border-color: var(--accent); background: var(--warm); }
+  .app .rcard.is-selected { border-color: rgba(134, 85, 30, 0.5); background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+  .app .rcard-head { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+  .app .mono { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--border); background: var(--warm); color: var(--accent); font-weight: 700; font-size: 12px; }
+  .app .rcard-name { display: grid; gap: 1px; min-width: 0; line-height: 1.25; }
+  .app .rcard-name b { font-size: 13px; }
+  .app .rcard-name span { color: var(--dim); font-size: 11px; overflow-wrap: anywhere; }
+  .app .presence { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; color: var(--dim); background: var(--panel); white-space: nowrap; }
+  .app .presence .dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+  .app .presence.ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.08); }
+  .app .presence.ok .dot { background: var(--success); }
+  .app .presence.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+  .app .presence.warn .dot { background: var(--warning); }
+  .app .chat-log { display: grid; gap: 6px; }
+  .app .bubble { max-width: 88%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); font-size: 12px; line-height: 1.4; }
+  .app .bubble.me { justify-self: end; background: var(--warm); border-color: rgba(134, 85, 30, 0.3); }
+  .app .bubble .micro { display: block; }
+  .app .field { display: grid; gap: 4px; }
+  .app .field label { color: var(--dim); font-size: 11px; font-weight: 600; }
+  .app .field input { width: 100%; min-height: 44px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 13px; }
+  .app .field input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* ---------- inventory / shop / goals ---------- */
+  .app .card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 6px; }
+  .app .item-card { display: grid; gap: 2px; min-height: 58px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; font-size: 12px; text-align: left; }
+  .app .item-card .micro { font-size: 11px; }
+  .app .item-card.is-selected { border-color: var(--accent); background: var(--warm); box-shadow: inset 3px 0 0 var(--accent); }
+  .app .lot-list { display: grid; gap: 6px; }
+  .app .lot { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; font-size: 12px; text-align: left; }
+  .app .lot .micro { grid-column: 1 / -1; font-size: 11px; }
+  .app .lot.is-selected { border-color: var(--accent); background: var(--warm); box-shadow: inset 3px 0 0 var(--accent); }
+  .app .goal-list { display: grid; gap: 6px; }
+  .app .goal { display: grid; gap: 2px; width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; font-size: 12px; text-align: left; }
+  .app .goal.is-selected { border-color: var(--accent); background: var(--warm); box-shadow: inset 3px 0 0 var(--accent); }
+  .app .bar { height: 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); overflow: hidden; }
+  .app .bar span { display: block; height: 100%; background: var(--accent); }
+  .app .step-list { margin: 0; padding-left: 18px; color: var(--dim); font-size: 11px; display: grid; gap: 2px; }
+  .app .step-list .done { color: var(--success); }
+
+  /* ---------- place ---------- */
+  .app .scene, .app .scene-fallback { position: relative; height: 260px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: #DCE3D6; }
+  .app.m .scene, .app.m .scene-fallback { height: 200px; }
+  .app .scene svg { display: block; width: 100%; height: 100%; }
+  .app .scene-fallback { display: grid; place-content: center; gap: 4px; padding: 16px; background: repeating-linear-gradient(135deg, #EFE4D3, #EFE4D3 12px, #E9DCC8 12px, #E9DCC8 24px); color: var(--dim); font-size: 12px; text-align: center; }
+  .app .scene-fallback b { color: var(--ink); font-size: 15px; }
+
+  /* ---------- profile ---------- */
+  .app .need { display: grid; grid-template-columns: 80px minmax(0, 1fr) 36px; gap: 8px; align-items: center; font-size: 11px; color: var(--dim); }
+  .app .need b { color: var(--ink); font-weight: 600; }
+
+  /* ---------- modal ---------- */
+  .app .modal-layer { position: absolute; inset: 0; z-index: 30; display: grid; place-items: center; padding: 16px; background: rgba(48, 39, 31, 0.28); }
+  .app .modal { width: min(420px, 100%); display: grid; gap: 10px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); box-shadow: var(--shadow-panel); }
+  .app .modal h3 { font-size: 20px; }
+  .app .modal-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .app .modal-actions .btn { flex: 1 1 140px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+  @media (max-width: 720px) {
+    table, thead, tbody, tr, th, td { display: block; width: 100%; }
+    thead { display: none; }
+    tr { margin-bottom: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
+    td { border-bottom: 0; padding: 4px 6px; }
+    td::before { content: attr(data-label) ": "; color: var(--dim); font-weight: 700; }
+    td[data-label="#"]::before { content: "#"; }
+  }
+</style>
+</head>
+<body>
+<a class="skip" href="#screen">Перейти к макету экранов</a>
+<div class="concept-flag" role="note">
+  <strong>ДИЗАЙН-МАКЕТ · #390 · НЕ PRODUCTION-КОД И НЕ ИГРОВОЙ ФАКТ</strong>
+  <span>ПРЕДВАРИТЕЛЬНЫЙ КОНЦЕПТ, НЕ УТВЕРЖДЁННЫЙ PRODUCTION-АССЕТ · §27/§27.1 · приёмка владельцем отдельно</span>
+</div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div class="eyebrow">#390 · атлас POI · волна 5 · один связанный маршрут</div>
+    <h1>Семнадцать экранов, один маршрут: атлас POI</h1>
+    <p class="lede">
+      Связанный кликабельный атлас игрока: шестнадцать статических маршрутов из #364 плюс динамическое
+      Место (<code>#/location/:id</code>), три LOD внутри Мира и один Game Shell на всех экранах.
+      Выбор, осмотр, смена LOD и переходы по навигации никогда не перемещают героя; MOVE возможно только
+      в Месте, только для конкретной подтверждённой локации и только после ответа мира. У каждого экрана
+      есть работающий возврат к источнику, а отсутствие Flux-кадра не блокирует ни контекст, ни возврат.
+    </p>
+    <div class="meta-row">
+      <span class="pill"><strong>Канон:</strong> §27, §27.1</span>
+      <span class="pill"><strong>Навигация:</strong> #364</span>
+      <span class="pill"><strong>Токены:</strong> #363</span>
+      <span class="pill"><strong>Семантика:</strong> #397</span>
+      <span class="pill"><strong>Борд v1:</strong> 390-poi-atlas.svg · не изменяется</span>
+    </div>
+    <div class="note">
+      <strong>Граница артефакта.</strong> Это design handoff, не production-код и не игровой факт.
+      Макет не меняет симуляцию, API, БД, права, роли или другие экраны и не закрывает #390.
+      Имена, суммы, предметы, присутствие, время и погода условны и иллюстративны; каждый кадр помечен
+      «условный кадр · не канон». Админ-экран <code>#/admin</code> намеренно вне атласа игрока.
+      Переключателя режимов нет (#397). Концепт-борд v1 <code>390-poi-atlas.svg</code> и HTML-прототип
+      остаются как есть, не редактируются и не заменяются этим файлом.
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Управление просмотром атласа">
+    <div class="toolbar-group" data-group="view">
+      <span class="toolbar-label">Композиция:</span>
+      <button type="button" data-view="desktop" aria-pressed="false">Desktop 1440×900</button>
+      <button type="button" data-view="mobile" aria-pressed="false">Mobile 390×844</button>
+      <button type="button" data-view="both" aria-pressed="true">Оба рядом</button>
+    </div>
+    <div class="toolbar-group">
+      <span class="toolbar-label">Баннер и тулбар не закреплены: прокручиваются вместе с листом.</span>
+      <button type="button" id="reset-demo">Сбросить демо</button>
+    </div>
+  </div>
+
+  <p class="sr-only" aria-live="polite" data-announcer></p>
+
+  <section class="section" id="screen">
+    <div class="section-head">
+      <h2>Экран</h2>
+      <p>
+        Desktop 1440×900 и mobile 390×844 в одном листе. Внутри кадров — один и тот же Game Shell #364:
+        девять пунктов навигации, контекст героя и HUD. Кнопки внутри кадров имитируют ответ мира;
+        сеть, симуляция и модели не вызываются.
+      </p>
+    </div>
+    <div class="viewport-stage" data-view="both" id="viewport-stage">
+      <div class="frame-wrap frame-desktop">
+        <span class="frame-label">DESKTOP · 1440×900 · логический размер · масштаб подстраивается</span>
+        <div class="frame"><div class="frame-slot" data-frame="desktop"></div></div>
+      </div>
+      <div class="frame-wrap frame-mobile">
+        <span class="frame-label">MOBILE · 390×844</span>
+        <div class="frame"><div class="frame-slot" data-frame="mobile"></div></div>
+      </div>
+    </div>
+    <div class="note note-critical">
+      <strong>Главное правило.</strong> Один Game Shell на всех POI: смена места меняет сцену и контекст,
+      не оболочку. Выбор и осмотр не перемещают героя; «Идти» существует только в Месте, только для
+      конкретной подтверждённой локации и объявляет прибытие лишь после ответа мира. Любой экран
+      возвращает к источнику; недоступный Flux-кадр оставляет действия и возврат доступными.
+    </div>
+  </section>
+
+  <section class="section" id="registry">
+    <div class="section-head">
+      <h2>Реестр маршрутов</h2>
+      <p>
+        Семнадцать узлов атласа: шестнадцать статических экранов игрока из канонического #364 плюс
+        динамическое Место. «Открыть» показывает маршрут в кадрах выше; возврат в атлас работает
+        и после перехода внутри кадра. Источник маршрутов и семантики возврата — #364.
+      </p>
+    </div>
+    <table>
+      <thead>
+        <tr><th>#</th><th>Экран</th><th>Маршрут</th><th>Пункт</th><th>Слой</th><th>Возврат</th><th>Открыть</th></tr>
+      </thead>
+      <tbody id="registry-body"></tbody>
+    </table>
+    <div class="note note-warning">
+      <strong>Девять пунктов и шестнадцать экранов.</strong> Пункты: Мир, Чат, Люди, Инвентарь,
+      Рынок, Дела, Цель, Профиль, Образ. Подчинённые экраны (Дом, Карьера, Журнал событий,
+      Настройки, Внешние сервисы) не занимают отдельный пункт: они открываются из родителя и
+      подсвечивают его. Место — динамический маршрут внутри контекста Мира, а не десятый пункт.
+    </div>
+  </section>
+
+  <section class="section" id="matrix">
+    <div class="section-head">
+      <h2>Матрица состояний</h2>
+      <p>
+        Состояния атласа и честные ответы макета. «MOVE» отмечен только там, где перемещение
+        действительно возможно по подтверждению мира. Строки <code>error</code> и <code>empty</code>
+        описывают целевое production-поведение: макет их не демонстрирует.
+      </p>
+    </div>
+    <table>
+      <thead><tr><th>Состояние</th><th>Что видно</th><th>Что можно</th><th>Честный выход</th><th>MOVE</th></tr></thead>
+      <tbody>
+        <tr>
+          <td data-label="Состояние">Маршрут открыт (<code>default</code>)</td>
+          <td data-label="Что видно">заголовок маршрута, хлебные крошки, контекст героя, возврат к источнику</td>
+          <td data-label="Что можно">выбрать объект, открыть панель, уйти по навигации</td>
+          <td data-label="Выход">→ выбор или другой маршрут</td>
+          <td data-label="MOVE">нет</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Выбор (<code>selection</code>)</td>
+          <td data-label="Что видно">выбран POI, человек, лот или предмет; выделение, а не действие</td>
+          <td data-label="Что можно">осмотреть, открыть, написать (если доступно)</td>
+          <td data-label="Выход">→ панель или переход</td>
+          <td data-label="MOVE">нет</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Панель контекста (<code>panel</code>)</td>
+          <td data-label="Что видно">подтверждённые поля или «не уточнено»; мир остаётся видимым</td>
+          <td data-label="Что можно">закрыть, выбрать другое, перейти</td>
+          <td data-label="Выход">→ Esc или новый выбор</td>
+          <td data-label="MOVE">нет</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Модальное подтверждение (<code>modal</code>)</td>
+          <td data-label="Что видно">один основной и один отменяющий выход; данных ещё нет</td>
+          <td data-label="Что можно">подтвердить или отменить; Esc = отмена</td>
+          <td data-label="Выход">→ ожидание или прежнее состояние</td>
+          <td data-label="MOVE">нет</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Ожидание ответа мира (<code>pending</code>)</td>
+          <td data-label="Что видно">«Ожидание…»; действие не объявлено выполненным</td>
+          <td data-label="Что можно">дождаться ответа (в демо — явная кнопка ответа)</td>
+          <td data-label="Выход">→ подтверждено или отказ</td>
+          <td data-label="MOVE">ещё нет</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Подтверждено (<code>success</code>)</td>
+          <td data-label="Что видно">результат только от мира: прибытие, покупка, активная цель</td>
+          <td data-label="Что можно">продолжить, вернуться, открыть связанный экран</td>
+          <td data-label="Выход">→ возврат</td>
+          <td data-label="MOVE">только здесь, для «Идти»</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Отказ мира (<code>denied</code>)</td>
+          <td data-label="Что видно">причина отказа; баланс, вещи и позиция не изменены</td>
+          <td data-label="Что можно">повторить или вернуться</td>
+          <td data-label="Выход">→ без изменений</td>
+          <td data-label="MOVE">нет</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Кадр Flux недоступен (<code>flux-missing</code>)</td>
+          <td data-label="Что видно">заглушка вместо изображения; контекст, действия и возврат на месте</td>
+          <td data-label="Что можно">осмотреть, идти (если место подтверждено), вернуться</td>
+          <td data-label="Выход">→ возврат не блокируется</td>
+          <td data-label="MOVE">по правилам Места</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Данные не загружены (<code>error</code>) · production</td>
+          <td data-label="Что видно">честная ошибка без вымышленных карточек</td>
+          <td data-label="Что можно">повторить или вернуться; макет это состояние не моделирует</td>
+          <td data-label="Выход">→ ошибка снова или возврат</td>
+          <td data-label="MOVE">нет</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Пусто (<code>empty</code>) · production</td>
+          <td data-label="Что видно">«данных нет» без догадок и скрытых записей</td>
+          <td data-label="Что можно">сменить раздел, вернуться; макет это состояние не моделирует</td>
+          <td data-label="Выход">→ другой экран</td>
+          <td data-label="MOVE">нет</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Возврат (<code>return</code>)</td>
+          <td data-label="Что видно">прежний экран, сохранённые выбор и черновик</td>
+          <td data-label="Что можно">продолжить работу</td>
+          <td data-label="Выход">→ источник сохранён</td>
+          <td data-label="MOVE">нет</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Вход / создание (<code>pregame</code>)</td>
+          <td data-label="Что видно">доигровая оболочка без рейла навигации и без игрового HUD</td>
+          <td data-label="Что можно">войти демо-героем, создать героя</td>
+          <td data-label="Выход">→ Мир или Вход</td>
+          <td data-label="MOVE">нет</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Переключатель режима</td>
+          <td data-label="Что видно"><span class="tag tag-bad">отсутствует</span> никакой кнопки режима управления</td>
+          <td data-label="Что можно">доступность показывается присутствием и контекстом</td>
+          <td data-label="Выход">снят решением #397</td>
+          <td data-label="MOVE">нет</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="flows">
+    <div class="section-head">
+      <h2>Сценарии: шаг за шагом</h2>
+      <p>
+        Пять связанных сценариев: покупка, разговор, цель, первый вход/создание и вторичный экран
+        с возвратом. Клик по шагу меняет состояние кадров выше; активный шаг сохраняет
+        <code>aria-current</code> при любом изменении состояния. Это узлы атласа, а не настоящий сервер.
+      </p>
+    </div>
+    <div class="tabs" id="flow-tabs" role="tablist" aria-label="Сценарии атласа"></div>
+    <ol class="flow" id="flow-steps" aria-label="Шаги выбранного сценария"></ol>
+    <div class="toolbar" style="margin:0" role="group" aria-label="Управление шагами">
+      <div class="toolbar-group">
+        <button type="button" id="flow-prev">Предыдущий шаг</button>
+        <button type="button" id="flow-next">Следующий шаг</button>
+      </div>
+      <span class="toolbar-label" id="flow-status">Шаг не выбран.</span>
+    </div>
+    <div class="note">
+      <strong>Ни один шаг не выполняет серверное действие.</strong> Покупка, перемещение и принятие
+      цели в демо подтверждаются явной кнопкой «Ответ мира (демо)»; до неё интерфейс показывает
+      ожидание. Суммы, имена и предметы условны.
+    </div>
+  </section>
+
+  <section class="section" id="lod">
+    <div class="section-head">
+      <h2>Три LOD внутри Мира</h2>
+      <p>LOD меняет только детализацию схемы. Это не отдельный маршрут и не перемещение героя.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>LOD 1 · остров <span class="tag">обзор</span></h3>
+        <p class="mini">Весь остров: районы, берег, крупные ориентиры. Основной обзор, без маршрута.</p>
+        <button type="button" data-act="lod-demo" data-lod="1">Открыть Мир · LOD 1</button>
+      </div>
+      <div class="rule-card">
+        <h3>LOD 2 · район <span class="tag">улицы</span></h3>
+        <p class="mini">Район вокруг героя: улицы и ближайшие места. Смена LOD не двигает героя.</p>
+        <button type="button" data-act="lod-demo" data-lod="2">Открыть Мир · LOD 2</button>
+      </div>
+      <div class="rule-card">
+        <h3>LOD 3 · поселение <span class="tag">места</span></h3>
+        <p class="mini">Отдельные места и здания. Выбор места по-прежнему не перемещает героя.</p>
+        <button type="button" data-act="lod-demo" data-lod="3">Открыть Мир · LOD 3</button>
+      </div>
+    </div>
+    <div class="note note-warning">
+      <strong>Граница.</strong> Геометрия схемы условна и не является географией Рейнеке. Набор мест
+      один и тот же на всех LOD; меняется только детализация подложки.
+    </div>
+  </section>
+
+  <section class="section" id="rules">
+    <div class="section-head">
+      <h2>Правила: возврат, MOVE, Flux, оболочка</h2>
+      <p>Инварианты, которые проверяет макет, и то, чего он намеренно не делает.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Возврат всегда работает <span class="tag tag-ok">always</span></h3>
+        <ul>
+          <li>«Назад» ведёт к источнику: предыдущий экран или реестр маршрутов;</li>
+          <li>подчинённые экраны возвращаются к родителю в истории, подсвечивая его пункт;</li>
+          <li>Место возвращается в Мир с прежним POI; выбор и черновик не теряются;</li>
+          <li>отсутствие Flux-кадра не блокирует возврат;</li>
+          <li>Esc в модальном окне отменяет и возвращает к прежнему состоянию;</li>
+          <li>у входа и создания в игре нет игрового «Назад»; в атласе возврат ведёт к источнику просмотра.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>MOVE только по подтверждению <span class="tag tag-warn">world</span></h3>
+        <ul>
+          <li>выбор, осмотр, панель, смена LOD и навигация не перемещают героя;</li>
+          <li>«Идти» есть только в Месте и только для конкретной подтверждённой локации;</li>
+          <li>подтверждение открывает ожидание, а не прибытие;</li>
+          <li>прибытие объявляет только ответ мира; при отказе позиция не меняется;</li>
+          <li>герой показан отдельным маркером и отдельной строкой HUD.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Flux не блокирует <span class="tag tag-ok">fallback</span></h3>
+        <ul>
+          <li>нет кадра — есть честная заглушка, а не выдуманная сцена;</li>
+          <li>контекст, действия и возврат остаются доступными;</li>
+          <li>подтверждение перемещения не зависит от изображения;</li>
+          <li>«Смоделировать недоступность кадра» — демо-кнопка, не игровой режим.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Один Game Shell <span class="tag">#364</span></h3>
+        <ul>
+          <li>девять пунктов: Мир, Чат, Люди, Инвентарь, Рынок, Дела, Цель, Профиль, Образ;</li>
+          <li>desktop — рейл, mobile — dock; та же иерархия и те же подписи;</li>
+          <li>активный пункт — <code>aria-current="page"</code>, включая родителя подчинённого экрана;</li>
+          <li>смена POI не меняет оболочку и не добавляет десятый пункт.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Никаких режимов <span class="tag tag-bad">#397</span></h3>
+        <ul>
+          <li>внутри кадров нет переключателя режимов и mode-токенов;</li>
+          <li>доступность показывается присутствием, контекстом и причиной;</li>
+          <li>автономность, если она есть в игре, не изображается кнопкой в макете.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Данные условные <span class="tag tag-warn">non-canon</span></h3>
+        <ul>
+          <li>имена, суммы, предметы, присутствие, время и погода иллюстративны;</li>
+          <li>каждый кадр несёт метку «условный кадр · не канон»;</li>
+          <li>макет не выводит новые игровые факты из иллюстрации;</li>
+          <li>неизвестное подписано «не уточнено», а не додумано.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="handoff">
+    <div class="section-head">
+      <h2>Design / implementation split</h2>
+      <p>Утверждение дизайна не равно приёмке реализации и не закрывает issue.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Этот handoff фиксирует <span class="tag tag-ok">design</span></h3>
+        <ul>
+          <li>композицию desktop 1440×900 и mobile 390×844 в оболочке #364;</li>
+          <li>один связанный атлас: 16 маршрутов + Место, три LOD внутри Мира;</li>
+          <li>реестр маршрутов, матрицу состояний и пять сценариев шагами;</li>
+          <li>правило «выбор и осмотр не MOVE», MOVE только по подтверждению;</li>
+          <li>возврат к источнику на каждом экране, включая Flux fallback;</li>
+          <li>границы: 44×44, видимый focus, подписи ≥ 11px, reduced motion.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Production реализует отдельно <span class="tag tag-warn">impl</span></h3>
+        <ul>
+          <li>реестр маршрутов и сохранение состояния между экранами;</li>
+          <li>проверку доступности места и подтверждение перемещения;</li>
+          <li>транзакции покупки и изменения целей только по ответу сервера;</li>
+          <li>Flux-запросы, fallback и честные ошибки загрузки;</li>
+          <li>тесты, keyboard/focus и a11y-проверку в браузере на реальных данных.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не в этом артефакте <span class="tag tag-bad">scope</span></h3>
+        <ul>
+          <li>production-код, backend, тесты и specs;</li>
+          <li>изменение <code>390-poi-atlas.svg</code>, <code>poi-style-prototype.html</code> и других бордов;</li>
+          <li>README каталога вне строки/ссылки нового атласа;</li>
+          <li>новые игровые факты, механики, POI или география;</li>
+          <li>переключатель режимов и любые его состояния;</li>
+          <li>визуальная приёмка владельцем и закрытие #390.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Доступность <span class="tag">a11y</span></h3>
+        <ul>
+          <li>все интерактивные элементы — нативные кнопки, ссылки и поля;</li>
+          <li>цели ≥ 44×44, включая POI-маркеры, dock и чипы фильтров;</li>
+          <li>видимый <code>:focus-visible</code>; фокус в модальном окне удерживается, Esc закрывает;</li>
+          <li>не меньше 11px для всех видимых подписей, включая dock и SVG-подписи;</li>
+          <li>клавиатурный путь: навигация → выбор → осмотр → подтверждение → возврат;</li>
+          <li><code>prefers-reduced-motion</code> отключает переходы; горизонтальной прокрутки страницы нет.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-success">
+      <strong>Примеры приёмки (Gherkin).</strong>
+      <br><b>Feature:</b> атлас POI.
+      <br><b>Rule:</b> выбор и осмотр не перемещают героя.
+      <br><b>Scenario:</b> выбор места.
+      <b>Given</b> открыт Мир и герой в Доме, <b>When</b> игрок выбирает и осматривает «Магазин»,
+      <b>Then</b> герой остаётся в Доме, а панель показывает выбранное место.
+      <br><b>Scenario:</b> перемещение.
+      <b>Given</b> открыто Место «Магазин» и доступность подтверждена, <b>When</b> игрок нажимает
+      «Идти» и подтверждает, <b>Then</b> до ответа мира показано ожидание, и только ответ меняет позицию.
+      <br><b>Scenario:</b> отсутствие кадра.
+      <b>Given</b> Flux-кадр недоступен, <b>When</b> игрок осматривает место,
+      <b>Then</b> контекст, действия и возврат остаются доступными.
+      <br><b>Scenario:</b> возврат.
+      <b>Given</b> игрок ушёл с экрана «Люди» в чат и ввёл черновик, <b>When</b> он возвращается,
+      <b>Then</b> черновик и выбранный человек сохранены.
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span><strong>#390 · Атлас POI.</strong> Интерактивный design handoff, не production-ассет и не игровой факт. Приёмка владельцем и реализация — отдельные шаги.</span>
+    <span>Источники: docs/VISUAL-BIBLE.md §27, §27.1; <a href="../unified-ui/363-design-tokens.md">#363 токены</a>; <a href="../unified-ui/364-navigation.html">#364 навигация</a>; <a href="../unified-ui/374-people.html">#374 люди</a>; <a href="../unified-ui/375-chat.html">#375 чат</a>; <a href="../unified-ui/376-tasks.html">#376 дела</a>; <a href="390-poi-atlas.svg">390-poi-atlas.svg</a>; <a href="poi-style-prototype.html">poi-style-prototype.html</a>; README каталога.</span>
+  </footer>
+</main>
+<script>
+(function () {
+  "use strict";
+
+  /* ===================== canonical route registry (#364) ===================== */
+  var ROUTES = {
+    login: { hash: "#/login", title: "Вход", group: "Вход и создание", nav: null, layer: "Полный экран", back: "После входа — Мир", saved: "Нет игрового контекста", purpose: "Вход в аккаунт. Без рейла навигации и без игровых данных до подтверждённой сессии." },
+    create: { hash: "#/create", title: "Создание героя", group: "Вход и создание", nav: null, layer: "Полный экран", back: "Назад — ко входу", saved: "Черновик шага создания", purpose: "Пошаговое создание персонажа. Черновик шага сохраняется до подтверждения." },
+    world: { hash: "#/world", title: "Мир", group: "Основные", nav: "Мир", layer: "Полный экран + панель", back: "Корневой экран", saved: "Выбранный POI до смены маршрута", purpose: "Карта острова: три LOD, маркеры мест, контекстная панель выбора. Выбор и осмотр не перемещают героя." },
+    chat: { hash: "#/chat", title: "Чат", group: "Основные", nav: "Чат", layer: "Полный экран", back: "Корневой экран", saved: "Черновик сообщения", purpose: "Список диалогов и открытая переписка. Черновик ввода переживает уход в другой раздел." },
+    people: { hash: "#/people", title: "Люди", group: "Основные", nav: "Люди", layer: "Полный экран + панель", back: "Корневой экран", saved: "Выбранный человек в панели", purpose: "Жители и отношения. Карточка открывается панелью, диалог — переходом в Чат." },
+    inventory: { hash: "#/inventory", title: "Инвентарь", group: "Основные", nav: "Инвентарь", layer: "Полный экран + панель", back: "Корневой экран", saved: "Фильтр категории, выбор предмета", purpose: "Категории, карточки, контекст предмета. Подробно — в #366." },
+    shop: { hash: "#/shop", title: "Рынок", group: "Основные", nav: "Рынок", layer: "Полный экран + модальное окно", back: "Корневой экран", saved: "Фильтр витрины, выбранный лот", purpose: "Витрина и лоты. Покупка подтверждается модальным окном; баланс и вещи меняет только ответ мира." },
+    tasks: { hash: "#/tasks", title: "Дела", group: "Основные", nav: "Дела", layer: "Полный экран + панель", back: "Корневой экран", saved: "Фильтр списка, выбранная задача", purpose: "Список задач и детали выбранной задачи. Статусы меняются только по ответу мира." },
+    desire: { hash: "#/desire", title: "Цель", group: "Основные", nav: "Цель", layer: "Полный экран + модальное окно", back: "Корневой экран", saved: "Выбранная цель, черновик формулировки", purpose: "Долгосрочная цель героя и шаги к ней. Принятие цели — модальное подтверждение." },
+    profile: { hash: "#/profile", title: "Профиль", group: "Основные", nav: "Профиль", layer: "Полный экран", back: "Корневой экран", saved: "Позиция прокрутки профиля", purpose: "Сводка героя; отсюда открываются Дом, Карьера, Настройки и Внешние сервисы." },
+    appearance: { hash: "#/appearance", title: "Образ", group: "Основные", nav: "Образ", layer: "Полный экран + панель", back: "Корневой экран", saved: "Выбранный слот, открытая категория", purpose: "Внешний вид и надетые вещи. Надевание/снятие подтверждается ответом мира." },
+    home: { hash: "#/home", title: "Дом", group: "Подчинённые", nav: "Профиль", layer: "Полный экран", back: "Назад — в Профиль", saved: "Контекст героя", purpose: "Жильё героя. Подчинённый экран без своего пункта навигации." },
+    career: { hash: "#/career", title: "Карьера", group: "Подчинённые", nav: "Профиль", layer: "Полный экран", back: "Назад — в Профиль", saved: "Контекст героя", purpose: "Роли и занятость. Подчинённый экран без своего пункта навигации." },
+    events: { hash: "#/events", title: "Журнал событий", group: "Подчинённые", nav: "Мир", layer: "Полный экран", back: "Назад — в Мир", saved: "Фильтр событий", purpose: "События мира. Подсвечивает пункт «Мир», не создаёт десятый пункт." },
+    settings: { hash: "#/settings", title: "Настройки", group: "Подчинённые", nav: "Профиль", layer: "Полный экран", back: "Назад — в Профиль", saved: "Контекст героя", purpose: "Настройки игры и доступности. Подсвечивает родительский «Профиль»." },
+    external: { hash: "#/external", title: "Внешние сервисы", group: "Подчинённые", nav: "Профиль", layer: "Полный экран + панель", back: "Назад — в Профиль", saved: "Контекст героя", purpose: "Подключения внешних сервисов. Открывается из Профиля." },
+    place: { hash: "#/location/:id", title: "Место", group: "Динамические", nav: "Мир", layer: "Полный экран", back: "Назад — в Мир с прежним POI", saved: "Выбранный POI, контекст возврата", purpose: "Динамический экран конкретного POI: сцена, панель действий, явное «Идти». Открытие не перемещает героя." }
+  };
+  var ORDER = ["login", "create", "world", "chat", "people", "inventory", "shop", "tasks", "desire", "profile", "appearance", "external", "home", "career", "events", "settings", "place"];
+
+  var NAV = [
+    ["Мир", "◎", "world"], ["Чат", "✉", "chat"], ["Люди", "☺", "people"],
+    ["Инвентарь", "▣", "inventory"], ["Рынок", "◇", "shop"], ["Дела", "✎", "tasks"],
+    ["Цель", "⚑", "desire"], ["Профиль", "☰", "profile"], ["Образ", "◧", "appearance"]
+  ];
+
+  /* Условные демонстрационные данные: не игровые факты. */
+  var POIS = [
+    { id: "home", name: "Дом", kind: "жильё", available: true, enter: "home", note: "Жильё героя.", x: 16, y: 24 },
+    { id: "shop", name: "Магазин", kind: "торговля", available: true, enter: "shop", note: "Витрина и лоты.", x: 48, y: 16 },
+    { id: "bakery", name: "Пекарня", kind: "ремесло", available: true, enter: null, note: "Место работы соседей.", x: 80, y: 24 },
+    { id: "workshop", name: "Мастерская", kind: "ремесло", available: false, enter: null, note: "Доступность не подтверждена.", x: 30, y: 70 },
+    { id: "harbor", name: "Причал", kind: "берег", available: true, enter: null, note: "Точка у воды.", x: 70, y: 66 }
+  ];
+  var PERSONS = [
+    { id: "mira", name: "Мира Соколова", role: "Пекарь", place: "Пекарня", presence: "available" },
+    { id: "boris", name: "Борис Лебедев", role: "Плотник", place: "Причал", presence: "away" },
+    { id: "sonya", name: "Соня Ветрова", role: "Рыбачка", place: "", presence: "unknown" }
+  ];
+  var ITEMS = [
+    { id: "jacket", name: "Куртка", cat: "clothes", state: "надето в примере", qty: 1 },
+    { id: "boots", name: "Сапоги", cat: "clothes", state: "в инвентаре", qty: 1 },
+    { id: "bread", name: "Хлеб", cat: "food", state: "еда", qty: 2 },
+    { id: "hammer", name: "Молоток", cat: "tools", state: "инструмент", qty: 1 }
+  ];
+  var CATS = [["all", "Всё"], ["clothes", "Одежда"], ["tools", "Инструменты"], ["food", "Еда"]];
+  var LOTS = [
+    { id: "jacket", name: "Куртка", price: 240, stock: 2, kind: "одежда" },
+    { id: "bread", name: "Хлеб", price: 40, stock: 6, kind: "еда" },
+    { id: "boots", name: "Сапоги", price: 1500, stock: 1, kind: "одежда" }
+  ];
+  var GOALS = [
+    { id: "goal-tool", title: "Накопить на инструмент", steps: ["Собрать на молоток", "Купить молоток", "Обустроить мастерскую"] },
+    { id: "goal-bakery", title: "Помочь пекарне", steps: ["Поговорить с Мирой", "Принести муку"] }
+  ];
+  var TASKS = [
+    { id: "gather", title: "Собрать заказ пекарни", status: "активно", poi: "bakery", goal: "goal-bakery", source: "принятое пожелание" },
+    { id: "deliver", title: "Отнести хлеб на причал", status: "следующее", poi: "harbor", goal: "goal-tool", source: "своя команда" },
+    { id: "talk", title: "Поговорить с Мирой", status: "завершено", poi: "bakery", goal: null, source: "самостоятельное" }
+  ];
+  var EVENTS = [
+    { cat: "world", when: "День 17 · 17:52", text: "Магазин у причала открыт" },
+    { cat: "hero", when: "День 17 · 17:40", text: "Вы прибыли в «Рынок»" },
+    { cat: "world", when: "День 17 · 16:10", text: "Смена погоды: дождь" },
+    { cat: "hero", when: "День 17 · 15:02", text: "Принята цель" }
+  ];
+  /* Слоты в каноническом словаре #372/#366: Верх, Обувь, Аксессуар. */
+  var SLOTS = [
+    { id: "top", name: "Верх", worn: "Куртка" },
+    { id: "shoes", name: "Обувь", worn: "Сапоги" },
+    { id: "acc", name: "Аксессуар", worn: "нет" }
+  ];
+
+  /* ===================== state ===================== */
+  var S = {
+    view: "both",
+    route: "world",
+    history: [],
+    lod: 1,
+    selectedPoi: "shop",
+    inspected: false,
+    placePoi: "shop",
+    heroPos: "home",
+    selectedPerson: "mira",
+    selectedItem: "jacket",
+    category: "all",
+    selectedLot: "jacket",
+    selectedTask: "gather",
+    selectedGoal: "goal-tool",
+    selectedSlot: "top",
+    draft: "",
+    heroName: "Алиса Морозова",
+    createStep: 1,
+    balance: 1000,
+    owned: { jacket: 0, bread: 2, boots: 0 },
+    goalsActive: {},
+    pending: null,
+    modal: null,
+    result: null,
+    fluxMissing: false,
+    firstEntry: false,
+    eventsFilter: "all",
+    walkthrough: "purchase",
+    step: 0,
+    status: "",
+    statusKind: "status"
+  };
+
+  var lastFrame = null;
+  var focusAfter = null;
+  var modalTrigger = null;
+  var pendingTarget = null;
+  var scrollRegistry = false;
+
+  /* ===================== helpers ===================== */
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function money(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " ₽"; }
+  function initials(name) {
+    return String(name || "?").trim().split(/\s+/).map(function (p) { return p.charAt(0); }).join("").slice(0, 2).toUpperCase() || "?";
+  }
+  function poiById(id) {
+    for (var i = 0; i < POIS.length; i++) if (POIS[i].id === id) return POIS[i];
+    return POIS[0];
+  }
+  function personById(id) {
+    for (var i = 0; i < PERSONS.length; i++) if (PERSONS[i].id === id) return PERSONS[i];
+    return PERSONS[0];
+  }
+  function lotById(id) {
+    for (var i = 0; i < LOTS.length; i++) if (LOTS[i].id === id) return LOTS[i];
+    return LOTS[0];
+  }
+  function goalById(id) {
+    for (var i = 0; i < GOALS.length; i++) if (GOALS[i].id === id) return GOALS[i];
+    return GOALS[0];
+  }
+  function taskById(id) {
+    for (var i = 0; i < TASKS.length; i++) if (TASKS[i].id === id) return TASKS[i];
+    return TASKS[0];
+  }
+  function itemById(id) {
+    for (var i = 0; i < ITEMS.length; i++) if (ITEMS[i].id === id) return ITEMS[i];
+    return ITEMS[0];
+  }
+  function slotById(id) {
+    for (var i = 0; i < SLOTS.length; i++) if (SLOTS[i].id === id) return SLOTS[i];
+    return SLOTS[0];
+  }
+  function narrow() { return window.matchMedia("(max-width: 720px)").matches; }
+  function reduced() { return window.matchMedia("(prefers-reduced-motion: reduce)").matches; }
+  function firstVisible(scope, selector) {
+    var list = scope.querySelectorAll(selector);
+    for (var i = 0; i < list.length; i++) {
+      if (!list[i].getClientRects || list[i].getClientRects().length) return list[i];
+    }
+    return null;
+  }
+  function frameVisible(name) {
+    var f = name ? document.querySelector('[data-frame="' + name + '"]') : null;
+    return !!(f && f.getClientRects && f.getClientRects().length);
+  }
+  function status(text, kind) { S.status = text; S.statusKind = kind || "status"; }
+
+  /* ===================== markup builders ===================== */
+  function btn(label, act, o) {
+    o = o || {};
+    var a = ' type="button" data-act="' + act + '"';
+    if (o.id) a += ' data-id="' + esc(o.id) + '"';
+    if (o.lod) a += ' data-lod="' + esc(o.lod) + '"';
+    if (o.pressed !== undefined) a += ' aria-pressed="' + (o.pressed ? "true" : "false") + '"';
+    if (o.disabled) a += ' disabled aria-disabled="true"';
+    if (o.autofocus) a += ' data-autofocus';
+    if (o.title) a += ' title="' + esc(o.title) + '"';
+    var cls = "btn" + (o.primary ? " primary" : "") + (o.ghost ? " ghost" : "") + (o.small ? " small" : "");
+    return "<button" + a + ' class="' + cls + '">' + label + "</button>";
+  }
+  function chip(t, cls) { return '<span class="chip ' + (cls || "") + '">' + t + "</span>"; }
+  function panelHead(title, right) {
+    return '<div class="panel-head"><h4>' + title + "</h4>" + (right ? '<span class="chip">' + right + "</span>" : "") + "</div>";
+  }
+  function kvRows(rows) {
+    return '<dl class="kv">' + rows.map(function (r) { return "<dt>" + r[0] + "</dt><dd>" + r[1] + "</dd>"; }).join("") + "</dl>";
+  }
+  function presenceChip(p) {
+    if (p === "available") return '<span class="presence ok"><span class="dot" aria-hidden="true"></span>На месте</span>';
+    if (p === "away") return '<span class="presence warn"><span class="dot" aria-hidden="true"></span>Не рядом</span>';
+    if (p === "unknown") return '<span class="presence warn"><span class="dot" aria-hidden="true"></span>Не подтверждено</span>';
+    return '<span class="presence"><span class="dot" aria-hidden="true"></span>Не проверено</span>';
+  }
+  function stateLine(text, kind) {
+    return '<p class="state-line ' + (kind || "") + '"><span class="dot" aria-hidden="true"></span>' + text + "</p>";
+  }
+  function pendingBlock(label) {
+    return '<div class="pending">' +
+      stateLine("Ожидание ответа мира · " + esc(label), "warn") +
+      '<p class="micro">Интерфейс не объявляет действие выполненным. В демо ответ приходит явной кнопкой.</p>' +
+      '<div class="actions">' + btn("Ответ мира (демо)", "world-response", { primary: true }) + "</div>" +
+      "</div>";
+  }
+  function resultLine() {
+    if (!S.result) return "";
+    return stateLine(esc(S.result.text), S.result.kind === "ok" ? "ok" : "bad");
+  }
+
+  /* ===================== shell ===================== */
+  function returnBar() {
+    var src = S.history.length ? ROUTES[S.history[S.history.length - 1]].title : "Реестр маршрутов";
+    return '<div class="return-bar">' + btn("← Назад: " + esc(src), "back", { small: true }) +
+      '<span class="micro">возврат к источнику сохраняет выбор и черновик</span></div>';
+  }
+  function statusHtml() {
+    var kind = S.statusKind === "status" ? "" : S.statusKind;
+    return '<p class="status-line ' + kind + '" role="status">' + esc(S.status || "Готово.") + "</p>";
+  }
+  function hudRow() {
+    var chips = [
+      chip("День 17 · 18:40"),
+      chip("+12°C · дождь"),
+      chip("Герой: " + poiById(S.heroPos).name),
+      chip(S.fluxMissing ? "Flux: кадр недоступен" : "Flux: кадр доступен", S.fluxMissing ? "warn" : ""),
+      chip("Данные условные")
+    ];
+    return '<div class="hud-row" aria-label="Контекст кадра">' + chips.join("") + "</div>";
+  }
+  function navHtml() {
+    var active = ROUTES[S.route].nav;
+    return NAV.map(function (n) {
+      var cur = n[0] === active;
+      return '<button type="button" data-act="nav" data-nav="' + esc(n[0]) + '"' + (cur ? ' aria-current="page"' : "") + ">" +
+        '<span class="ico" aria-hidden="true">' + n[1] + "</span><span>" + esc(n[0]) + "</span></button>";
+    }).join("");
+  }
+  function topHtml(mobile) {
+    var poi = poiById(S.heroPos);
+    return '<header class="top"><div class="ctx">' +
+      '<span class="avatar" aria-hidden="true">' + esc(initials(S.heroName)) + "</span>" +
+      '<span class="who"><b>' + esc(S.heroName) + "</b><span>Фермер · " + esc(poi.name) + " · День 17 · 18:40</span></span>" +
+      "</div>" +
+      (mobile ? "" : '<div class="meta"><span class="hud">+12°C · дождь</span><span>18:40</span><span>' + money(S.balance) + '</span><span>Рейнеке</span></div>') +
+      "</header>";
+  }
+  function pregameTop() {
+    return '<header class="top"><div class="ctx">' +
+      '<span class="avatar" aria-hidden="true">ВЛ</span>' +
+      '<span class="who"><b>ВЛ1: Рейнеке</b><span>До входа · демонстрация атласа</span></span>' +
+      '</div><div class="meta"><span>#390 · условный кадр</span></div></header>';
+  }
+  function routeHead() {
+    var r = ROUTES[S.route];
+    var hash = S.route === "place" ? "#/location/" + S.placePoi : r.hash;
+    return '<div class="route-head"><div>' +
+      '<div class="eyebrow">' + esc(hash) + " · " + esc(r.group) + "</div>" +
+      "<h2>" + esc(r.title) + "</h2>" +
+      "<p>" + esc(r.purpose) + "</p></div>" +
+      '<span class="badge">условный кадр · не канон</span></div>';
+  }
+  function modalSpec() {
+    if (S.modal === "move") {
+      var p = poiById(S.placePoi);
+      return { title: "Перейти в «" + p.name + "»?", body: "Перемещение выполняет мир. Макет покажет ожидание и не объявит прибытие заранее.", confirm: "Подтвердить «Идти»" };
+    }
+    if (S.modal === "buy") {
+      var l = lotById(S.selectedLot);
+      return { title: "Купить «" + l.name + "» за " + money(l.price) + "?", body: "Баланс и вещи изменятся только после ответа мира. Отмена ничего не мутирует.", confirm: "Подтвердить покупку" };
+    }
+    if (S.modal === "accept") {
+      var g = goalById(S.selectedGoal);
+      return { title: "Принять цель «" + g.title + "»?", body: "Активной цель станет только после ответа мира; прогресс не подменяется.", confirm: "Подтвердить принятие" };
+    }
+    return null;
+  }
+  function modalHtml() {
+    var spec = modalSpec();
+    if (!spec) return "";
+    return '<div class="modal-layer">' +
+      '<div class="modal" role="dialog" aria-modal="true" aria-label="' + esc(spec.title) + '">' +
+      "<h3>" + esc(spec.title) + "</h3>" +
+      '<p class="micro">' + esc(spec.body) + "</p>" +
+      '<div class="modal-actions">' + btn("Отмена", "modal-cancel", { autofocus: true }) + btn(spec.confirm, "modal-confirm", { primary: true }) + "</div>" +
+      '<p class="micro">Это подтверждение макета, а не серверное действие.</p>' +
+      "</div></div>";
+  }
+  function bodyHtml() {
+    var fn = RENDER[S.route] || renderFallback;
+    return returnBar() + routeHead() + statusHtml() + fn();
+  }
+  function shellHtml(mobile) {
+    var pre = S.route === "login" || S.route === "create";
+    return '<div class="app ' + (mobile ? "m" : "d") + (pre ? " pregame" : "") + '" role="group" aria-label="' +
+      (pre ? "Доигровой экран" : "Игровой экран") + " «" + esc(ROUTES[S.route].title) + "», " +
+      (mobile ? "mobile 390×844" : "desktop 1440×900") + '">' +
+      (pre ? pregameTop() : '<div class="brand"><b>ВЛ1: Рейнеке</b><span>Северный остров · Тёплый вечер</span></div>' + topHtml(mobile)) +
+      (pre ? "" : '<nav class="rail" aria-label="Разделы">' + navHtml() + "</nav>") +
+      '<main class="main">' + bodyHtml() + "</main>" +
+      (pre ? "" : '<nav class="dock" aria-label="Разделы">' + navHtml() + "</nav>") +
+      modalHtml() +
+      "</div>";
+  }
+
+  /* ===================== schematic map / scene (no text inside SVG) ===================== */
+  function mapSvg() {
+    var buildings = "";
+    var spots = [[150, 150], [186, 158], [222, 150], [258, 160], [294, 152], [330, 160], [366, 152], [402, 160], [190, 205], [250, 212], [310, 205], [370, 212]];
+    spots.forEach(function (s, i) {
+      buildings += '<rect x="' + s[0] + '" y="' + s[1] + '" width="' + (12 + (i % 3) * 4) + '" height="10" fill="#D9C4AB" stroke="#5F6459"/>';
+    });
+    return '<svg class="map-svg" viewBox="0 0 600 290" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">' +
+      '<rect width="600" height="290" fill="#648391"/>' +
+      '<path d="M30 216Q15 166 81 136L102 95Q168 72 193 36Q239 1 281 29L316 68Q356 40 406 60Q450 76 462 126Q530 135 562 185Q582 229 517 253L431 258Q371 280 317 260L241 247Q167 278 90 243Z" fill="#9AA88C" stroke="#D5CDB2" stroke-width="5" stroke-linejoin="round"/>' +
+      '<g class="lod1">' +
+      '<path d="M95 150Q175 108 265 142T430 126" fill="none" stroke="#B7C3A4" stroke-width="30" opacity=".55" stroke-linecap="round"/>' +
+      '<path d="M140 212Q230 182 330 206T492 190" fill="none" stroke="#AEB99A" stroke-width="24" opacity=".5" stroke-linecap="round"/>' +
+      "</g>" +
+      '<g class="lod2">' +
+      '<path d="M78 178Q172 115 232 136T360 117T507 176" fill="none" stroke="#D7C8AA" stroke-width="6" stroke-linejoin="round"/>' +
+      '<path d="M238 136L220 55" fill="none" stroke="#D7C8AA" stroke-width="5" stroke-linejoin="round"/>' +
+      '<path d="M360 117L416 213" fill="none" stroke="#D7C8AA" stroke-width="5" stroke-linejoin="round"/>' +
+      "</g>" +
+      '<g class="lod3">' + buildings + "</g>" +
+      "</svg>";
+  }
+  function facadeSvg(poi) {
+    var wall = poi.id === "shop" ? "#AC6251" : poi.id === "home" ? "#8A6A52" : "#7E8A6A";
+    return '<svg viewBox="0 0 600 260" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">' +
+      '<rect width="600" height="260" fill="#CBD6D1"/>' +
+      '<path d="M0 192Q150 162 300 187T600 177V260H0Z" fill="#A2AB90"/>' +
+      '<rect x="120" y="112" width="360" height="118" fill="' + wall + '" stroke="#514D42"/>' +
+      '<path d="M100 114L300 42L500 114Z" fill="#4C626B" stroke="#404B50" stroke-width="2" stroke-linejoin="round"/>' +
+      '<rect x="270" y="162" width="60" height="68" fill="#EFE1C9" stroke="#54493D"/>' +
+      '<rect x="180" y="142" width="52" height="40" fill="#8DA6AD" stroke="#EFE1C9"/>' +
+      '<rect x="368" y="142" width="52" height="40" fill="#8DA6AD" stroke="#EFE1C9"/>' +
+      '<circle cx="300" cy="198" r="3" fill="#D9B879"/>' +
+      '<circle cx="300" cy="218" r="10" fill="#42613E" stroke="#FFF9EF" stroke-width="3"/>' +
+      "</svg>";
+  }
+
+  /* ===================== World ===================== */
+  function firstEntryHtml() {
+    if (!S.firstEntry) return "";
+    return '<section class="panel" aria-label="Первый вход">' +
+      panelHead("Первый вход", "демо") +
+      "<h3>Вы в Рейнеке</h3>" +
+      '<ol class="step-list"><li>Выберите место на карте.</li><li>Осмотрите его, не перемещая героя.</li><li>Перейдите в Место и идите только после подтверждения.</li></ol>' +
+      '<div class="actions">' + btn("Начать", "first-entry-start", { primary: true }) + "</div></section>";
+  }
+  function renderWorld() {
+    var poi = poiById(S.selectedPoi);
+    var lodBtns = [1, 2, 3].map(function (n) { return btn("LOD " + n, "lod", { lod: n, pressed: S.lod === n, small: true }); }).join("");
+    var dots = POIS.map(function (p, i) {
+      return '<button type="button" class="poi-dot" style="left:' + p.x + "%;top:" + p.y + '%" data-act="select-poi" data-id="' + p.id + '" data-focus-key="poi-dot-' + p.id + '" aria-pressed="' + (p.id === S.selectedPoi) + '" aria-label="' + esc(p.name) + '">' + (i + 1) + "</button>";
+    }).join("");
+    var hp = poiById(S.heroPos);
+    var heroDot = '<span class="hero-dot" style="left:' + hp.x + "%;top:" + hp.y + '%;margin-top:30px" aria-hidden="true"><span class="dot"></span>герой</span>';
+    var legend = POIS.map(function (p) {
+      return '<button type="button" class="poi-legend-btn' + (p.id === S.selectedPoi ? " is-selected" : "") + '" data-act="select-poi" data-id="' + p.id + '" data-focus-key="poi-legend-' + p.id + '" aria-pressed="' + (p.id === S.selectedPoi) + '">' +
+        esc(p.name) + '<span class="micro">' + esc(p.kind) + (p.available ? "" : " · недоступно") + "</span></button>";
+    }).join("");
+    var details = kvRows([
+      ["Тип", esc(poi.kind)],
+      ["Доступность", poi.available ? "подтверждена в примере" : "не подтверждена"],
+      ["Герой", esc(poiById(S.heroPos).name) + " · не перемещён"],
+      ["Вход", poi.enter ? "моделируется: " + esc(ROUTES[poi.enter].title) : "не моделируется"]
+    ]);
+    var actions = btn("Осмотреть", "inspect-poi") + btn("Открыть место", "open-place", { primary: true }) + btn("Журнал событий", "go-route", { id: "events", small: true });
+    return firstEntryHtml() +
+      '<div class="world-grid">' +
+      '<section class="panel" aria-label="Карта мира">' + panelHead("Карта · LOD " + S.lod, "схема условная") +
+      '<div class="lod" role="group" aria-label="Уровень детализации">' + lodBtns + "</div>" +
+      '<div class="map" data-lod="' + S.lod + '">' + mapSvg() + dots + heroDot + "</div>" +
+      '<p class="micro">LOD меняет только детализацию схемы: это не маршрут и не перемещение. Контур условный, не география Рейнеке.</p>' +
+      '<div class="map-legend">' + legend + "</div>" +
+      "</section>" +
+      '<aside class="panel" aria-label="Контекст выбранного места">' + panelHead("Выбрано · осмотр", "герой не перемещён") +
+      "<h3>" + esc(poi.name) + "</h3>" +
+      '<p class="micro">' + esc(poi.note) + " · иллюстративный пример, не игровой факт.</p>" +
+      details +
+      (S.inspected ? stateLine("Осмотр выбранного места · герой не перемещён", "ok") : "") +
+      '<div class="actions">' + actions + "</div>" +
+      '<p class="micro"><strong>Выбор и осмотр не перемещают героя.</strong> «Идти» доступно только в экране Места и только после подтверждения мира.</p>' +
+      "</aside></div>";
+  }
+
+  /* ===================== Place (dynamic #/location/:id) ===================== */
+  function renderPlace() {
+    var poi = poiById(S.placePoi);
+    var here = S.heroPos === poi.id;
+    var scene = S.fluxMissing
+      ? '<div class="scene-fallback" role="img" aria-label="Кадр недоступен"><b>Кадр недоступен</b><span>Flux не ответил. Контекст, действия и возврат остаются доступны.</span></div>'
+      : '<div class="scene" role="img" aria-label="Условная схема фасада: ' + esc(poi.name) + '">' + facadeSvg(poi) + "</div>";
+    var moveArea;
+    if (S.pending === "move") {
+      moveArea = pendingBlock("перемещение в «" + poi.name + "»");
+    } else if (here) {
+      moveArea = stateLine("Герой здесь: перемещение не требуется", "ok");
+    } else {
+      moveArea = '<div class="actions">' + btn("Идти", "move", { primary: true, disabled: !poi.available }) + "</div>" +
+        (!poi.available
+          ? '<p class="micro"><strong>«Идти» недоступно:</strong> доступность места не подтверждена. Выбор места не перемещает героя.</p>'
+          : '<p class="micro">«Идти» откроет подтверждение; прибытие объявит только ответ мира.</p>');
+    }
+    var enterArea;
+    if (poi.enter) {
+      enterArea = here
+        ? '<div class="actions">' + btn("Войти в «" + esc(ROUTES[poi.enter].title) + "»", "enter-place", { primary: true }) + "</div>"
+        : '<div class="actions">' + btn("Войти", "enter-place", { disabled: true }) + "</div>" +
+          '<p class="micro"><strong>Вход недоступен:</strong> сначала подтвердите перемещение.</p>';
+    } else {
+      enterArea = '<p class="micro">Вход в это место не моделируется в атласе.</p>';
+    }
+    return '<div class="grid2">' +
+      '<section class="panel" aria-label="Сцена места">' + panelHead("Сцена · " + esc(poi.name), S.fluxMissing ? "Flux: нет кадра" : "Flux: демо-кадр") +
+      scene +
+      '<div class="actions">' + btn(S.fluxMissing ? "Вернуть кадр" : "Смоделировать недоступность кадра", "flux-toggle") + "</div>" +
+      '<p class="micro">Кадр условный. Отсутствие кадра не блокирует контекст, действия и возврат.</p>' +
+      "</section>" +
+      '<aside class="panel" aria-label="Действия места">' + panelHead("Место · действия", here ? "герой здесь" : "герой в «" + esc(poiById(S.heroPos).name) + "»") +
+      "<h3>" + esc(poi.name) + "</h3>" +
+      kvRows([["Маршрут", "<code>#/location/" + esc(poi.id) + "</code>"], ["Доступность", poi.available ? "подтверждена в примере" : "не подтверждена"]]) +
+      resultLine() + moveArea + enterArea +
+      '<div class="actions">' + btn("Осмотреть", "inspect-poi") + "</div>" +
+      '<p class="micro">Выбор и осмотр не MOVE. MOVE возможно только здесь, для конкретного подтверждённого места и только после ответа мира.</p>' +
+      "</aside></div>";
+  }
+
+  /* ===================== remaining screens ===================== */
+  function renderLogin() {
+    return '<div class="grid2">' +
+      '<section class="panel" aria-label="Вход">' + panelHead("Вход · #/login", "доигровой") +
+      "<h3>Вход в Рейнеке</h3>" +
+      '<p class="micro">Форма входа принадлежит #384; атлас показывает только узел маршрута. Реальная сессия не создаётся.</p>' +
+      '<div class="actions">' + btn("Продолжить как гость (демо)", "login-guest", { primary: true }) + btn("Войти демо-героем", "login-demo") + "</div>" +
+      '<p class="micro">Оба действия локальны: аккаунт, сессия и сервер не создаются.</p>' +
+      "</section>" +
+      '<aside class="panel" aria-label="Границы входа">' + panelHead("Границы") +
+      '<p class="micro">Без рейла навигации: доигровая оболочка (#364). В игре у входа нет игрового «Назад»; в атласе кнопка возврата ведёт к источнику просмотра.</p>' +
+      "</aside></div>";
+  }
+  function renderCreate() {
+    var step1 = S.createStep === 1;
+    var body = step1
+      ? '<label class="field"><span>Имя героя (демо, обязательное)</span><input type="text" data-field="name" value="' + esc(S.heroName) + '" autocomplete="off"></label>' +
+        '<p class="micro">Черновик шага сохраняется до подтверждения. Портрет и внешность здесь не моделируются: см. #372.</p>' +
+        '<div class="actions">' + btn("Далее", "create-next", { primary: true }) + btn("Назад ко входу", "go-route", { id: "login" }) + "</div>"
+      : kvRows([["Имя", esc(S.heroName || "не задано")], ["Образ", "не моделируется · #372"], ["Стартовое место", "Дом · условно"]]) +
+        '<p class="micro">Создание подтверждается отдельным действием; прогресс не подменяется.</p>' +
+        '<div class="actions">' + btn("Создать героя", "create-submit", { primary: true }) + btn("Назад к шагу 1", "create-back") + "</div>";
+    return '<div class="grid2">' +
+      '<section class="panel" aria-label="Создание героя">' + panelHead("Создание · шаг " + S.createStep + " из 2", "черновик") + "<h3>Новый герой</h3>" + body + "</section>" +
+      '<aside class="panel" aria-label="Границы создания">' + panelHead("Границы") +
+      '<p class="micro">Доигровой экран без рейла и HUD. Имя, образ и стартовое место условны; макет не создаёт аккаунт.</p>' +
+      "</aside></div>";
+  }
+  function renderChat() {
+    var p = personById(S.selectedPerson);
+    var dialogs = PERSONS.map(function (x) {
+      return '<button type="button" class="rcard' + (x.id === S.selectedPerson ? " is-selected" : "") + '" data-act="select-person" data-id="' + x.id + '" aria-pressed="' + (x.id === S.selectedPerson) + '">' +
+        '<span class="rcard-head" style="grid-template-columns:minmax(0,1fr) auto"><span class="rcard-name"><b>' + esc(x.name) + "</b><span>" + esc(x.role) + " · " + esc(x.place || "место не уточнено") + "</span></span>" + presenceChip(x.presence) + "</span></button>";
+    }).join("");
+    return '<div class="grid2">' +
+      '<section class="panel" aria-label="Диалоги">' + panelHead("Диалоги", "условно") + '<div class="person-list">' + dialogs + "</div></section>" +
+      '<aside class="panel" aria-label="Открытый диалог">' + panelHead("Диалог · " + esc(p.name), "черновик сохраняется") +
+      '<div class="chat-log"><div class="bubble">Диалог с «' + esc(p.name) + '» открыт.<span class="micro">История переписки не входит в атлас.</span></div></div>' +
+      '<label class="field"><span>Черновик</span><input type="text" data-field="draft" value="' + esc(S.draft) + '" placeholder="Например: «Добрый вечер…»"></label>' +
+      '<div class="actions">' + btn("Отправить", "send", { disabled: true }) + btn("Открыть карточку в «Люди»", "go-route", { id: "people" }) + "</div>" +
+      '<p class="micro"><strong>Отправка не моделируется:</strong> нужен ответ мира. Черновик сохраняется при уходе в другой раздел (в этом демо).</p>' +
+      "</aside></div>";
+  }
+  function renderPeople() {
+    var p = personById(S.selectedPerson);
+    var list = PERSONS.map(function (x) {
+      return '<button type="button" class="rcard' + (x.id === S.selectedPerson ? " is-selected" : "") + '" data-act="select-person" data-id="' + x.id + '" aria-pressed="' + (x.id === S.selectedPerson) + '">' +
+        '<span class="rcard-head"><span class="mono" aria-hidden="true">' + initials(x.name) + '</span><span class="rcard-name"><b>' + esc(x.name) + "</b><span>" + esc(x.role) + " · " + esc(x.place || "место не уточнено") + "</span></span>" + presenceChip(x.presence) + "</span></button>";
+    }).join("");
+    var canWrite = p.presence === "available";
+    return '<div class="grid2">' +
+      '<section class="panel" aria-label="Жители">' + panelHead("Жители острова", "3 в примере") + '<div class="person-list">' + list + "</div></section>" +
+      '<aside class="panel" aria-label="Карточка выбранного жителя">' + panelHead("Карточка · один паттерн", "не уточнено = честно") +
+      '<div class="rcard-head"><span class="mono" aria-hidden="true">' + initials(p.name) + '</span><span class="rcard-name"><b>' + esc(p.name) + "</b><span>" + esc(p.role) + " · " + esc(p.place || "место не уточнено") + "</span></span>" + presenceChip(p.presence) + "</div>" +
+      kvRows([["Отношение", "не уточнено"], ["Репутация", "не уточнено"], ["Портрет", "недоступен · монограмма"]]) +
+      '<div class="actions">' + btn("Написать", "write-person", { primary: true, disabled: !canWrite }) + "</div>" +
+      (canWrite
+        ? '<p class="micro">Переход откроет контекст беседы и <strong>не отправит</strong> сообщение.</p>'
+        : '<p class="micro"><strong>Разговор недоступен:</strong> присутствие не подтверждено. Причина видна, кнопка не выглядит доступной.</p>') +
+      "</aside></div>";
+  }
+  function renderInventory() {
+    var items = ITEMS.filter(function (i) { return S.category === "all" || i.cat === S.category; });
+    var it = itemById(S.selectedItem);
+    var qty = it.id === "bread" ? S.owned.bread : it.qty;
+    var cats = CATS.map(function (c) { return btn(c[1], "category", { id: c[0], pressed: S.category === c[0], small: true }); }).join("");
+    var cards = items.length
+      ? items.map(function (x) {
+        return '<button type="button" class="item-card' + (x.id === S.selectedItem ? " is-selected" : "") + '" data-act="select-item" data-id="' + x.id + '" aria-pressed="' + (x.id === S.selectedItem) + '"><b>' + esc(x.name) + '</b><span class="micro">' + esc(x.state) + "</span></button>";
+      }).join("")
+      : '<p class="micro" data-empty="inventory">В этой категории нет предметов: пусто без догадок и скрытых записей.</p>';
+    return '<div class="grid2">' +
+      '<section class="panel" aria-label="Инвентарь">' + panelHead("Инвентарь · #/inventory", "фильтр — UI, не мир") +
+      '<div class="actions" role="group" aria-label="Категории">' + cats + "</div>" +
+      '<div class="card-grid">' + cards + "</div></section>" +
+      '<aside class="panel" aria-label="Контекст предмета">' + panelHead("Предмет", "условно") +
+      "<h3>" + esc(it.name) + "</h3>" +
+      kvRows([["Категория", esc(it.cat)], ["Состояние", esc(it.state)], ["Количество", qty + " шт"]]) +
+      '<div class="actions">' + btn("Открыть «Рынок»", "go-route", { id: "shop" }) + "</div>" +
+      '<p class="micro">Надеть или продать подтверждает мир в production; в атласе это действие не моделируется.</p>' +
+      "</aside></div>";
+  }
+  function renderShop() {
+    var lot = lotById(S.selectedLot);
+    var owned = S.owned[lot.id] || 0;
+    var list = LOTS.map(function (l) {
+      return '<button type="button" class="lot' + (l.id === S.selectedLot ? " is-selected" : "") + '" data-act="select-lot" data-id="' + l.id + '" aria-pressed="' + (l.id === S.selectedLot) + '">' +
+        "<span><b>" + esc(l.name) + "</b></span><span>" + money(l.price) + "</span>" +
+        '<span class="micro">' + esc(l.kind) + " · остаток в примере: " + l.stock + "</span></button>";
+    }).join("");
+    var detail = panelHead("Лот · " + esc(lot.name), "условно") + "<h3>" + esc(lot.name) + "</h3>" +
+      kvRows([["Цена", money(lot.price)], ["Баланс", money(S.balance)], ["У героя", owned + " шт · условно"], ["Остаток", lot.stock + " · условно"]]) +
+      resultLine() +
+      (S.pending === "buy"
+        ? pendingBlock("покупка «" + lotById(pendingTarget || S.selectedLot).name + "»")
+        : '<div class="actions">' + btn("Купить", "buy", { primary: true }) + btn("Открыть «Инвентарь»", "go-route", { id: "inventory" }) + "</div>" +
+          '<p class="micro">Баланс и вещи меняет только ответ мира; отмена в модальном окне ничего не мутирует.</p>');
+    return '<div class="grid2">' +
+      '<section class="panel" aria-label="Витрина">' + panelHead("Витрина · #/shop", "лоты условны") + '<div class="lot-list">' + list + "</div></section>" +
+      '<aside class="panel" aria-label="Деталь лота">' + detail + "</aside></div>";
+  }
+  function renderTasks() {
+    var t = taskById(S.selectedTask);
+    var list = TASKS.map(function (x) {
+      return '<button type="button" class="goal' + (x.id === S.selectedTask ? " is-selected" : "") + '" data-act="select-task" data-id="' + x.id + '" aria-pressed="' + (x.id === S.selectedTask) + '"><b>' + esc(x.title) + '</b><span class="micro">' + esc(x.status) + " · " + esc(x.source) + "</span></button>";
+    }).join("");
+    var stages = ["принято", "активно", "завершено"].map(function (s) { return chip(s, s === t.status ? "ok" : ""); }).join("");
+    return '<div class="grid2">' +
+      '<section class="panel" aria-label="Дела">' + panelHead("Список дел", "статус — от мира") + '<div class="goal-list">' + list + "</div></section>" +
+      '<aside class="panel" aria-label="Деталь задачи">' + panelHead("Задача", "не лента событий") +
+      "<h3>" + esc(t.title) + "</h3>" +
+      '<div class="actions" aria-label="Шкала статуса">' + stages + "</div>" +
+      kvRows([["Статус", esc(t.status)], ["Источник", esc(t.source)], ["Место", esc(poiById(t.poi).name)], ["Цель", t.goal ? esc(goalById(t.goal).title) : "не связана"]]) +
+      '<div class="actions">' + btn("Открыть место", "open-world-poi", { id: t.poi }) + (t.goal ? btn("Открыть цель", "go-route", { id: "desire" }) : "") + "</div>" +
+      '<p class="micro">Статусы меняются только по ответу мира; макет их не переключает.</p>' +
+      "</aside></div>";
+  }
+  function renderDesire() {
+    var g = goalById(S.selectedGoal);
+    var active = !!S.goalsActive[g.id];
+    var list = GOALS.map(function (x) {
+      return '<button type="button" class="goal' + (x.id === S.selectedGoal ? " is-selected" : "") + '" data-act="select-goal" data-id="' + x.id + '" aria-pressed="' + (x.id === S.selectedGoal) + '"><b>' + esc(x.title) + '</b><span class="micro">' + (S.goalsActive[x.id] ? "активна" : "не принята") + " · " + x.steps.length + " шага</span></button>";
+    }).join("");
+    var steps = g.steps.map(function (s, i) {
+      return '<li class="' + (active && i === 0 ? "done" : "") + '">' + esc(s) + (active && i === 0 ? " · доступен" : "") + "</li>";
+    }).join("");
+    var actions = active
+      ? stateLine("Цель активна · подтверждено ответом мира (демонстрация)", "ok") + '<div class="actions">' + btn("Открыть «Дела»", "go-route", { id: "tasks" }) + "</div>"
+      : S.pending === "accept"
+        ? pendingBlock("принятие цели «" + goalById(pendingTarget || S.selectedGoal).title + "»")
+        : '<div class="actions">' + btn("Принять цель", "accept-goal", { primary: true }) + "</div>" +
+          '<p class="micro">Принятие цели требует подтверждения; прогресс не подменяется.</p>';
+    return '<div class="grid2">' +
+      '<section class="panel" aria-label="Цели">' + panelHead("Цели · #/desire", "условно") + '<div class="goal-list">' + list + "</div></section>" +
+      '<aside class="panel" aria-label="Деталь цели">' + panelHead("Цель · шаги", active ? "активна" : "черновик") +
+      "<h3>" + esc(g.title) + "</h3>" +
+      '<div class="bar" role="img" aria-label="Прогресс цели, условно"><span style="width:' + (active ? 25 : 0) + '%"></span></div>' +
+      '<p class="micro">Прогресс условен и иллюстративен.</p>' +
+      '<ol class="step-list">' + steps + "</ol>" +
+      resultLine() + actions +
+      "</aside></div>";
+  }
+  function renderProfile() {
+    var needs = [["Сытость", 72], ["Энергия", 64], ["Настроение", 80]];
+    return '<div class="grid2">' +
+      '<section class="panel" aria-label="Профиль героя">' + panelHead("Герой · #/profile", "условные данные") +
+      '<div class="rcard-head"><span class="mono" aria-hidden="true">' + initials(S.heroName) + '</span><span class="rcard-name"><b>' + esc(S.heroName) + "</b><span>Фермер · Дом · День 17</span></span><span class=\"chip\">Рейнеке</span></div>" +
+      kvRows([["Дом", "Дом"], ["Баланс", money(S.balance)], ["Портрет", "только владельцу · монограмма"], ["Роль", "подтверждена в примере"]]) +
+      needs.map(function (n) { return '<div class="need"><b>' + n[0] + '</b><div class="bar"><span style="width:' + n[1] + '%"></span></div><span>' + n[1] + "%</span></div>"; }).join("") +
+      '<p class="micro">Значения потребностей условны и не являются игровыми фактами.</p>' +
+      "</section>" +
+      '<aside class="panel" aria-label="Вторичные экраны">' + panelHead("Вторичные экраны", "возврат в профиль") +
+      '<div class="actions">' + btn("Дом", "go-route", { id: "home" }) + btn("Карьера", "go-route", { id: "career" }) + btn("Настройки", "go-route", { id: "settings" }) + btn("Внешние сервисы", "go-route", { id: "external" }) + "</div>" +
+      '<p class="micro">Каждый экран возвращается в «Профиль» и подсвечивает его пункт.</p>' +
+      "</aside></div>";
+  }
+  function renderAppearance() {
+    var slot = slotById(S.selectedSlot);
+    var slots = SLOTS.map(function (s) { return btn(s.name, "select-slot", { id: s.id, pressed: S.selectedSlot === s.id, small: true }); }).join("");
+    var silhouette = '<svg viewBox="0 0 200 220" aria-hidden="true" focusable="false" style="display:block;width:100%;height:100%">' +
+      '<rect width="200" height="220" fill="#F3ECDF"/>' +
+      '<circle cx="100" cy="46" r="24" fill="#86551E" opacity=".25"/>' +
+      '<rect x="72" y="80" width="56" height="70" rx="18" fill="#86551E" opacity=".3"/>' +
+      '<rect x="80" y="148" width="16" height="58" rx="8" fill="#69594C" opacity=".4"/>' +
+      '<rect x="104" y="148" width="16" height="58" rx="8" fill="#69594C" opacity=".4"/>' +
+      "</svg>";
+    return '<div class="grid2">' +
+      '<section class="panel" aria-label="Образ">' + panelHead("Образ · #/appearance", "слоты") +
+      '<div class="actions" role="group" aria-label="Слоты">' + slots + "</div>" +
+      '<div class="scene" style="height:180px;background:var(--bg)" role="img" aria-label="Условная схема силуэта">' + silhouette + "</div></section>" +
+      '<aside class="panel" aria-label="Контекст слота">' + panelHead("Слот", "предпросмотр отдельно") +
+      "<h3>" + esc(slot.name) + "</h3>" +
+      kvRows([["Надето", esc(slot.worn)], ["Предпросмотр", "не моделируется"]]) +
+      '<div class="actions">' + btn("Открыть «Инвентарь»", "go-route", { id: "inventory" }) + "</div>" +
+      '<p class="micro"><strong>Надеть нельзя:</strong> подтверждение мира не моделируется в атласе.</p>' +
+      "</aside></div>";
+  }
+  function renderExternal() {
+    var rows = [["Внешний сервис A", "не подключено"], ["Внешний сервис B", "не подключено"], ["Внешний сервис C", "нет данных"]];
+    return '<div class="grid2">' +
+      '<section class="panel" aria-label="Внешние сервисы">' + panelHead("Внешние сервисы · #/external", "подчинённый «Профиль»") +
+      rows.map(function (r) {
+        return '<div class="rcard"><span class="rcard-head" style="grid-template-columns:minmax(0,1fr) auto"><span class="rcard-name"><b>' + esc(r[0]) + "</b><span>" + esc(r[1]) + "</span></span>" + chip(r[1], "warn") + "</span></div>";
+      }).join("") +
+      '<p class="micro">Подключение внешних сервисов не моделируется: макет не создаёт и не отзывает доступ.</p></section>' +
+      '<aside class="panel" aria-label="Возврат">' + panelHead("Возврат", "канон: Профиль") +
+      '<div class="actions">' + btn("В «Профиль»", "go-route", { id: "profile" }) + "</div>" +
+      '<p class="micro">Пункт «Профиль» подсвечен в оболочке.</p></aside></div>';
+  }
+  function renderHome() {
+    return '<div class="grid2">' +
+      '<section class="panel" aria-label="Дом">' + panelHead("Дом · #/home", "подчинённый «Профиль»") +
+      "<h3>Дом героя</h3>" +
+      kvRows([["Тип", "жильё · условно"], ["Место", "Дом"], ["Герой", poiById(S.heroPos).name]]) +
+      '<div class="actions">' + btn("Открыть «Мир» · Дом", "open-world-poi", { id: "home" }) + btn("В «Профиль»", "go-route", { id: "profile" }) + "</div>" +
+      '<p class="micro">Подчинённый экран без своего пункта навигации; возврат подсвечивает «Профиль».</p></section>' +
+      '<aside class="panel" aria-label="Контекст">' + panelHead("Контекст") +
+      '<p class="micro">Дом — не отдельный пункт рейла. Все данные условны.</p></aside></div>';
+  }
+  function renderCareer() {
+    return '<div class="grid2">' +
+      '<section class="panel" aria-label="Карьера">' + panelHead("Карьера · #/career", "подчинённый «Профиль»") +
+      "<h3>Роли и занятость</h3>" +
+      kvRows([["Роль", "Фермер · подтверждено в примере"], ["Занятость", "условно"], ["Источник роли", "мир, не одежда и не место"]]) +
+      '<div class="actions">' + btn("В «Профиль»", "go-route", { id: "profile" }) + "</div>" +
+      '<p class="micro">Роль читается из мира; макет не выводит её из фасада или одежды.</p></section>' +
+      '<aside class="panel" aria-label="Границы">' + panelHead("Границы") +
+      '<p class="micro">Найм, увольнение и оплата не моделируются.</p></aside></div>';
+  }
+  function renderEvents() {
+    var filters = [["all", "Все"], ["world", "Мир"], ["hero", "Герой"]].map(function (f) {
+      return btn(f[1], "events-filter", { id: f[0], pressed: S.eventsFilter === f[0], small: true });
+    }).join("");
+    var list = EVENTS.filter(function (e) { return S.eventsFilter === "all" || e.cat === S.eventsFilter; }).map(function (e) {
+      return '<li class="rcard"><span class="rcard-head" style="grid-template-columns:minmax(0,1fr) auto"><span class="rcard-name"><b>' + esc(e.text) + '</b><span>' + esc(e.when) + "</span></span>" + chip(e.cat === "world" ? "Мир" : "Герой") + "</span></li>";
+    }).join("");
+    return '<div class="grid2">' +
+      '<section class="panel" aria-label="Журнал событий">' + panelHead("Журнал событий · #/events", "подчинённый «Мир»") +
+      '<div class="actions" role="group" aria-label="Фильтр событий">' + filters + "</div>" +
+      '<ul style="list-style:none;margin:0;padding:0;display:grid;gap:6px" aria-label="События">' + list + "</ul>" +
+      '<p class="micro">События иллюстративны и не являются историей игрока.</p></section>' +
+      '<aside class="panel" aria-label="Возврат">' + panelHead("Возврат", "канон: Мир") +
+      '<div class="actions">' + btn("В «Мир»", "go-route", { id: "world" }) + "</div>" +
+      '<p class="micro">Пункт «Мир» подсвечен; десятого пункта нет.</p></aside></div>';
+  }
+  function renderSettings() {
+    return '<div class="grid2">' +
+      '<section class="panel" aria-label="Настройки">' + panelHead("Настройки · #/settings", "подчинённый «Профиль»") +
+      "<h3>Игра и доступность</h3>" +
+      kvRows([
+        ["Пресет карты", "High / Balanced / Low-Mobile"],
+        ["Уменьшенное движение", "один переключатель · управление доступно сразу после входа"],
+        ["Масштаб интерфейса", "80–120%, шаг 10"],
+        ["Звук", "недоступен · звукового движка нет"],
+        ["Качество генерации изображений", "недоступно"]
+      ]) +
+      '<p class="micro">Изменение настроек не моделируется: это макет. Реальные настройки принадлежат #383.</p>' +
+      '<div class="actions">' + btn("В «Профиль»", "go-route", { id: "profile" }) + "</div></section>" +
+      '<aside class="panel" aria-label="Границы">' + panelHead("Границы") +
+      '<p class="micro">Здесь только строки состояния; действия не моделируются.</p></aside></div>';
+  }
+  function renderFallback() {
+    return '<section class="panel">' + panelHead(esc(ROUTES[S.route].title)) +
+      '<p class="micro">Экран не входит в демонстрационный набор.</p></section>';
+  }
+  var RENDER = {
+    login: renderLogin, create: renderCreate, world: renderWorld, chat: renderChat, people: renderPeople,
+    inventory: renderInventory, shop: renderShop, tasks: renderTasks, desire: renderDesire, profile: renderProfile,
+    appearance: renderAppearance, external: renderExternal, home: renderHome, career: renderCareer,
+    events: renderEvents, settings: renderSettings, place: renderPlace
+  };
+
+  /* ===================== transitions ===================== */
+  function setRoute(id, opts) {
+    opts = opts || {};
+    if (!ROUTES[id]) return;
+    if (id === S.route && !opts.force) {
+      status("Вы уже в разделе «" + ROUTES[id].title + "».", "status");
+      return;
+    }
+    if (opts.resetHistory) S.history = [];
+    else if (id !== S.route) S.history.push(S.route);
+    S.route = id;
+    S.modal = null;
+    S.pending = null;
+    pendingTarget = null;
+    S.result = null;
+    if (id === "place") S.placePoi = opts.poi || S.selectedPoi;
+    if (opts.status) status(opts.status, opts.kind || "status");
+    else status("Маршрут открыт: «" + ROUTES[id].title + "» · " + (id === "place" ? "#/location/" + S.placePoi : ROUTES[id].hash) + ".", "status");
+  }
+  function performBack() {
+    if (!S.history.length) return null;
+    var prev = S.history.pop();
+    S.route = prev;
+    S.modal = null;
+    S.pending = null;
+    pendingTarget = null;
+    S.result = null;
+    status("Возврат к источнику: «" + ROUTES[prev].title + "». Контекст сохранён.", "ok");
+    return prev;
+  }
+  function doBack() {
+    if (S.history.length) {
+      performBack();
+    } else {
+      status("Возврат к источнику просмотра: реестр маршрутов.", "ok");
+      scrollRegistry = true;
+    }
+  }
+  function openFromRegistry(id) {
+    S.history = [];
+    setRoute(id, { resetHistory: true, force: true });
+  }
+
+  /* ===================== actions ===================== */
+  function selectPoi(id) {
+    S.selectedPoi = id;
+    S.inspected = false;
+    status("Выбран «" + poiById(id).name + "». Герой не перемещён.", "status");
+  }
+  function inspectPoi() {
+    S.inspected = true;
+    var name = poiById(S.route === "place" ? S.placePoi : S.selectedPoi).name;
+    status("Осмотр «" + name + "»: контекст показан, герой не перемещён.", "status");
+  }
+  function openPlace() {
+    setRoute("place", { poi: S.selectedPoi });
+    status("Место «" + poiById(S.placePoi).name + "» открыто. Герой остаётся в «" + poiById(S.heroPos).name + "».", "status");
+  }
+  function openModal(kind, trigger) {
+    S.modal = kind;
+    modalTrigger = trigger || null;
+    focusAfter = "[data-autofocus]";
+    status("Подтверждение открыто: " + (kind === "move" ? "перемещение" : kind === "buy" ? "покупка" : "принятие цели") + ".", "status");
+  }
+  function closeModal() {
+    S.modal = null;
+    focusAfter = modalTrigger ? '[data-act="' + modalTrigger + '"]' : null;
+    status("Подтверждение отменено: данные не изменены.", "status");
+  }
+  function confirmModal() {
+    var kind = S.modal;
+    S.modal = null;
+    if (kind === "move") { S.pending = "move"; pendingTarget = S.placePoi; status("Ожидание ответа мира: перемещение ещё не подтверждено.", "warn"); }
+    else if (kind === "buy") { S.pending = "buy"; pendingTarget = S.selectedLot; status("Ожидание ответа мира: покупка ещё не выполнена.", "warn"); }
+    else if (kind === "accept") { S.pending = "accept"; pendingTarget = S.selectedGoal; status("Ожидание ответа мира: цель ещё не активна.", "warn"); }
+    focusAfter = '[data-act="world-response"]';
+  }
+  function respond() {
+    if (S.pending === "move") {
+      var poi = poiById(pendingTarget || S.placePoi);
+      S.pending = null;
+      pendingTarget = null;
+      S.heroPos = poi.id;
+      S.result = { kind: "ok", text: "Перемещение подтверждено: герой в «" + poi.name + "»." };
+      status("Прибытие в «" + poi.name + "» подтверждено (демонстрация).", "ok");
+    } else if (S.pending === "buy") {
+      /* Ответ мира применяется к лоту, подтверждённому в модальном окне,
+         даже если список успели переключить на другой лот. */
+      var lot = lotById(pendingTarget || S.selectedLot);
+      S.pending = null;
+      pendingTarget = null;
+      if (S.balance >= lot.price) {
+        S.balance -= lot.price;
+        S.owned[lot.id] = (S.owned[lot.id] || 0) + 1;
+        S.result = { kind: "ok", text: "Покупка подтверждена (демонстрация): баланс и вещи обновлены." };
+        status(S.result.text, "ok");
+      } else {
+        S.result = { kind: "bad", text: "Отказ мира: недостаточно средств. Баланс и вещи не изменены." };
+        status(S.result.text, "bad");
+      }
+    } else if (S.pending === "accept") {
+      var target = pendingTarget || S.selectedGoal;
+      S.pending = null;
+      pendingTarget = null;
+      S.goalsActive[target] = true;
+      S.result = { kind: "ok", text: "Цель активна: подтверждено ответом мира (демонстрация)." };
+      status(S.result.text, "ok");
+    } else {
+      status("Нет ожидающего действия: ответ мира не нужен.", "status");
+    }
+  }
+  function requestMove() {
+    var poi = poiById(S.placePoi);
+    if (!poi.available) { status("«Идти» недоступно: доступность места не подтверждена.", "bad"); return; }
+    if (S.heroPos === poi.id) { status("Герой уже здесь: перемещение не требуется.", "ok"); return; }
+    openModal("move", "move");
+  }
+  function requestBuy() {
+    if (S.pending) return;
+    openModal("buy", "buy");
+  }
+  function requestAccept() {
+    if (S.goalsActive[S.selectedGoal]) { status("Цель уже активна.", "ok"); return; }
+    openModal("accept", "accept-goal");
+  }
+  function enterPlace() {
+    var poi = poiById(S.placePoi);
+    if (S.heroPos !== poi.id) { status("Вход недоступен: сначала подтвердите перемещение.", "bad"); return; }
+    if (!poi.enter) { status("Вход в это место не моделируется.", "status"); return; }
+    setRoute(poi.enter, { status: "Вход в «" + poi.name + "»: маршрут «" + ROUTES[poi.enter].title + "»." });
+  }
+  function toggleFlux() {
+    S.fluxMissing = !S.fluxMissing;
+    status(S.fluxMissing ? "Flux-кадр недоступен: заглушка честная, действия и возврат работают." : "Flux-кадр снова доступен (демонстрация).", S.fluxMissing ? "warn" : "ok");
+  }
+  function setLod(n) {
+    S.lod = n;
+    status("LOD " + n + ": изменена только детализация схемы. Герой не перемещён.", "status");
+  }
+  function lodDemo(n) {
+    S.history = [];
+    setRoute("world", { resetHistory: true, force: true });
+    S.lod = n;
+    status("LOD " + n + " открыт в Мире: это не маршрут и не перемещение героя.", "status");
+  }
+  function navTo(name) {
+    for (var i = 0; i < NAV.length; i++) {
+      if (NAV[i][0] === name) { setRoute(NAV[i][2]); return; }
+    }
+  }
+  function openWorldPoi(id) {
+    S.selectedPoi = id;
+    S.inspected = false;
+    setRoute("world", { status: "Мир открыт: выбрано «" + poiById(id).name + "». Герой не перемещён." });
+  }
+  function selectPerson(id) { S.selectedPerson = id; status("Выбран житель «" + personById(id).name + "».", "status"); }
+  function writePerson() {
+    var p = personById(S.selectedPerson);
+    if (p.presence !== "available") { status("Разговор недоступен: присутствие не подтверждено.", "bad"); return; }
+    setRoute("chat", { status: "Контекст беседы с «" + p.name + "» открыт. Сообщение не отправлено." });
+  }
+  function selectItem(id) { S.selectedItem = id; status("Выбран предмет «" + itemById(id).name + "».", "status"); }
+  function setCategory(id) {
+    S.category = id;
+    var visible = ITEMS.filter(function (i) { return id === "all" || i.cat === id; });
+    if (visible.length && !visible.some(function (i) { return i.id === S.selectedItem; })) S.selectedItem = visible[0].id;
+    var label = "Всё";
+    CATS.forEach(function (c) { if (c[0] === id) label = c[1]; });
+    status("Категория: «" + label + "». Фильтр меняет только список, не мир.", "status");
+  }
+  function selectLot(id) { S.selectedLot = id; S.result = null; status("Лот «" + lotById(id).name + "» выбран. Баланс не изменён.", "status"); }
+  function selectTask(id) { S.selectedTask = id; status("Задача «" + taskById(id).title + "» выбрана.", "status"); }
+  function selectGoal(id) { S.selectedGoal = id; S.result = null; status("Цель «" + goalById(id).title + "» выбрана.", "status"); }
+  function selectSlot(id) { S.selectedSlot = id; status("Слот «" + slotById(id).name + "» выбран. Предпросмотр отдельно от надетого.", "status"); }
+  function setEventsFilter(id) {
+    S.eventsFilter = id;
+    status("Фильтр событий: " + (id === "all" ? "все" : id === "world" ? "мир" : "герой") + ".", "status");
+  }
+  function loginGuest() { setRoute("create", { status: "Гость: создание героя. Аккаунт не создаётся." }); }
+  function loginDemo() { setRoute("world", { resetHistory: true, force: true, status: "Демо-герой вошёл в Мир. Сессия не создаётся." }); }
+  function createNext() {
+    if (!S.heroName.trim()) { status("Введите имя: это обязательное поле.", "bad"); return; }
+    S.createStep = 2;
+    status("Шаг 2: проверьте черновик перед созданием.", "status");
+  }
+  function createBackStep() { S.createStep = 1; status("Шаг 1: имя можно изменить; черновик сохранён.", "status"); }
+  function createSubmit() {
+    if (!S.heroName.trim()) { S.createStep = 1; status("Введите имя: создание без имени невозможно.", "bad"); return; }
+    setRoute("world", { resetHistory: true, force: true, status: "Герой создан (демонстрация): первый вход в Мир." });
+    S.firstEntry = true;
+  }
+  function firstEntryStart() { S.firstEntry = false; status("Первый вход завершён: экран Мира доступен.", "ok"); }
+
+  function handleAct(el) {
+    var act = el.getAttribute("data-act");
+    var id = el.getAttribute("data-id");
+    switch (act) {
+      case "nav": navTo(el.getAttribute("data-nav")); return true;
+      case "back": doBack(); return true;
+      case "lod": setLod(Number(el.getAttribute("data-lod"))); return true;
+      case "select-poi": selectPoi(id); return true;
+      case "inspect-poi": inspectPoi(); return true;
+      case "open-place": openPlace(); return true;
+      case "select-person": selectPerson(id); return true;
+      case "write-person": writePerson(); return true;
+      case "select-item": selectItem(id); return true;
+      case "category": setCategory(id); return true;
+      case "select-lot": selectLot(id); return true;
+      case "buy": requestBuy(); return true;
+      case "select-task": selectTask(id); return true;
+      case "select-goal": selectGoal(id); return true;
+      case "select-slot": selectSlot(id); return true;
+      case "accept-goal": requestAccept(); return true;
+      case "move": requestMove(); return true;
+      case "enter-place": enterPlace(); return true;
+      case "flux-toggle": toggleFlux(); return true;
+      case "modal-cancel": closeModal(); return true;
+      case "modal-confirm": confirmModal(); return true;
+      case "world-response": respond(); return true;
+      case "go-route": setRoute(id); return true;
+      case "open-world-poi": openWorldPoi(id); return true;
+      case "open-route": openFromRegistry(id); return true;
+      case "events-filter": setEventsFilter(id); return true;
+      case "login-guest": loginGuest(); return true;
+      case "login-demo": loginDemo(); return true;
+      case "create-next": createNext(); return true;
+      case "create-back": createBackStep(); return true;
+      case "create-submit": createSubmit(); return true;
+      case "first-entry-start": firstEntryStart(); return true;
+      case "lod-demo": lodDemo(Number(el.getAttribute("data-lod"))); return true;
+      case "send": status("Отправка не моделируется: нужен ответ мира.", "warn"); return true;
+      default: return false;
+    }
+  }
+
+  /* ===================== walkthroughs ===================== */
+  var FLOWS = {
+    purchase: { label: "Покупка", steps: [
+      { title: "Мир: выбрать «Магазин»", desc: "Клик по POI меняет только выбор; герой остаётся в Доме.", run: function () { setRoute("world", { resetHistory: true, force: true }); S.lod = 3; S.selectedPoi = "shop"; S.inspected = false; status("Выбран «Магазин». Герой не перемещён.", "status"); } },
+      { title: "Мир: открыть Место", desc: "Экран Места открывается без перемещения героя.", run: function () { setRoute("place", { poi: "shop" }); status("Место «Магазин» открыто. Герой всё ещё в «Доме».", "status"); } },
+      { title: "Место: «Идти» → подтверждение", desc: "Кнопка открывает модальное окно; прибытие не объявлено.", run: function () { openModal("move", "move"); } },
+      { title: "Место: подтвердить", desc: "После подтверждения показано ожидание ответа мира.", run: function () { confirmModal(); } },
+      { title: "Место: ответ мира", desc: "Только ответ мира меняет позицию героя.", run: function () { respond(); } },
+      { title: "Рынок: войти", desc: "Вход доступен, потому что прибытие подтверждено.", run: function () { enterPlace(); } },
+      { title: "Рынок: выбрать лот", desc: "Баланс и вещи не меняются от выбора.", run: function () { S.selectedLot = "jacket"; S.result = null; status("Лот «Куртка» выбран. Баланс не изменён.", "status"); } },
+      { title: "Рынок: «Купить» → подтверждение", desc: "Отмена в модальном окне ничего не мутирует.", run: function () { openModal("buy", "buy"); } },
+      { title: "Рынок: подтвердить", desc: "Баланс и вещи ещё не изменены.", run: function () { confirmModal(); } },
+      { title: "Рынок: ответ мира", desc: "Демонстрация: баланс уменьшен, вещь добавлена.", run: function () { respond(); } },
+      { title: "Возврат в Место", desc: "«Назад» возвращает к Месту; выбранный лот сохранён.", run: function () { performBack(); } },
+      { title: "Возврат в Мир", desc: "Прежний POI сохранён; телепортации нет.", run: function () { performBack(); } }
+    ] },
+    conversation: { label: "Разговор", steps: [
+      { title: "Люди: открыть раздел", desc: "Список жителей и карточка выбранного.", run: function () { setRoute("people", { resetHistory: true, force: true }); S.selectedPerson = "mira"; status("Раздел «Люди» открыт.", "status"); } },
+      { title: "Выбрать Миру", desc: "Выбор сохраняется при уходе и возврате.", run: function () { selectPerson("mira"); } },
+      { title: "Написать", desc: "Открывается контекст беседы; сообщение не отправлено.", run: function () { writePerson(); } },
+      { title: "Ввести черновик", desc: "Черновик живёт в состоянии экрана и не отправляется.", run: function () { S.draft = "Добрый вечер, Мира! Хлеб ещё есть?"; status("Черновик введён (демонстрация).", "status"); } },
+      { title: "Уйти в «Инвентарь»", desc: "Черновик и диалог сохраняются.", run: function () { setRoute("inventory"); } },
+      { title: "Вернуться в «Чат»", desc: "Черновик на месте; отправка всё ещё не моделируется.", run: function () { setRoute("chat"); status("Чат открыт: черновик сохранён.", "ok"); } },
+      { title: "Вернуться к «Люди»", desc: "Выбранный человек и контекст сохранены.", run: function () { setRoute("people"); status("Возврат к «Люди»: выбранный человек сохранён.", "ok"); } }
+    ] },
+    goal: { label: "Цель", steps: [
+      { title: "Цель: открыть раздел", desc: "Список целей и деталь выбранной.", run: function () { setRoute("desire", { resetHistory: true, force: true }); status("Раздел «Цель» открыт.", "status"); } },
+      { title: "Выбрать цель", desc: "Выбор не принимает цель.", run: function () { selectGoal("goal-tool"); } },
+      { title: "«Принять цель» → подтверждение", desc: "Модальное окно, отмена не меняет статус.", run: function () { openModal("accept", "accept-goal"); } },
+      { title: "Подтвердить", desc: "Цель ещё не активна: ожидание ответа.", run: function () { confirmModal(); } },
+      { title: "Ответ мира", desc: "Только ответ делает цель активной.", run: function () { respond(); } },
+      { title: "Открыть «Дела»", desc: "Связанный экран открывается из цели.", run: function () { setRoute("tasks"); } },
+      { title: "Возврат к «Цель»", desc: "Контекст цели сохранён.", run: function () { performBack(); } }
+    ] },
+    entry: { label: "Первый вход", steps: [
+      { title: "Вход", desc: "Доигровой экран без рейла навигации.", run: function () { setRoute("login", { resetHistory: true, force: true }); } },
+      { title: "Продолжить как гость", desc: "Черновик создания сохраняется до подтверждения.", run: function () { setRoute("create"); } },
+      { title: "Ввести имя", desc: "Обязательное поле проверяется явно.", run: function () { S.heroName = "Ивар"; S.createStep = 1; status("Имя введено в демо-черновик.", "status"); } },
+      { title: "Далее", desc: "Шаг 2 показывает черновик, а не готового героя.", run: function () { S.createStep = 2; status("Шаг 2: проверьте черновик.", "status"); } },
+      { title: "Создать героя", desc: "Создание подтверждается отдельным действием.", run: function () { createSubmit(); } },
+      { title: "Первый вход: начать", desc: "Подсказка первого входа закрывается явно.", run: function () { firstEntryStart(); } }
+    ] },
+    secondary: { label: "Вторичный экран", steps: [
+      { title: "Профиль", desc: "Точка входа во вторичные экраны.", run: function () { setRoute("profile", { resetHistory: true, force: true }); status("Раздел «Профиль» открыт.", "status"); } },
+      { title: "Открыть «Дом»", desc: "Подчинённый экран подсвечивает «Профиль».", run: function () { setRoute("home"); } },
+      { title: "Назад в «Профиль»", desc: "Возврат к источнику сохраняет контекст.", run: function () { performBack(); } },
+      { title: "Открыть «Настройки»", desc: "Снова из профиля, без потери предыдущего состояния.", run: function () { setRoute("settings"); } },
+      { title: "Назад в «Профиль»", desc: "Тот же родитель и тот же пункт.", run: function () { performBack(); } },
+      { title: "Открыть «Внешние сервисы»", desc: "Третий подчинённый экран из того же родителя.", run: function () { setRoute("external"); } },
+      { title: "Назад в «Профиль»", desc: "Возврат не блокируется отсутствием данных.", run: function () { performBack(); } },
+      { title: "Открыть «Карьеру»", desc: "Четвёртый экран из того же родителя.", run: function () { setRoute("career"); } },
+      { title: "Назад в «Профиль»", desc: "Контекст героя сохранён.", run: function () { performBack(); } }
+    ] }
+  };
+  var FLOW_ORDER = ["purchase", "conversation", "goal", "entry", "secondary"];
+
+  /* ===================== flow UI ===================== */
+  function renderFlowTabs() {
+    var host = document.getElementById("flow-tabs");
+    if (!host) return;
+    host.innerHTML = FLOW_ORDER.map(function (k) {
+      var on = k === S.walkthrough;
+      return '<button type="button" role="tab" data-flow-tab="' + k + '" aria-selected="' + on + '" aria-pressed="' + on + '">' + esc(FLOWS[k].label) + "</button>";
+    }).join("");
+  }
+  function renderFlowSteps() {
+    var host = document.getElementById("flow-steps");
+    if (!host) return;
+    host.innerHTML = FLOWS[S.walkthrough].steps.map(function (s, i) {
+      return '<li class="flow-step"' + (i === S.step ? ' aria-current="step"' : "") + ">" +
+        '<span class="flow-num" aria-hidden="true">' + (i + 1) + "</span>" +
+        '<div class="flow-body"><b>' + esc(s.title) + "</b><span>" + esc(s.desc) + "</span>" +
+        '<div class="flow-actions"><button type="button" data-flow-step="' + i + '">Показать шаг</button></div></div></li>';
+    }).join("");
+  }
+  function syncFlow() {
+    Array.prototype.forEach.call(document.querySelectorAll("#flow-steps .flow-step"), function (li, i) {
+      if (i === S.step) li.setAttribute("aria-current", "step");
+      else li.removeAttribute("aria-current");
+    });
+    var st = document.getElementById("flow-status");
+    var steps = FLOWS[S.walkthrough].steps;
+    if (st && steps[S.step]) st.textContent = "Шаг " + (S.step + 1) + " из " + steps.length + ": " + steps[S.step].title + ".";
+  }
+  function runStep(wt, i) {
+    var flow = FLOWS[wt];
+    if (!flow || !flow.steps[i]) return;
+    /* Любой выбранный шаг детерминирован: сброс к каноническому базовому
+       состоянию сценария и повторный проигрыш с шага 0 тем же путём run().
+       Одинаково для перехода вперёд, назад, смены вкладки и повторного клика
+       по текущему шагу: шаги не идемпотентны (performBack, respond и т.п.),
+       поэтому одиночный запуск против чужого состояния давал бы другой кадр. */
+    resetState();
+    S.walkthrough = wt;
+    for (var j = 0; j <= i; j++) flow.steps[j].run();
+    S.step = i;
+    syncToolbar();
+    render();
+  }
+  function selectFlow(key) {
+    if (!FLOWS[key]) return;
+    S.walkthrough = key;
+    S.step = 0;
+    renderFlowTabs();
+    renderFlowSteps();
+    runStep(key, 0);
+    /* Вкладки пересозданы выше, поэтому фокус активированной вкладки терялся
+       (уходил в BODY). Возвращаем его той же вкладке по стабильному
+       data-flow-tab; aria-selected уже синхронизирован в syncToolbar. */
+    var tab = document.querySelector('[data-flow-tab="' + key + '"]');
+    if (tab && tab.focus) tab.focus({ preventScroll: true });
+  }
+  function stepBy(delta) {
+    var steps = FLOWS[S.walkthrough].steps;
+    runStep(S.walkthrough, Math.max(0, Math.min(steps.length - 1, S.step + delta)));
+  }
+
+  /* ===================== render / sync ===================== */
+  function announce() {
+    var a = document.querySelector("[data-announcer]");
+    if (a) a.textContent = "Маршрут: " + ROUTES[S.route].title + ". " + (S.status || "");
+  }
+  function render() {
+    var ae = document.activeElement;
+    var act = ae && ae.getAttribute ? ae.getAttribute("data-act") : null;
+    var keyAttr = null, key = null;
+    if (ae && ae.getAttribute) {
+      if (ae.getAttribute("data-focus-key") !== null) { keyAttr = "focus-key"; key = ae.getAttribute("data-focus-key"); }
+      else if (ae.getAttribute("data-id") !== null) { keyAttr = "id"; key = ae.getAttribute("data-id"); }
+      else if (ae.getAttribute("data-nav") !== null) { keyAttr = "nav"; key = ae.getAttribute("data-nav"); }
+      else if (ae.getAttribute("data-lod") !== null) { keyAttr = "lod"; key = ae.getAttribute("data-lod"); }
+    }
+    var frame = ae && ae.closest ? ae.closest("[data-frame]") : null;
+    var frameName = frame ? frame.getAttribute("data-frame") : null;
+    var restore = null;
+    if (focusAfter) {
+      restore = focusAfter;
+      /* lastFrame запоминается по клику в кадре и после смены вида может
+         указывать на скрытый кадр: его элементы невидимы и не получат фокус. */
+      if (lastFrame && !frameVisible(lastFrame)) lastFrame = null;
+      frameName = frameName || lastFrame || (S.view === "mobile" ? "mobile" : "desktop");
+      focusAfter = null;
+    } else if (frameName && act) {
+      restore = '[data-act="' + act + '"]' + (keyAttr ? '[data-' + keyAttr + '="' + key + '"]' : "");
+    }
+    var d = document.querySelector('[data-frame="desktop"]');
+    var m = document.querySelector('[data-frame="mobile"]');
+    if (d) d.innerHTML = shellHtml(false);
+    if (m) m.innerHTML = shellHtml(true);
+    syncToolbar();
+    announce();
+    if (restore && frameName) {
+      var scope = document.querySelector('[data-frame="' + frameName + '"]');
+      /* В mobile-оболочке в DOM одновременно живут скрытый rail и видимый
+         dock (и наоборот); фокус возвращаем только видимому варианту. */
+      var el = scope ? firstVisible(scope, restore) : null;
+      if (el && el.focus) el.focus({ preventScroll: true });
+    }
+    if (scrollRegistry) {
+      scrollRegistry = false;
+      var reg = document.getElementById("registry");
+      if (reg) reg.scrollIntoView({ behavior: reduced() ? "auto" : "smooth", block: "start" });
+    }
+  }
+  function syncToolbar() {
+    viewButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-view") === S.view ? "true" : "false"); });
+    Array.prototype.forEach.call(document.querySelectorAll("[data-flow-tab]"), function (b) {
+      var on = b.getAttribute("data-flow-tab") === S.walkthrough;
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-act="open-route"]'), function (b) {
+      if (b.getAttribute("data-id") === S.route) b.setAttribute("aria-current", "true");
+      else b.removeAttribute("aria-current");
+    });
+    syncFlow();
+  }
+  function fitFrames() {
+    var view = stage.getAttribute("data-view") || "both";
+    var available = Math.max(240, stage.clientWidth - 4) - (view === "both" ? 20 : 0);
+    var total = view === "desktop" ? 1440 : view === "mobile" ? 390 : 1440 + 390;
+    stage.style.setProperty("--scale", String(Math.max(0.2, Math.min(1, available / total))));
+  }
+  function setView(v) {
+    S.view = v;
+    stage.setAttribute("data-view", v);
+    syncToolbar();
+    fitFrames();
+  }
+  function renderRegistry() {
+    var host = document.getElementById("registry-body");
+    if (!host) return;
+    host.innerHTML = ORDER.map(function (id, i) {
+      var r = ROUTES[id];
+      return "<tr>" +
+        '<td data-label="#">' + (i + 1) + "</td>" +
+        '<td data-label="Экран"><b>' + esc(r.title) + '</b><div class="micro">' + esc(r.group) + "</div></td>" +
+        '<td data-label="Маршрут"><code>' + esc(r.hash) + "</code></td>" +
+        '<td data-label="Пункт">' + esc(r.nav || "без рейла") + "</td>" +
+        '<td data-label="Слой">' + esc(r.layer) + "</td>" +
+        '<td data-label="Возврат">' + esc(r.back) + "</td>" +
+        '<td data-label="Открыть">' + btn("Открыть", "open-route", { id: id, small: true }) + "</td>" +
+        "</tr>";
+    }).join("");
+  }
+  function resetState() {
+    S.history = [];
+    S.route = "world";
+    S.lod = 1;
+    S.selectedPoi = "shop";
+    S.inspected = false;
+    S.placePoi = "shop";
+    S.heroPos = "home";
+    S.selectedPerson = "mira";
+    S.selectedItem = "jacket";
+    S.category = "all";
+    S.selectedLot = "jacket";
+    S.selectedTask = "gather";
+    S.selectedGoal = "goal-tool";
+    S.selectedSlot = "top";
+    S.draft = "";
+    S.heroName = "Алиса Морозова";
+    S.createStep = 1;
+    S.balance = 1000;
+    S.owned = { jacket: 0, bread: 2, boots: 0 };
+    S.goalsActive = {};
+    S.pending = null;
+    pendingTarget = null;
+    S.modal = null;
+    S.result = null;
+    S.fluxMissing = false;
+    S.firstEntry = false;
+    S.eventsFilter = "all";
+    S.status = "";
+    S.statusKind = "status";
+    modalTrigger = null;
+    focusAfter = null;
+  }
+  function resetDemo() {
+    resetState();
+    S.walkthrough = "purchase";
+    S.step = 0;
+    S.view = narrow() ? "mobile" : "both";
+    stage.setAttribute("data-view", S.view);
+    fitFrames();
+    renderFlowTabs();
+    renderFlowSteps();
+    runStep("purchase", 0);
+  }
+
+  /* ===================== wiring ===================== */
+  var stage = document.getElementById("viewport-stage");
+  var viewButtons = Array.prototype.slice.call(document.querySelectorAll("button[data-view]"));
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-act]") : null;
+    if (!el) return;
+    var frame = el.closest("[data-frame]");
+    lastFrame = frame ? frame.getAttribute("data-frame") : null;
+    if (handleAct(el)) {
+      ev.preventDefault();
+      syncToolbar();
+      render();
+    }
+  });
+  document.addEventListener("click", function (ev) {
+    var tab = ev.target.closest ? ev.target.closest("[data-flow-tab]") : null;
+    if (tab) { selectFlow(tab.getAttribute("data-flow-tab")); return; }
+    var step = ev.target.closest ? ev.target.closest("[data-flow-step]") : null;
+    if (step) runStep(S.walkthrough, Number(step.getAttribute("data-flow-step")));
+  });
+  document.addEventListener("input", function (ev) {
+    var t = ev.target;
+    if (!t || !t.getAttribute) return;
+    var field = t.getAttribute("data-field");
+    if (!field) return;
+    if (field === "draft") S.draft = t.value;
+    else if (field === "name") S.heroName = t.value;
+    Array.prototype.forEach.call(document.querySelectorAll('[data-field="' + field + '"]'), function (el) {
+      if (el !== t) el.value = t.value;
+    });
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && S.modal) {
+      closeModal();
+      syncToolbar();
+      render();
+    }
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Tab" || !S.modal) return;
+    var modal = document.activeElement && document.activeElement.closest ? document.activeElement.closest(".modal") : null;
+    if (!modal) return;
+    var items = modal.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])');
+    if (!items.length) return;
+    var first = items[0], last = items[items.length - 1];
+    if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+    else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+  });
+  viewButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+  });
+  document.getElementById("reset-demo").addEventListener("click", resetDemo);
+  document.getElementById("flow-prev").addEventListener("click", function () { stepBy(-1); });
+  document.getElementById("flow-next").addEventListener("click", function () { stepBy(1); });
+  window.addEventListener("resize", fitFrames);
+
+  /* ===================== init ===================== */
+  renderRegistry();
+  renderFlowTabs();
+  renderFlowSteps();
+  if (narrow()) {
+    S.view = "mobile";
+    stage.setAttribute("data-view", "mobile");
+  }
+  fitFrames();
+  runStep("purchase", 0);
+})();
+</script>
+</body>
+</html>
