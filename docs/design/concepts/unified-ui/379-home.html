@@ -1,0 +1,1263 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#379 · Дом — жильё, присутствие и удалённый просмотр — интерактивный handoff</title>
+<style>
+  :root {
+    --bg: #F3ECDF;
+    --panel: #FFF9EF;
+    --ink: #30271F;
+    --dim: #69594C;
+    --accent: #86551E;
+    --accent-hover: #6E4519;
+    --success: #42613E;
+    --warning: #805316;
+    --critical: #A13D32;
+    --border: rgba(48, 39, 31, 0.14);
+    --line: rgba(48, 39, 31, 0.12);
+    --focus: rgba(134, 85, 30, 0.45);
+    --warm: rgba(134, 85, 30, 0.12);
+    --shadow-panel: 0 12px 32px rgba(48, 39, 31, 0.16), 0 2px 8px rgba(48, 39, 31, 0.10);
+    --shadow-soft: 0 2px 8px rgba(48, 39, 31, 0.14);
+    --r-panel: 12px;
+    --r-control: 8px;
+    --s1: 4px; --s2: 8px; --s3: 12px; --s4: 20px; --s5: 28px;
+    --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: Georgia, "Times New Roman", serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font-body); }
+  h1, h2, h3, h4 { margin: 0; font-family: var(--font-head); font-weight: 400; line-height: 1.18; }
+  h1 { font-size: clamp(30px, 4vw, 44px); }
+  h2 { font-size: 30px; }
+  h3 { font-size: 22px; }
+  h4 { font-size: 17px; font-family: var(--font-body); font-weight: 700; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--warm); font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button, select, input[type="text"] {
+    min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: inherit; cursor: pointer;
+  }
+  input[type="text"] { cursor: text; }
+  button:hover { border-color: var(--accent); background: var(--warm); }
+  button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--focus); outline-offset: 2px;
+  }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button[aria-pressed="true"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .concept-flag {
+    display: flex; flex-wrap: wrap; gap: 8px 12px;
+    align-items: center; justify-content: center; padding: 8px 16px;
+    border-bottom: 1px solid rgba(161, 61, 50, 0.32); background: #F8E8DC; color: #6B2A22;
+    font-size: 13px; line-height: 1.35; text-align: center;
+  }
+  .concept-flag strong { letter-spacing: 0.02em; }
+
+  .sheet { width: min(1320px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+  .sheet-header { display: grid; gap: 20px; padding: 28px 0 24px; border-bottom: 1px solid var(--line); }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+  .lede { max-width: 84ch; color: var(--dim); font-size: 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 13px; }
+  .pill strong { color: var(--ink); font-weight: 600; }
+  .note { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 14px; }
+  .note strong { color: var(--ink); }
+  .note-critical { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .note-success { border-left-color: var(--success); background: rgba(66, 97, 62, 0.08); }
+  .note-warning { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+
+  .toolbar {
+    display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; justify-content: space-between; margin: 20px 0; padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .toolbar-label { color: var(--dim); font-size: 13px; }
+  .toolbar button { padding: 8px 14px; font-size: 14px; }
+
+  .section { display: grid; gap: 12px; margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .section-head { display: grid; gap: 8px; max-width: 88ch; }
+  .section-head p { color: var(--dim); }
+  .section h3 { margin-top: 8px; }
+
+  .viewport-stage { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; width: 100%; overflow: auto; padding: 4px 0 8px; --scale: 1; }
+  .viewport-stage[data-view="desktop"] .frame-mobile,
+  .viewport-stage[data-view="mobile"] .frame-desktop { display: none; }
+  .viewport-stage[data-view="mobile"] { justify-content: center; }
+  .frame-wrap {
+    position: relative; flex: 0 0 auto; width: calc(var(--fw) * var(--scale)); height: calc(var(--fh) * var(--scale) + 22px);
+    overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--bg); box-shadow: var(--shadow-panel);
+  }
+  .frame-wrap.frame-desktop { --fw: 1440px; --fh: 900px; }
+  .frame-wrap.frame-mobile { --fw: 390px; --fh: 844px; }
+  .frame { width: var(--fw); height: var(--fh); overflow: hidden; transform: scale(var(--scale)); transform-origin: top left; background: var(--bg); }
+  .frame-slot { width: 100%; height: 100%; }
+  .frame-label { position: static; display: block; height: 22px; line-height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; pointer-events: none; }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .rule-card { display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .rule-card h3 { font-size: 20px; }
+  .rule-card ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; }
+  .rule-card .mini { color: var(--dim); font-size: 13px; }
+  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border); color: var(--dim); background: var(--bg); }
+  .tag-ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.1); }
+  .tag-bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .tag-warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; background: var(--panel); border-radius: var(--r-panel); overflow: hidden; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+  th { font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+  td code { white-space: normal; }
+
+  .flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .flow-step { display: grid; grid-template-columns: 32px 1fr; gap: 10px; align-content: start; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .flow-step[aria-current="step"] { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(134, 85, 30, 0.18); }
+  .flow-num { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--warm); color: var(--accent); font-weight: 700; }
+  .flow-body { display: grid; gap: 4px; }
+  .flow-body b { font-size: 15px; }
+  .flow-body > span { color: var(--dim); font-size: 13px; }
+  .flow-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .flow-actions button { min-height: 44px; padding: 6px 12px; font-size: 13px; }
+
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .footer { display: grid; gap: 6px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+  .footer strong { color: var(--ink); }
+
+  /* =====================================================================
+     Simulated game shell inside the fixed frames (#364 semantics).
+     Desktop: brand + 9-item rail; mobile: context header + 9-item dock.
+     ===================================================================== */
+  .app { width: 100%; height: 100%; display: grid; grid-template-columns: 270px minmax(0, 1fr); grid-template-rows: 88px minmax(0, 1fr); background: var(--bg); color: var(--ink); overflow: hidden; }
+  .app a { color: var(--accent); }
+  .app .brand { grid-column: 1; grid-row: 1; display: grid; align-content: center; gap: 2px; padding: 0 20px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .brand b { font-family: var(--font-head); font-size: 24px; font-weight: 400; }
+  .app .brand span { color: var(--dim); font-size: 11px; }
+  .app .top { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .ctx { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .app .avatar { display: grid; place-items: center; flex: 0 0 auto; width: 44px; height: 44px; border-radius: 50%; background: var(--warm); color: var(--accent); font-size: 13px; font-weight: 700; }
+  .app .who { display: grid; line-height: 1.25; min-width: 0; }
+  .app .who b { font-size: 15px; }
+  .app .who span { color: var(--dim); font-size: 12px; }
+  .app .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; justify-content: flex-end; }
+  .app .meta span { padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; color: var(--dim); background: var(--bg); white-space: nowrap; }
+  .app .meta .hud { color: var(--accent); border-color: rgba(134, 85, 30, 0.35); background: var(--warm); }
+  .app .meta .hud.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.08); }
+  .app .meta .hud.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.08); }
+  .app .rail { grid-column: 1; grid-row: 2; display: grid; align-content: start; gap: 2px; padding: 10px; border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
+  .app .rail button { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--dim); font: inherit; font-size: 14px; text-align: left; }
+  .app .rail button:hover { background: var(--warm); }
+  .app .rail button[aria-current="page"] { background: var(--warm); color: var(--accent); font-weight: 700; box-shadow: inset 3px 0 0 var(--accent); }
+  .app .rail .ico { width: 22px; text-align: center; font-size: 16px; }
+  .app .main { grid-column: 2; grid-row: 2; min-width: 0; overflow: auto; display: grid; gap: 12px; align-content: start; padding: 16px 24px 24px; scrollbar-width: thin; scrollbar-color: rgba(48, 39, 31, 0.28) transparent; }
+  .app .main::-webkit-scrollbar { width: 8px; }
+  .app .main::-webkit-scrollbar-thumb { background: rgba(48, 39, 31, 0.24); border-radius: 999px; }
+  .app .dock { display: none; }
+  .app button { min-height: 44px; }
+
+  .app.m { grid-template-columns: 1fr; grid-template-rows: 84px minmax(0, 1fr) 96px; }
+  .app.m .brand, .app.m .rail { display: none; }
+  .app.m .top { grid-column: 1; grid-row: 1; padding: 8px 14px; border-right: 0; }
+  .app.m .avatar { width: 38px; height: 38px; font-size: 12px; }
+  .app.m .who b { font-size: 14px; }
+  .app.m .who span { font-size: 11px; }
+  .app.m .meta { display: none; }
+  .app.m .main { grid-column: 1; grid-row: 2; padding: 10px 12px 14px; gap: 8px; }
+  .app.m .dock { grid-column: 1; grid-row: 3; display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); align-items: center; padding: 4px 6px; border-top: 1px solid var(--line); background: var(--panel); }
+  .app.m .dock button { grid-column: span 2; display: grid; justify-items: center; gap: 2px; min-height: 44px; padding: 2px; border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 11px; line-height: 1.05; text-align: center; white-space: nowrap; hyphens: none; }
+  .app.m .dock button:nth-child(6) { grid-column: 2 / span 2; }
+  .app.m .dock button span:last-child { white-space: nowrap; hyphens: none; }
+  .app.m .dock button:hover { background: var(--warm); }
+  .app.m .dock button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+  .app.m .dock .ico { font-size: 15px; }
+
+  /* Narrow-frame containment: grid children shrink, long labels wrap. */
+  .app .home-grid > *, .app .col > *, .app .panel > * { min-width: 0; }
+  .app .chip, .app .badge, .app .state-line, .app .kv dd, .app .micro, .app .hint-box,
+  .app .empty-line, .app .tri-val, .app .rel-row, .app .hist li { overflow-wrap: anywhere; }
+
+  /* ---------- route head / HUD ---------- */
+  .app .route-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 4px 12px; }
+  .app .route-head h2 { font-size: 30px; }
+  .app .route-head p { color: var(--dim); font-size: 12px; }
+  .app .route-head .badge { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 11px; white-space: nowrap; }
+  .app .eyebrow { font-size: 11px; letter-spacing: 0.08em; }
+  .app .hud-row { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; color: var(--dim); font-size: 11px; }
+  .app .hud-row .hchip { padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); white-space: nowrap; }
+  .app .hud-row .hchip b { color: var(--ink); font-weight: 600; }
+  .app .hud-row .hchip.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); }
+  .app .hud-row .hchip.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); }
+
+  /* ---------- layout ---------- */
+  .app .home-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 12px; align-items: start; }
+  .app .col { display: grid; gap: 10px; align-content: start; min-width: 0; }
+  .app.m .home-grid { grid-template-columns: 1fr; }
+  .app .panel { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); box-shadow: var(--shadow-soft); }
+  .app .panel > h4 { margin: 0 0 8px; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+  .app .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+  .app .panel-head h4 { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+  .app .mini-btn { min-height: 44px; padding: 4px 10px; font-size: 11px; }
+
+  /* ---------- home card / signals ---------- */
+  .app .src-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--dim); font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .app .src-chip::before { content: ""; flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .app .src-chip.offline { border-style: dashed; }
+  .app .src-chip.offline::before { background: var(--dim); }
+  .app .quiet-chip { padding: 2px 8px; border: 1px dashed var(--border); border-radius: 999px; color: var(--dim); font-size: 11px; white-space: nowrap; }
+
+  .app .state-line { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 12px; font-weight: 600; line-height: 1.4; }
+  .app .state-line .dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .app .state-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .state-line.warn { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); color: var(--warning); }
+  .app .state-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+
+  .app .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; margin: 8px 0 0; font-size: 11px; }
+  .app .kv dt { color: var(--dim); }
+  .app .kv dd { margin: 0; }
+
+  .app .link-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .app .link-row .btn { flex: 1 1 auto; }
+  .app .linkbtn { min-height: 44px; padding: 4px 8px; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 12px; text-decoration: underline; text-underline-offset: 2px; text-align: left; }
+  .app .linkbtn:hover { background: var(--warm); border-radius: 6px; }
+  .app .linkbtn:disabled { color: var(--dim); text-decoration: none; opacity: 1; cursor: default; }
+
+  .app .tri { display: grid; gap: 6px; }
+  .app .tri-row { display: grid; grid-template-columns: 86px minmax(0, 1fr); gap: 8px; align-items: baseline; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 11px; }
+  .app .tri-key { color: var(--dim); font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; font-size: 11px; }
+  .app .tri-val { font-weight: 600; }
+  .app .tri-val.ok { color: var(--success); }
+  .app .tri-val.warn { color: var(--warning); }
+  .app .tri-val.bad { color: var(--critical); }
+
+  .app .empty-line { padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .empty-line b { color: var(--ink); }
+  .app .empty-line + .empty-line { margin-top: 4px; }
+
+  .app .need-list { display: grid; gap: 4px; margin-top: 4px; }
+  .app .need-row { display: grid; grid-template-columns: 70px minmax(0, 1fr) 28px; gap: 6px; align-items: center; font-size: 11px; color: var(--dim); }
+  .app .need-row .bar { height: 4px; border-radius: 999px; background: rgba(48, 39, 31, 0.12); overflow: hidden; }
+  .app .need-row .bar i { display: block; height: 100%; border-radius: 999px; background: var(--success); }
+  .app .need-row.warn .bar i { background: var(--warning); }
+  .app .need-row.bad .bar i { background: var(--critical); }
+  .app .need-row b { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; }
+
+  .app .rel-row { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 6px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); }
+  .app .rel-row:last-of-type { border-bottom: 0; }
+  .app .rel-row > span { color: var(--dim); font-size: 11px; }
+  .app .rel-row .linkbtn { padding-left: 0; }
+  .app .rel-row .muted { color: var(--dim); font-size: 11px; }
+
+  .app .scale { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin-top: 8px; }
+  .app .scale span { padding: 4px 6px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--dim); font-size: 11px; text-align: center; }
+  .app .scale span.done { border-color: rgba(66, 97, 62, 0.3); color: var(--success); }
+  .app .scale span.on { border-color: var(--accent); background: var(--warm); color: var(--accent); font-weight: 700; }
+  .app .scale span.term { grid-column: 1 / -1; border-style: dashed; }
+
+  .app .status-line { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .status-line:empty { display: none; }
+  .app .status-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .status-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+  .app .status-line.warn { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); color: var(--warning); }
+
+  .app .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; text-align: center; }
+  .app .btn:hover { border-color: var(--accent); background: var(--warm); }
+  .app .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
+  .app .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .app .btn.ghost { border-style: dashed; color: var(--accent); }
+  .app .btn:disabled { opacity: 0.55; }
+  .app .micro { margin: 8px 0 0; color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .micro strong { color: var(--ink); }
+  .app .hint-box { margin-top: 8px; padding: 8px 10px; border: 1px dashed rgba(128, 83, 22, 0.5); border-radius: 8px; color: var(--warning); font-size: 11px; line-height: 1.45; }
+  .app .detail, .app .dest { max-width: 760px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+  @media (max-width: 720px) {
+    table, thead, tbody, tr, th, td { display: block; width: 100%; }
+    thead { display: none; }
+    tr { margin-bottom: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
+    td { border-bottom: 0; padding: 4px 6px; }
+    td::before { content: attr(data-label) ": "; color: var(--dim); font-weight: 700; }
+  }
+</style>
+</head>
+<body>
+<div class="concept-flag" role="note">
+  <strong>ДИЗАЙН-МАКЕТ · #379 · НЕ PRODUCTION-КОД И НЕ ИГРОВОЙ ФАКТ</strong>
+  <span>ПРЕДВАРИТЕЛЬНЫЙ КОНЦЕПТ, НЕ УТВЕРЖДЁННЫЙ PRODUCTION-АССЕТ · §18/§27/§27.1 · приёмка владельцем отдельно</span>
+</div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div class="eyebrow">#379 · Дом · волна 4 · внутри игровой оболочки</div>
+    <h1>Жильё, присутствие и просмотр — три разных ответа, а не один статус</h1>
+    <p class="lede">
+      Экран <code>#/home</code> в общей оболочке «Тёплый вечер»: открывается из профиля или из контекста
+      текущего места, показывает подтверждённое жильё персонажа и доступные действия, различает
+      владение, присутствие и удалённый просмотр и возвращает в исходный контекст мира.
+      Отсутствие жилья не рисуется как владение, а неизвестность не выдаётся за отсутствие.
+      Новый тип жилья не вводится; переключателя режимов управления нет (#397).
+    </p>
+    <div class="meta-row">
+      <span class="pill"><strong>Канон:</strong> §18, §27, §27.1</span>
+      <span class="pill"><strong>Компоненты:</strong> #363</span>
+      <span class="pill"><strong>Навигация:</strong> #364</span>
+      <span class="pill"><strong>Семантика:</strong> #397</span>
+      <span class="pill"><strong>Атлас:</strong> #390</span>
+      <span class="pill"><strong>Борд v1:</strong> 379-home.svg · не изменяется</span>
+    </div>
+    <div class="note">
+      <strong>Граница артефакта.</strong> Это design handoff, не production-код и не игровой факт.
+      Макет не меняет симуляцию, API, БД, экономику, роли, auth или другие экраны и не закрывает #379.
+      Имена, значения, статусы и причины условны и подписаны как данные. Концепт-борд v1
+      <code>379-home.svg</code> остаётся бордом, не редактируется и не заменяется этим файлом.
+      Переключателя режимов управления нет (#397).
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Управление просмотром макета">
+    <div class="toolbar-group" data-group="view">
+      <span class="toolbar-label">Композиция:</span>
+      <button type="button" data-view="desktop" aria-pressed="false">Desktop 1440×900</button>
+      <button type="button" data-view="mobile" aria-pressed="false">Mobile 390×844</button>
+      <button type="button" data-view="both" aria-pressed="true">Оба рядом</button>
+    </div>
+    <div class="toolbar-group" data-group="state">
+      <span class="toolbar-label">Состояние жилья:</span>
+      <button type="button" data-state="none" aria-pressed="false">Нет жилья</button>
+      <button type="button" data-state="home" aria-pressed="true">Известно · дома</button>
+      <button type="button" data-state="remote" aria-pressed="false">Известно · удалённо</button>
+      <button type="button" data-state="pending" aria-pressed="false">Действие в ожидании</button>
+      <button type="button" data-state="error" aria-pressed="false">Ошибка</button>
+      <button type="button" data-state="unknown" aria-pressed="false">Данные неизвестны</button>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" id="home-reset">Сбросить демо</button>
+    </div>
+  </div>
+
+  <p class="sr-only" aria-live="polite" data-announcer></p>
+
+  <section class="section" id="screen">
+    <div class="section-head">
+      <h2>Экран</h2>
+      <p>
+        Desktop 1440×900 и mobile 390×844 в одном листе, внутри оболочки #364: девять пунктов
+        навигации, «Профиль» активен как родительский раздел <code>#/home</code>, контекст героя
+        и HUD мира в шапке. Тулбар переключает состояния жилья; кнопки внутри макета имитируют
+        ответ мира: сеть и сервер не вызываются. Показан один выбранный вариант композиции.
+      </p>
+    </div>
+    <div class="viewport-stage" data-view="both" id="viewport-stage">
+      <div class="frame-wrap frame-desktop">
+        <span class="frame-label">DESKTOP · 1440×900 · логический размер</span>
+        <div class="frame"><div class="frame-slot" data-frame="desktop"></div></div>
+      </div>
+      <div class="frame-wrap frame-mobile">
+        <span class="frame-label">MOBILE · 390×844</span>
+        <div class="frame"><div class="frame-slot" data-frame="mobile"></div></div>
+      </div>
+    </div>
+    <div class="note note-critical">
+      <strong>Главное правило.</strong> Владение ≠ присутствие ≠ просмотр. «Жильё назначено»
+      не означает «герой дома», а «экран открыт» не означает «герой перемещён». Открытие места
+      и возврат к профилю — навигация, а не действие: они не меняют жильё, место и энергию.
+      Сон принимается существующей задачей; экран не обновляет энергию сам и не показывает
+      принятие как результат.
+    </div>
+  </section>
+
+  <section class="section" id="atlas">
+    <div class="section-head">
+      <h2>Кликабельный фрагмент для атласа #390</h2>
+      <p>
+        Открыть дом → открыть место жилья → отправить действие → вернуться к исходному контексту.
+        Клик по шагу переводит макет в соответствующее состояние: это узлы фрагмента для общего
+        атласа, а не настоящий сервер и не выполнение действий.
+      </p>
+    </div>
+    <ol class="flow" aria-label="Сценарий экрана «Дом»">
+      <li class="flow-step" data-step="open">
+        <span class="flow-num" aria-hidden="true">1</span>
+        <div class="flow-body">
+          <b>Открыть дом</b>
+          <span>Жильё известно, герой дома; «Профиль» активен как родительский раздел.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="open">Показать экран</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="place">
+        <span class="flow-num" aria-hidden="true">2</span>
+        <div class="flow-body">
+          <b>Открыть место жилья</b>
+          <span>Контекст места открывается; герой не перемещается, владение не меняется.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="place">К месту: Дом</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="sleep">
+        <span class="flow-num" aria-hidden="true">3</span>
+        <div class="flow-body">
+          <b>Отправить действие</b>
+          <span>Сон отправлен: ожидание ответа мира, энергия ещё не обновлена.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="sleep">Поспать (запрос)</button>
+            <button type="button" data-flow="refuse">Отказ мира</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="return">
+        <span class="flow-num" aria-hidden="true">4</span>
+        <div class="flow-body">
+          <b>Возврат к исходному контексту</b>
+          <span>Тот же профиль и тот же дом; ничего не создано и не перемещено.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="return">Вернуться</button>
+          </div>
+        </div>
+      </li>
+    </ol>
+    <div class="note note-warning">
+      <strong>Граница фрагмента.</strong> Фрагмент не двигает героя, не меняет жильё и не выполняет
+      действий: переход только открывает контекст. Полный контекст:
+      <a href="364-navigation.html">#364 навигация</a> ·
+      <a href="378-profile.html">#378 профиль</a> ·
+      <a href="394-place.html">#394 место</a> ·
+      статический борд <a href="379-home.svg">379-home.svg</a>.
+    </div>
+  </section>
+
+  <section class="section" id="matrix">
+    <div class="section-head">
+      <h2>Матрица состояний</h2>
+      <p>Шесть состояний жилья и честные ответы макета. Статусы берутся из серверных данных, а не вычисляются клиентом как прогресс.</p>
+    </div>
+    <table>
+      <thead><tr><th>Состояние</th><th>Что видит игрок</th><th>Что можно</th><th>Честный выход</th></tr></thead>
+      <tbody>
+        <tr>
+          <td data-label="Состояние">Нет жилья (<code>none</code>)</td>
+          <td data-label="Что видит игрок">«Жильё не назначено»; нет картинки дома, нет кнопки сна и «Открыть место»</td>
+          <td data-label="Что можно">сформулировать цель, вернуться к профилю</td>
+          <td data-label="Выход">→ жильё появляется только отдельным решением мира, не этим экраном</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Известно · дома (<code>home</code>)</td>
+          <td data-label="Что видит игрок">Название и тип из каталога, «Присутствие: дома», энергия, действия по доступу</td>
+          <td data-label="Что можно">поспать, открыть место, вернуться к профилю</td>
+          <td data-label="Выход">→ сон уходит в задачу; энергия обновится только после ответа мира</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Известно · удалённо (<code>remote</code>)</td>
+          <td data-label="Что видит игрок">«Присутствие: вне дома», «Просмотр удалённый»; жильё известно, но герой в другом месте</td>
+          <td data-label="Что можно">открыть место (просмотр), поспать с честной пометкой «сначала отправится домой»</td>
+          <td data-label="Выход">→ просмотр не перемещает героя; переход делает отдельный механизм</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Действие в ожидании (<code>pending</code>)</td>
+          <td data-label="Что видит игрок">«Запрос отправлен · ожидание ответа мира»; шкала «Запрос → Ответ мира → Результат»</td>
+          <td data-label="Что можно">вернуться к профилю; показать демонстрационный отказ</td>
+          <td data-label="Выход">→ энергия не меняется; повтор не отправляется, пока идёт ожидание</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Ошибка (<code>error</code>)</td>
+          <td data-label="Что видит игрок">«Не удалось загрузить жильё» или «Сон не принят: причина»; вымышленные данные не подставляются</td>
+          <td data-label="Что можно">явная кнопка «Повторить», возврат к профилю</td>
+          <td data-label="Выход">→ повторная загрузка или честная ошибка снова</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Данные неизвестны (<code>unknown</code>)</td>
+          <td data-label="Что видит игрок">«Ответ мира не подтверждён», последнее подтверждение, «не повторяйте вслепую»</td>
+          <td data-label="Что можно">проверить снова, вернуться к профилю</td>
+          <td data-label="Выход">→ неизвестность не показывается ни как отсутствие, ни как наличие жилья</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Владение · присутствие · просмотр</h3>
+    <table>
+      <thead><tr><th>Сигнал</th><th>Источник данных</th><th>Что показывает</th><th>Чего не доказывает</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Сигнал">Владение</td><td data-label="Источник"><code>home_location_id</code> персонажа, если назначено</td><td data-label="Что показывает">жильё персонажа назначено / не назначено</td><td data-label="Чего не доказывает">право собственности, документы, условия проживания</td></tr>
+        <tr><td data-label="Сигнал">Присутствие</td><td data-label="Источник"><code>location_id</code> против <code>home_location_id</code></td><td data-label="Что показывает">дома / вне дома</td><td data-label="Чего не доказывает">владение и право войти</td></tr>
+        <tr><td data-label="Сигнал">Просмотр</td><td data-label="Источник">открытый экран и его контекст</td><td data-label="Что показывает">на месте / удалённый / недоступен</td><td data-label="Чего не доказывает">перемещение героя или изменение жилья</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Подтверждённые данные и честные пробелы</h3>
+    <table>
+      <thead><tr><th>Данные</th><th>Доступность в текущем мире</th><th>Как показано</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Данные">Название и тип жилья</td><td data-label="Доступность">есть: каталог <code>/locations</code></td><td data-label="Как показано">строка места: имя и тип как есть</td></tr>
+        <tr><td data-label="Данные">Энергия</td><td data-label="Доступность">есть: <code>needs.energy</code></td><td data-label="Как показано">число; при 100 кнопка сна отключена с причиной</td></tr>
+        <tr><td data-label="Данные">Сон и переход домой</td><td data-label="Доступность">есть: действие <code>SLEEP</code>; валидатор сам ведёт героя домой</td><td data-label="Как показано">явное действие и пометка «сначала отправится домой»</td></tr>
+        <tr><td data-label="Данные">Фото жилья</td><td data-label="Доступность">нет image-endpoint места</td><td data-label="Как показано">«Фото жилья недоступно», без поддельной картинки</td></tr>
+        <tr><td data-label="Данные">Удобства, комнаты, улучшения, предложения</td><td data-label="Доступность">нет read model</td><td data-label="Как показано">честные строки «недоступно», без обещаний</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="components">
+    <div class="section-head">
+      <h2>Использование компонентов #363</h2>
+      <p>Каждый элемент опирается на токены и правила из <code>363-design-tokens.md</code>, без новой палитры.</p>
+    </div>
+    <table>
+      <thead><tr><th>Компонент</th><th>Где в макете</th><th>Токены и правила #363</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Компонент">Оболочка игры</td><td data-label="Где">рейл из девяти пунктов (desktop), dock (mobile), шапка контекста и HUD</td><td data-label="Токены"><code>--game-bg</code>, <code>--game-panel</code>, <code>--game-border</code>; активный пункт <code>--game-warm</code> + <code>--game-accent</code>; цель ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Карточка жилья</td><td data-label="Где">главная карточка колонки</td><td data-label="Токены"><code>--game-panel</code>, радиус 12, soft-тень; один главный объект</td></tr>
+        <tr><td data-label="Компонент">Чип состояния</td><td data-label="Где">«подтверждено», «удалённый просмотр», «данные не подтверждены»</td><td data-label="Токены"><code>--game-bg</code>, <code>--game-border</code>, точка <code>--game-accent</code>; текст 11px, смысл не только цветом</td></tr>
+        <tr><td data-label="Компонент">Строка статуса</td><td data-label="Где">дома / удалённо / ожидание / ошибка / неизвестно</td><td data-label="Токены"><code>--game-success</code> / <code>--game-warning</code> / <code>--game-critical</code> + заливка 7%; <code>role="status"</code> / <code>role="alert"</code></td></tr>
+        <tr><td data-label="Компонент">Три сигнала</td><td data-label="Где">правая колонка: владение, присутствие, просмотр</td><td data-label="Токены"><code>--game-bg</code> строки, <code>--game-border</code>, радиус 8; ключ 10px uppercase, значение 11px</td></tr>
+        <tr><td data-label="Компонент">Шкала действия</td><td data-label="Где">ожидание: запрос → ответ мира → результат</td><td data-label="Токены">шаг «сейчас» <code>--game-warm</code> + <code>--game-accent</code>; подписи текстом</td></tr>
+        <tr><td data-label="Компонент">Честные пробелы</td><td data-label="Где">карточка «Честные пробелы»</td><td data-label="Токены">пунктир <code>--game-border</code>, <code>--game-dim</code>; без «скоро» и без обещаний</td></tr>
+        <tr><td data-label="Компонент">Ссылки контекста</td><td data-label="Где">«К профилю», «Открыть место», «К цели»</td><td data-label="Токены"><code>--game-accent</code>, подчёркивание, ≥ 44px; в production ведут на существующие маршруты, не исполняют</td></tr>
+        <tr><td data-label="Компонент">HUD героя</td><td data-label="Где">правая колонка: потребности</td><td data-label="Токены">плитки <code>--game-bg</code>, числа tabular-nums, полоса <code>--game-success</code> / <code>--game-warning</code> / <code>--game-critical</code></td></tr>
+        <tr><td data-label="Компонент">Focus ring</td><td data-label="Где">все кнопки и ссылки тулбара и кадра</td><td data-label="Токены"><code>:focus-visible</code>, 2px <code>--game-focus</code>, offset 2</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      <strong>Только существующий язык.</strong> Палитра, типографика, радиусы и цели взяты из §27/§27.1 и #363;
+      новых цветов и «геймифицированных» бейджей нет. Значения и имена в кадре условны и подписаны как данные.
+    </div>
+  </section>
+
+  <section class="section" id="capabilities">
+    <div class="section-head">
+      <h2>Существующие возможности и границы</h2>
+      <p>Только то, что уже есть в механике и оболочке, и то, что макет намеренно не делает.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Существует <span class="tag tag-ok">real</span></h3>
+        <ul>
+          <li>экран <code>#/home</code> как подчинённый экран профиля; открывается из профиля;</li>
+          <li>жильё персонажа: <code>home_location_id</code> (может быть пустым) и его запись в каталоге <code>/locations</code>;</li>
+          <li>отдельное состояние «Жильё недоступно» с повтором, когда каталог не содержит id;</li>
+          <li>сон существующим действием <code>SLEEP</code>: валидатор сам направляет героя домой; при полной энергии сон отклоняется;</li>
+          <li>«Открыть место» ведёт в контекст <code>#/location/:id</code>;</li>
+          <li>состояние «нет жилья» с переходом к цели, без кнопок сна и места;</li>
+          <li>честные строки недоступных данных: условия, удобства, комнаты, улучшения, предложения.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Предлагает макет <span class="tag tag-warn">design</span></h3>
+        <ul>
+          <li>разделение трёх сигналов: владение, присутствие, просмотр;</li>
+          <li>удалённый просмотр как отдельное состояние, не «дома» и не «нет жилья»;</li>
+          <li>шкала «запрос → ответ мира → результат» для действия в ожидании;</li>
+          <li>различие «неизвестно» и «нет жилья»;</li>
+          <li>возврат к профилю и к месту жилья без изменения контекста;</li>
+          <li>матрица состояний и кликабельный фрагмент атласа;</li>
+          <li>один выбранный вариант композиции, без альтернативных макетов.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не добавляется <span class="tag tag-bad">boundary</span></h3>
+        <ul>
+          <li>никакого нового типа жилья, покупки, аренды или улучшений;</li>
+          <li>никаких документов собственности и выдуманного имущества;</li>
+          <li>никакого переключателя режимов управления (#397);</li>
+          <li>никакого перемещения героя просмотром или возвратом;</li>
+          <li>никакого обновления энергии без ответа мира;</li>
+          <li>никаких новых API, ролей, экономики или изменений симуляции;</li>
+          <li>никаких вымышленных удобств, комнат или предложений.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Доступность <span class="tag">a11y</span></h3>
+        <ul>
+          <li>все действия и ссылки семантические, ≥ 44×44;</li>
+          <li>видимый <code>:focus-visible</code> на кнопках и ссылках тулбара и кадра;</li>
+          <li>статусы через <code>role="status"</code> / <code>role="alert"</code>; состояние не только цветом;</li>
+          <li>не меньше 11px для подписей;</li>
+          <li>клавиатурный путь: тулбар → карточка дома → «Открыть место» / «К профилю» → возврат; без модального слоя;</li>
+          <li><code>prefers-reduced-motion</code> отключает переходы; dock не перекрывает контент;</li>
+          <li>горизонтальной прокрутки нет ни на странице, ни внутри кадров.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-success">
+      <strong>Пример приёмки (Gherkin).</strong> Дано: жильё не назначено. Когда открыт «Дом»,
+      тогда нет картинки дома и кнопок сна/места, но есть путь к цели и профилю.
+      Дано: герой находится в другом месте. Когда открыт «Дом», тогда присутствие показано
+      как «вне дома», а просмотр — как удалённый, не «дома» и не «жилья нет».
+      Дано: сон отправлен. Когда ответа мира ещё нет, тогда показано ожидание, энергия
+      не изменилась, повтор не отправляется. Дано: каталог мира не содержит жилья персонажа.
+      Когда открыт «Дом», тогда показано «недоступно» с повтором, а не «жилья нет».
+    </div>
+  </section>
+
+  <section class="section" id="handoff">
+    <div class="section-head">
+      <h2>Design handoff: что фиксирует макет и что реализует production</h2>
+      <p>Утверждение дизайна не равно приёмке реализации и не закрывает issue.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Этот handoff фиксирует <span class="tag tag-ok">design</span></h3>
+        <ul>
+          <li>композицию desktop 1440×900 и mobile 390×844 в оболочке #364;</li>
+          <li>иерархию: жильё главное, действия по доступу, честные пробелы вторичны;</li>
+          <li>разделение владения, присутствия и просмотра;</li>
+          <li>шесть состояний и их честные формулировки;</li>
+          <li>возврат к профилю, к месту жилья и к цели без изменения контекста;</li>
+          <li>границы: 44×44, видимый focus, 11px-пол, reduced motion, один выбранный вариант.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Production реализует отдельно <span class="tag tag-warn">impl</span></h3>
+        <ul>
+          <li>чтение <code>home_location_id</code> и каталога <code>/locations</code> без устаревших ответов;</li>
+          <li>явные различия состояний: нет жилья / недоступно / ошибка / неизвестно;</li>
+          <li>presentation задачи сна и честная пометка перехода домой;</li>
+          <li>маршруты к профилю, к месту и к цели с сохранением контекста возврата;</li>
+          <li>честные пробелы вместо выдуманных удобств и уровней жилья;</li>
+          <li>тесты, keyboard/focus и a11y-проверка в браузере на реальных данных.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не в этом артефакте <span class="tag tag-bad">scope</span></h3>
+        <ul>
+          <li>production-код, тесты, specs и другие борды;</li>
+          <li>backend, симуляция, новые действия, география, экономика;</li>
+          <li>типы жилья, покупка, аренда, улучшения и документы;</li>
+          <li>переключатель режимов и любые его состояния;</li>
+          <li>правка <code>379-home.svg</code> или других v1-бордов;</li>
+          <li>визуальная приёмка владельцем и закрытие #379.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Граница данных <span class="tag">honesty</span></h3>
+        <ul>
+          <li>все имена, id, значения и причины в кадре условны;</li>
+          <li>«жильё назначено» не превращается в «собственность подтверждена»;</li>
+          <li>«неизвестно» не превращается в «нет жилья» и наоборот;</li>
+          <li>«дома» и «удалённо» — разные ответы одного экрана;</li>
+          <li>действие не показывается результатом до ответа мира;</li>
+          <li>недоступные данные перечислены, а не обещаны.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span><strong>#379 · Дом.</strong> Интерактивный design handoff, не production-ассет и не игровой факт. Приёмка владельцем и реализация — отдельные шаги.</span>
+    <span>Источники: docs/VISUAL-BIBLE.md §18, §27, §27.1; #363 токены и компоненты; #364 навигация и слои; #390 атлас; issue #379; backend/app/web/app.js (viewHome / renderHome); backend/app/actions/validators.py (SLEEP); 379-home.svg; README каталога.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  function slice(list) { return Array.prototype.slice.call(list); }
+
+  var stage = document.getElementById("viewport-stage");
+  var viewButtons = slice(document.querySelectorAll("button[data-view]"));
+  var stateButtons = slice(document.querySelectorAll("button[data-state]"));
+  var announcer = document.querySelector("[data-announcer]");
+
+  var NAV = [
+    ["Мир", "◎"], ["Чат", "✉"], ["Люди", "☺"], ["Инвентарь", "▣"], ["Рынок", "◇"],
+    ["Дела", "✎"], ["Цель", "⚑"], ["Профиль", "☰"], ["Образ", "◧"]
+  ];
+
+  var STATE_LABEL = {
+    none: "нет жилья",
+    home: "известно, дома",
+    remote: "известно, удалённо",
+    pending: "действие в ожидании",
+    error: "ошибка",
+    unknown: "данные неизвестны"
+  };
+
+  /* Условные демонстрационные значения: не игровые факты. */
+  var HOME = { id: 12, name: "Дом фермера", type: "жилой дом", place: "Дом" };
+  var HERE = "Рынок";
+  var ENERGY = 58;
+
+  var NEEDS = [
+    { label: "Сытость", value: 62 },
+    { label: "Вода", value: 74 },
+    { label: "Энергия", value: ENERGY },
+    { label: "Общение", value: 41 }
+  ];
+
+  var S = {
+    view: "both",
+    state: "home",
+    route: "main",
+    flowStep: "open",
+    flash: "",
+    flashKind: "status",
+    lastGood: "home",
+    /* Подтверждённое присутствие: "home" | "remote" | null (не подтверждено).
+       Ожидание запроса и отказ действия его НЕ меняют. */
+    presence: "home",
+    /* "load" — данные не загружены; "refusal" — действие отклонено миром. */
+    errorKind: "load"
+  };
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function fitFrames() {
+    var view = stage.getAttribute("data-view") || "both";
+    var available = Math.max(240, stage.clientWidth - 4) - (view === "both" ? 20 : 0);
+    var total = view === "desktop" ? 1440 : view === "mobile" ? 390 : 1440 + 390;
+    stage.style.setProperty("--scale", String(Math.max(0.2, Math.min(1, available / total))));
+  }
+
+  /* ---------- shell ---------- */
+
+  function navHtml() {
+    return NAV.map(function (item) {
+      var current = item[0] === "Профиль";
+      return '<button type="button" data-act="nav" data-nav="' + esc(item[0]) + '"' +
+        (current ? ' aria-current="page"' : "") + ">" +
+        '<span class="ico" aria-hidden="true">' + item[1] + "</span><span>" + esc(item[0]) + "</span></button>";
+    }).join("");
+  }
+
+  function connChip() {
+    if (S.state === "error" && S.errorKind === "load") return '<span class="hud bad">Связь: ошибка</span>';
+    if (S.state === "unknown") return '<span class="hud warn">Связь: неизвестна</span>';
+    return '<span class="hud">Связь: есть</span>';
+  }
+
+  function presenceLabel() {
+    if (S.state === "pending") {
+      if (S.presence === "remote") return "Вне дома · запрос";
+      if (S.presence === "home") return "Дома · запрос";
+      return "Присутствие не подтверждено";
+    }
+    if (S.presence === "home") return "Дома";
+    if (S.presence === "remote") return "Вне дома";
+    if (S.state === "none") return "Жильё не назначено";
+    return "Жильё не подтверждено";
+  }
+
+  function placeChip() {
+    if (S.state === "pending") {
+      if (S.presence === "remote") return "Вне дома · запрос";
+      if (S.presence === "home") return "Дом · запрос";
+      return "Присутствие не подтверждено";
+    }
+    if (S.presence === "home") return "Дом";
+    if (S.presence === "remote") return "Вне дома";
+    if (S.state === "none") return "Жильё не назначено";
+    return "Жильё не подтверждено";
+  }
+
+  function pendingPresenceText() {
+    if (S.presence === "remote") return "Вне дома · запрос на сон отправлен, переход домой не подтверждён";
+    if (S.presence === "home") return "Дома · запрос на сон отправлен, ответа мира нет";
+    return "Присутствие не подтверждено · запрос на сон отправлен";
+  }
+
+  function ctxHtml() {
+    return '<div class="ctx">' +
+        '<span class="avatar" aria-hidden="true">АМ</span>' +
+        '<span class="who"><b>Алиса Морозова</b><span>Фермер · ' + esc(presenceLabel()) +
+          ' · День 17 · 08:03</span></span>' +
+      "</div>" +
+      '<div class="meta">' + connChip() +
+        "<span>HUD: +18°C · ясно</span><span>Маршрут · #/home</span><span>Рейнеке</span>" +
+      "</div>";
+  }
+
+  function headHtml(mobile) {
+    return '<header class="route-head"><div>' +
+        '<div class="eyebrow">Профиль · Дом · #/home</div>' +
+        "<h2>Дом</h2>" +
+        "<p>Жильё · присутствие · удалённый просмотр</p>" +
+      "</div>" +
+      '<span class="badge">' + (mobile ? "390×844" : "1440×900") + " · условный кадр</span></header>";
+  }
+
+  function hudRowHtml() {
+    var chips = '<span class="hchip">День 17 · 08:03</span>' +
+      '<span class="hchip">+18°C · ясно</span>' +
+      '<span class="hchip">' + esc(placeChip()) + "</span>";
+    if (S.state === "unknown") chips += '<span class="hchip warn">Последнее подтверждение: 08:01</span>';
+    if (S.state === "error") {
+      chips += S.errorKind === "refusal"
+        ? '<span class="hchip warn">Действие отклонено</span>'
+        : '<span class="hchip bad">Данные не загружены</span>';
+    }
+    return '<div class="hud-row" aria-label="HUD мира">' + chips + "</div>";
+  }
+
+  /* ---------- panels ---------- */
+
+  function homeChip() {
+    if (S.state === "none") return '<span class="src-chip offline">жильё не назначено</span>';
+    if (S.state === "unknown") return '<span class="src-chip offline">данные не подтверждены</span>';
+    if (S.state === "remote") return '<span class="src-chip">известно · удалённо</span>';
+    if (S.state === "pending") return '<span class="src-chip">запрос отправлен · ответа нет</span>';
+    if (S.state === "error") return S.errorKind === "refusal"
+      ? '<span class="src-chip offline">отказ действия</span>'
+      : '<span class="src-chip offline">ошибка загрузки</span>';
+    return '<span class="src-chip">подтверждено</span>';
+  }
+
+  function actionScale() {
+    var open = '<div class="scale" aria-label="Шкала действия: запрос, ответ мира, результат">';
+    if (S.state === "pending") return open + '<span class="on">Запрос</span><span>Ответ мира</span><span>Результат</span></div>';
+    if (S.state === "error" && S.errorKind === "refusal") return open + '<span class="done">Запрос</span><span class="term">Ответ мира: отказ</span></div>';
+    return "";
+  }
+
+  function homeCardHtml() {
+    var head = '<div class="panel-head"><h4>Жильё персонажа</h4>' + homeChip() + "</div>";
+    var body;
+    if (S.state === "none") {
+      body = "<h3>Жильё не назначено</h3>" +
+        '<div class="empty-line"><b>У персонажа пока нет жилья.</b> Экран не рисует дом, которым герой не владеет, и не предлагает сон без места.</div>' +
+        '<div class="link-row">' +
+          '<button type="button" class="btn primary" data-act="go-goal" data-route-focus>Сформулировать цель →</button>' +
+          '<button type="button" class="btn" data-act="go-profile">К профилю</button>' +
+        "</div>" +
+        '<p class="micro">Новый тип жилья, покупка и аренда этим макетом не вводятся.</p>';
+    } else if (S.state === "home") {
+      body = "<h3>" + esc(HOME.name) + "</h3>" +
+        '<div class="state-line ok"><span class="dot"></span>Присутствие: дома · просмотр на месте</div>' +
+        '<dl class="kv">' +
+          "<dt>Тип</dt><dd>" + esc(HOME.type) + " · <code>#/location/" + HOME.id + "</code></dd>" +
+          "<dt>Энергия</dt><dd>" + ENERGY + " из 100 · сон доступен</dd>" +
+          "<dt>Фото</dt><dd>недоступно</dd>" +
+        "</dl>" +
+        '<div class="link-row">' +
+          '<button type="button" class="btn primary" data-act="sleep">Поспать</button>' +
+          '<button type="button" class="btn" data-act="go-place">Открыть место</button>' +
+          '<button type="button" class="btn ghost" data-act="go-profile">К профилю</button>' +
+        "</div>" +
+        '<p class="micro">Сон принимается существующей задачей: экран не обновляет энергию сам и не показывает принятие как результат.</p>';
+    } else if (S.state === "remote") {
+      body = "<h3>" + esc(HOME.name) + "</h3>" +
+        '<div class="state-line warn"><span class="dot"></span>Присутствие: вне дома · просмотр удалённый</div>' +
+        '<dl class="kv">' +
+          "<dt>Сейчас</dt><dd>" + esc(HERE) + " · герой не дома</dd>" +
+          "<dt>Жильё</dt><dd>" + esc(HOME.name) + " · известно, не рядом</dd>" +
+          "<dt>Просмотр</dt><dd>не перемещает героя</dd>" +
+        "</dl>" +
+        '<div class="link-row">' +
+          '<button type="button" class="btn primary" data-act="go-place">Открыть место (просмотр)</button>' +
+          '<button type="button" class="btn" data-act="sleep">Поспать</button>' +
+          '<button type="button" class="btn ghost" data-act="go-profile">К профилю</button>' +
+        "</div>" +
+        '<p class="micro">Сон сначала отправит героя домой: это делает валидатор мира, а не экран. Просмотр сам никуда не ведёт.</p>';
+    } else if (S.state === "pending") {
+      body = "<h3>Запрос отправлен</h3>" +
+        '<div class="state-line" role="status" data-route-focus tabindex="-1"><span class="dot"></span>' + esc(pendingPresenceText()) + ' · энергия не обновлена</div>' +
+        actionScale() +
+        '<p class="micro">Повтор не отправляется, пока идёт ожидание. Ответ мира может подтвердить задачу или отказать; до ответа герой не перемещён и сон не показан доступным.</p>' +
+        '<div class="link-row">' +
+          '<button type="button" class="btn" disabled>Ожидание…</button>' +
+          '<button type="button" class="btn ghost" data-act="simulate-refusal">Имитировать отказ мира (демо)</button>' +
+          '<button type="button" class="btn" data-act="go-profile">К профилю</button>' +
+        "</div>";
+    } else if (S.state === "error") {
+      if (S.errorKind === "refusal") {
+        body = "<h3>Сон не принят: причина отказа</h3>" +
+          '<div class="state-line bad" role="alert"><span class="dot"></span>Отказ мира · действие не выполнено; ' +
+            (S.presence ? "данные жилья подтверждены" : "данные жилья не подтверждены") + "</div>" +
+          actionScale() +
+          '<p class="micro">Это отказ действия, а не ошибка загрузки: энергия не изменилась, результат сна не показан.</p>' +
+          '<div class="link-row">' +
+            '<button type="button" class="btn primary" data-act="retry" data-route-focus>Вернуться</button>' +
+            '<button type="button" class="btn" data-act="go-profile">К профилю</button>' +
+          "</div>";
+      } else {
+        body = "<h3>Не удалось загрузить жильё</h3>" +
+          '<div class="state-line bad" role="alert"><span class="dot"></span>Ошибка загрузки · причина: ответ мира не получен</div>' +
+          '<p class="micro">Вымышленные данные не подставляются: ни дома, ни энергии, ни статуса.</p>' +
+          '<div class="link-row">' +
+            '<button type="button" class="btn primary" data-act="retry" data-route-focus>Повторить</button>' +
+            '<button type="button" class="btn" data-act="go-profile">К профилю</button>' +
+          "</div>";
+      }
+    } else {
+      body = "<h3>Жильё недоступно</h3>" +
+        '<div class="state-line warn"><span class="dot"></span>Ответ мира не подтверждён · последнее подтверждение 08:01</div>' +
+        '<p class="micro">В каталоге мира может не быть записи жилья #' + HOME.id + ". Неизвестность не показывается ни как «жилья нет», ни как «жильё есть».</p>" +
+        '<div class="link-row">' +
+          '<button type="button" class="btn primary" data-act="retry" data-route-focus>Проверить снова</button>' +
+          '<button type="button" class="btn" data-act="go-profile">К профилю</button>' +
+        "</div>";
+    }
+    return '<section class="panel current" aria-label="Жильё персонажа" data-route-focus tabindex="-1">' + head + body + "</section>";
+  }
+
+  function factsHtml() {
+    var rows;
+    if (S.state === "none") {
+      rows = "<dt>Жильё</dt><dd>home_location_id: пусто</dd>" +
+        "<dt>Присутствие</dt><dd>не применимо</dd>" +
+        "<dt>Каталог</dt><dd>не запрашивается без жилья</dd>";
+    } else if (S.state === "unknown") {
+      rows = "<dt>Жильё</dt><dd>id #" + HOME.id + " · запись не подтверждена</dd>" +
+        "<dt>Присутствие</dt><dd>не подтверждено</dd>" +
+        "<dt>Каталог</dt><dd>последний ответ устарел</dd>";
+    } else if (S.state === "pending") {
+      rows = (S.presence
+          ? "<dt>Жильё</dt><dd>home_location_id: #" + HOME.id + " · «" + esc(HOME.name) + "»</dd>"
+          : "<dt>Жильё</dt><dd>не подтверждено</dd>") +
+        "<dt>Присутствие</dt><dd>" + (S.presence === "remote"
+          ? "вне дома · переход домой не подтверждён"
+          : S.presence === "home" ? "дома · ответа мира нет" : "не подтверждено") + "</dd>" +
+        "<dt>Энергия</dt><dd>" + ENERGY + " · результат запроса неизвестен</dd>";
+    } else if (S.state === "error") {
+      if (S.errorKind === "refusal" && S.presence) {
+        rows = "<dt>Жильё</dt><dd>home_location_id: #" + HOME.id + " · «" + esc(HOME.name) + "»</dd>" +
+          "<dt>Присутствие</dt><dd>" + (S.presence === "remote" ? "вне дома · " + esc(HERE) : "дома") + "</dd>" +
+          "<dt>Сон</dt><dd>не принят · причина: отказ мира</dd>";
+      } else {
+        rows = "<dt>Жильё</dt><dd>последнее подтверждённое значение скрыто</dd>" +
+          "<dt>Присутствие</dt><dd>не подтверждено</dd>" +
+          "<dt>Каталог</dt><dd>не загружен</dd>";
+      }
+    } else {
+      rows = "<dt>Жильё</dt><dd>home_location_id: #" + HOME.id + " · «" + esc(HOME.name) + "»</dd>" +
+        "<dt>Присутствие</dt><dd>" + (S.state === "remote" ? "вне дома · " + esc(HERE) : "дома") + "</dd>" +
+        "<dt>Каталог</dt><dd>название и тип из /locations</dd>" +
+        "<dt>Энергия</dt><dd>" + ENERGY + (S.state === "remote" ? " · сон сначала отправит домой" : " · сон доступен") + "</dd>";
+    }
+    return '<section class="panel" aria-label="Что известно экрану"><h4>Что известно</h4><dl class="kv">' +
+      rows + "<dt>Фото жилья</dt><dd>недоступно</dd></dl></section>";
+  }
+
+  function gapsHtml() {
+    return '<section class="panel" aria-label="Честные пробелы">' +
+      '<div class="panel-head"><h4>Честные пробелы</h4><span class="quiet-chip">не «скоро»</span></div>' +
+      '<div class="empty-line">Условия проживания недоступны.</div>' +
+      '<div class="empty-line">Удобства, оснащение и хранение недоступны.</div>' +
+      '<div class="empty-line">Комнаты и улучшения жилья недоступны.</div>' +
+      '<div class="empty-line">Предложения нового жилья недоступны.</div>' +
+      '<p class="micro">Это отсутствующие данные существующего мира, а не обещание будущих функций.</p></section>';
+  }
+
+  function triHtml() {
+    var own, pres, view, ownTone = "", presTone = "", viewTone = "";
+    if (S.state === "none") { own = "не назначено"; pres = "не применимо"; view = "недоступен: нет жилья"; ownTone = "warn"; viewTone = "warn"; }
+    else if (S.state === "home") { own = "жильё персонажа"; pres = "дома"; view = "на месте"; presTone = "ok"; }
+    else if (S.state === "remote") { own = "жильё персонажа"; pres = "вне дома"; view = "удалённый"; presTone = "warn"; }
+    else if (S.state === "pending") {
+      own = S.presence ? "жильё персонажа" : "не подтверждено";
+      pres = S.presence === "remote" ? "вне дома" : S.presence === "home" ? "дома" : "не подтверждено";
+      view = S.presence === "remote" ? "удалённый · запрос отправлен" : S.presence === "home" ? "на месте · запрос отправлен" : "запрос отправлен";
+      presTone = S.presence === "remote" ? "warn" : S.presence === "home" ? "ok" : "warn";
+      viewTone = "warn";
+    }
+    else if (S.state === "error") {
+      if (S.errorKind === "refusal" && S.presence) {
+        own = "жильё персонажа";
+        pres = S.presence === "remote" ? "вне дома" : "дома";
+        view = S.presence === "remote" ? "удалённый · отказ" : "на месте · отказ";
+        presTone = S.presence === "remote" ? "warn" : "ok";
+        viewTone = "warn";
+      } else {
+        own = "последнее подтверждённое"; pres = "не подтверждено"; view = "недоступен"; presTone = "bad"; viewTone = "bad";
+      }
+    }
+    else { own = "не подтверждено"; pres = "не подтверждено"; view = "недоступен"; ownTone = "warn"; presTone = "warn"; viewTone = "warn"; }
+    return '<section class="panel" aria-label="Владение, присутствие и просмотр"><h4>Три сигнала</h4><div class="tri">' +
+      '<div class="tri-row"><span class="tri-key">Владение</span><span class="tri-val ' + ownTone + '">' + esc(own) + "</span></div>" +
+      '<div class="tri-row"><span class="tri-key">Присутствие</span><span class="tri-val ' + presTone + '">' + esc(pres) + "</span></div>" +
+      '<div class="tri-row"><span class="tri-key">Просмотр</span><span class="tri-val ' + viewTone + '">' + esc(view) + "</span></div>" +
+      "</div>" +
+      '<p class="micro">Владение ≠ присутствие ≠ просмотр: три разных ответа, не один статус. «Жильё назначено» не доказывает право собственности.</p></section>';
+  }
+
+  function linksHtml() {
+    var place;
+    if (!S.presence) place = '<span class="muted">недоступно · нет подтверждённого места</span>';
+    else place = '<button type="button" class="linkbtn" data-act="go-place">Дом · #/location/' + HOME.id + " →</button>";
+    return '<section class="panel" aria-label="Связанное"><h4>Связанное</h4>' +
+      '<div class="rel-row"><span>Профиль</span><button type="button" class="linkbtn" data-act="go-profile">К профилю →</button></div>' +
+      '<div class="rel-row"><span>Место</span>' + place + "</div>" +
+      '<div class="rel-row"><span>Цель</span><button type="button" class="linkbtn" data-act="go-goal">К цели →</button></div>' +
+      '<p class="micro">Ссылки открывают контекст; они не перемещают героя и не меняют жильё.</p></section>';
+  }
+
+  function needsHtml() {
+    return '<section class="panel" aria-label="HUD героя: потребности"><h4>HUD героя</h4><div class="need-list">' +
+      NEEDS.map(function (n) {
+        var tone = n.value >= 50 ? "" : n.value >= 30 ? "warn" : "bad";
+        return '<div class="need-row ' + tone + '"><span>' + esc(n.label) + '</span><span class="bar" aria-hidden="true"><i style="width:' + n.value + '%"></i></span><b>' + n.value + "</b></div>";
+      }).join("") + "</div>" +
+      '<p class="micro">Энергия — единственное, что связано со сном; остальные значения условны.</p></section>';
+  }
+
+  function defaultStatus() {
+    switch (S.state) {
+      case "none": return "Нет жилья: дом не рисуется, сон и место недоступны. Есть путь к цели и профилю.";
+      case "home": return "Дома: жильё известно, присутствие подтверждено. Сон — отдельная задача.";
+      case "remote": return "Удалённо: жильё известно, но герой в другом месте. Просмотр не перемещает.";
+      case "pending": return S.presence === "remote"
+        ? "Ожидание: запрос на сон отправлен из другого места; переход домой не подтверждён, энергия не обновлена."
+        : "Ожидание: запрос отправлен, ответа мира ещё нет; энергия не обновлена.";
+      case "error": return S.errorKind === "refusal"
+        ? "Отказ мира: сон не принят; причина в ответе, данные жилья не изменены."
+        : "Ошибка загрузки: данные не загружены; вымышленных данных нет.";
+      case "unknown": return "Неизвестно: ответ мира не подтверждён; не повторяйте вслепую.";
+      default: return "";
+    }
+  }
+
+  function statusHtml() {
+    var text = S.flash || defaultStatus();
+    var cls = S.flash ? (S.flashKind === "alert" ? "bad" : S.flashKind === "ok" ? "ok" : S.flashKind === "warn" ? "warn" : "") : "";
+    var role = S.flash && S.flashKind === "alert" ? "alert" : "status";
+    return '<p class="status-line ' + cls + '" role="' + role + '" data-status-line>' + esc(text) + "</p>";
+  }
+
+  /* ---------- routes ---------- */
+
+  function mainHtml() {
+    return '<div class="home-grid">' +
+      '<div class="col">' + homeCardHtml() + factsHtml() + gapsHtml() + "</div>" +
+      '<div class="col">' + triHtml() + linksHtml() + needsHtml() + "</div>" +
+      "</div>";
+  }
+
+  function destHtml() {
+    var map = {
+      place: {
+        chip: "не действие",
+        title: "Место · " + HOME.name,
+        text: "Открыт контекст места жилья. Герой остался там, где был: просмотр не перемещает его и не меняет владение.",
+        hint: "В production это #/location/:id: экран места открывается, но переход выполняется только отдельной командой."
+      },
+      profile: {
+        chip: "возврат",
+        title: "Профиль",
+        text: "Возврат к исходному контексту: профиль открыт, жильё и место не изменены.",
+        hint: "Контекст героя сохраняется; это навигация, а не действие."
+      },
+      goal: {
+        chip: "не действие",
+        title: "Цель",
+        text: "Открыт экран цели: жильё не создаётся автоматически, это навигация.",
+        hint: "В production это #/desire: формулировка цели не создаёт дом."
+      }
+    };
+    var d = map[S.route] || map.place;
+    return '<section class="panel dest" aria-label="Переход по ссылке">' +
+      '<div class="panel-head"><h4>Переход по ссылке</h4><span class="quiet-chip">' + d.chip + "</span></div>" +
+      "<h3>" + esc(d.title) + "</h3>" +
+      '<p class="micro">' + esc(d.text) + "</p>" +
+      '<div class="link-row">' +
+        '<button type="button" class="btn" data-act="back-home" data-route-focus>Назад к дому</button>' +
+        '<button type="button" class="btn ghost" data-act="go-profile">К профилю</button>' +
+      "</div>" +
+      '<div class="hint-box">' + esc(d.hint) + "</div>" +
+      "</section>";
+  }
+
+  function mainView() {
+    return S.route === "main" ? mainHtml() : destHtml();
+  }
+
+  function screenHtml(mobile) {
+    return headHtml(mobile) + hudRowHtml() + statusHtml() + mainView();
+  }
+
+  function shellHtml(mobile) {
+    return '<div class="app ' + (mobile ? "m" : "d") + '" role="group" aria-label="Макет экрана «Дом», ' + (mobile ? "mobile 390×844" : "desktop 1440×900") + '">' +
+      '<div class="brand"><b>ВЛ1: Рейнеке</b><span>Северный остров · Тёплый вечер</span></div>' +
+      '<header class="top">' + ctxHtml() + "</header>" +
+      '<nav class="rail" aria-label="Разделы">' + navHtml() + "</nav>" +
+      '<main class="main">' + screenHtml(mobile) + "</main>" +
+      '<nav class="dock" aria-label="Разделы">' + navHtml() + "</nav>" +
+      "</div>";
+  }
+
+  /* ---------- render / state ---------- */
+
+  function render() {
+    var ae = document.activeElement;
+    var act = ae && ae.getAttribute ? ae.getAttribute("data-act") : null;
+    var keyAttr = act === "nav" ? "data-nav" : "data-id";
+    var key = ae && ae.getAttribute ? ae.getAttribute(keyAttr) : "";
+    var frame = ae && ae.closest ? ae.closest("[data-frame]") : null;
+    var frameName = frame ? frame.getAttribute("data-frame") : null;
+
+    var d = document.querySelector('[data-frame="desktop"]');
+    var m = document.querySelector('[data-frame="mobile"]');
+    if (d) d.innerHTML = shellHtml(false);
+    if (m) m.innerHTML = shellHtml(true);
+    if (announcer) announcer.textContent = "Состояние: " + STATE_LABEL[S.state] + "; маршрут: " + S.route + ".";
+
+    if (frameName && act) {
+      var sel = '[data-frame="' + frameName + '"] [data-act="' + act + '"]' + (key ? '[' + keyAttr + '="' + key + '"]' : "");
+      var next = document.querySelector(sel);
+      if (!next) next = document.querySelector('[data-frame="' + frameName + '"] [data-route-focus]');
+      if (next && next.focus) next.focus({ preventScroll: true });
+    }
+  }
+
+  function syncToolbar() {
+    viewButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-view") === S.view ? "true" : "false"); });
+    stateButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-state") === S.state ? "true" : "false"); });
+    slice(document.querySelectorAll(".flow-step")).forEach(function (li) {
+      if (li.getAttribute("data-step") === S.flowStep) li.setAttribute("aria-current", "step");
+      else li.removeAttribute("aria-current");
+    });
+  }
+
+  function setView(view) {
+    S.view = view;
+    stage.setAttribute("data-view", view);
+    syncToolbar();
+    fitFrames();
+  }
+
+  function setState(state, opts) {
+    opts = opts || {};
+    S.state = state;
+    if (state === "home" || state === "remote") {
+      S.presence = state;
+      S.lastGood = state;
+    } else if (state === "none") {
+      S.presence = null;
+      S.lastGood = state;
+    } else if (state === "unknown") {
+      S.presence = null;
+    } else if (state === "error") {
+      S.errorKind = opts.errorKind || "load";
+      if (S.errorKind === "load") S.presence = null;
+    }
+    /* pending: присутствие сохраняется, lastGood не перезаписывается */
+    S.route = "main";
+    S.flowStep = "open";
+    S.flash = opts.flash || "";
+    S.flashKind = opts.flashKind || "status";
+    syncToolbar();
+    render();
+  }
+
+  function flashState(text, kind) {
+    S.flash = text;
+    S.flashKind = kind || "status";
+    syncToolbar();
+    render();
+  }
+
+  function goRoute(route, text) {
+    S.route = route;
+    S.flowStep = route === "profile" ? "return" : "place";
+    flashState(text);
+  }
+
+  function backHome() {
+    S.route = "main";
+    S.flowStep = "open";
+    flashState("Назад к дому: контекст сохранён, ничего не перемещено.");
+  }
+
+  function navClick(name) {
+    flashState(name === "Профиль" ? "Вы уже в разделе «Профиль»." : "Раздел «" + name + "» в этот фрагмент не входит; макет не меняет маршрут.");
+  }
+
+  function retry() {
+    setState(S.lastGood, { flash: "Экран перезагружен (имитация).", flashKind: "ok" });
+  }
+
+  function startPending() {
+    S.state = "pending"; S.route = "main"; S.flowStep = "sleep";
+    /* присутствие и lastGood не меняются: ожидание ничего не перемещает */
+  }
+
+  function runFlow(step) {
+    if (step === "open") {
+      S.state = "home"; S.presence = "home"; S.lastGood = "home"; S.route = "main"; S.flowStep = "open";
+      flashState("Дом открыт: жильё известно, герой дома.");
+    } else if (step === "place") {
+      goRoute("place", "Переход к месту: контекст открыт, герой не перемещён.");
+    } else if (step === "sleep") {
+      startPending();
+      flashState(S.presence === "remote"
+        ? "Сон отправлен: герой вне дома; переход домой не подтверждён, ответа мира нет."
+        : "Сон отправлен: ожидание ответа мира; энергия не обновлена.");
+    } else if (step === "refuse") {
+      S.state = "error"; S.errorKind = "refusal"; S.route = "main"; S.flowStep = "sleep";
+      flashState("Сон не принят: причина — отказ мира (демонстрация).", "alert");
+    } else if (step === "return") {
+      S.state = "home"; S.presence = "home"; S.lastGood = "home"; S.route = "main"; S.flowStep = "return";
+      flashState("Возврат к исходному контексту: тот же профиль и тот же дом; ничего не создано.");
+    }
+    syncToolbar();
+    render();
+  }
+
+  /* ---------- events ---------- */
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-act]") : null;
+    if (!el) return;
+    var act = el.getAttribute("data-act");
+    if (act === "nav") navClick(el.getAttribute("data-nav"));
+    else if (act === "go-profile") goRoute("profile", "Возврат к профилю: исходный контекст сохранён.");
+    else if (act === "go-place") goRoute("place", "Переход к месту жилья: контекст открыт, герой не перемещён.");
+    else if (act === "go-goal") goRoute("goal", "Переход к цели: жильё не создаётся, это навигация.");
+    else if (act === "back-home") backHome();
+    else if (act === "sleep") {
+      startPending();
+      flashState(S.presence === "remote"
+        ? "Сон отправлен: герой вне дома; переход домой не подтверждён, ответа мира нет."
+        : S.presence === "home"
+          ? "Сон отправлен: ожидание ответа мира; энергия не обновлена."
+          : "Сон отправлен: присутствие не подтверждено; ответа мира нет.");
+    } else if (act === "simulate-refusal") {
+      S.state = "error"; S.errorKind = "refusal"; S.route = "main";
+      flashState("Сон не принят: причина — отказ мира (демонстрация).", "alert");
+    } else if (act === "retry") retry();
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-flow]") : null;
+    if (el) runFlow(el.getAttribute("data-flow"));
+  });
+
+  viewButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+  });
+  stateButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setState(b.getAttribute("data-state")); });
+  });
+
+  document.getElementById("home-reset").addEventListener("click", function () {
+    S.view = "both"; S.state = "home"; S.presence = "home"; S.errorKind = "load"; S.route = "main"; S.flowStep = "open";
+    S.flash = ""; S.flashKind = "status"; S.lastGood = "home";
+    stage.setAttribute("data-view", "both");
+    syncToolbar();
+    fitFrames();
+    render();
+  });
+
+  fitFrames();
+  window.addEventListener("resize", fitFrames);
+  syncToolbar();
+  render();
+})();
+</script>
+</body>
+</html>
