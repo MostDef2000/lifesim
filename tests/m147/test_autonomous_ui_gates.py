@@ -37,7 +37,13 @@ AUTONOMOUS_HINT_BLOCK = (
     '"Персонаж действует сам — переключите режим в Профиле";'
 )
 
+# specs/026-living-personality/spec.md §7: joined players keep command authority
+# with the presence flag on; flag-off keeps the legacy MOVE refusal.
 MOVE_GATE_BLOCK = (
+    "  // #452: with the presence authority enabled the joined player keeps\n"
+    "  // command authority even for an AUTONOMOUS character (the backend exempts\n"
+    "  // flag-on), so the legacy gate below applies only while the flag is off.\n"
+    "  if (!presenceFlagOn())\n"
     "  // #144/§61: in AUTONOMOUS the server refuses MOVE with 409 — gate it\n"
     "  // client-side instead of posting a doomed /actions request.\n"
     '  if (S.character.control_mode === "AUTONOMOUS") {\n'

@@ -210,6 +210,24 @@ textarea {
   cursor: default;
 }
 
+/* #452: island group symbol — a presentation-only aggregate of hidden child
+   POIs. It drills into the region LOD and is never a selection or MOVE
+   destination (no data-loc-id). */
+.map-group-anchor {
+  z-index: 2;
+}
+.map-group-anchor .dot {
+  width: 14px;
+  height: 14px;
+  background: var(--accent, #86551E);
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+}
+.map-group-anchor .map-label {
+  display: block;
+  font-weight: 600;
+}
+
 /* #310: Living Map POI selection — a click/tap on a POI marker SELECTS it
    (context card), it never moves. The ring rides the existing .dot (no
    second before-rule on .anchor — its count is pinned) and the
@@ -932,7 +950,26 @@ body.landing-mode #app {
   border-color: var(--accent);
   color: var(--accent);
 }
-.map-quality { padding-bottom: 2px; }
+.map-quality { padding-bottom: 2px; display: block; }
+/* #452: the quality/motion controls are one compact Russian disclosure, not
+   a permanently expanded toolbar. Closed by default; the summary is the only
+   always-visible control. */
+.map-quality-summary {
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--dim);
+  list-style: none;
+}
+.map-quality-summary::-webkit-details-marker { display: none; }
+.map-quality-summary::before { content: "▸ "; }
+.map-quality[open] .map-quality-summary::before { content: "▾ "; }
+.map-quality-body {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding-top: 3px;
+}
 .map-reduced-toggle {
   display: inline-flex;
   align-items: center;

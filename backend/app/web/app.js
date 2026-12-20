@@ -31,6 +31,9 @@ const S = { user: null, character: null, world: null, ws: null, wsTries: 0,
   // REFERENCE + character id + world id + world seed).
   sceneCache: new Map(), sceneRequestSeq: 0, sceneFlight: null,
   sceneSession: null,
+  // #399/#441: per-submission sequences for the idempotency keys (one key
+  // per submitted command, never per destination).
+  moveSeq: 0, actionSeq: 0,
   shopConfirm: null, chatDraft: "",
   bootCursor: Infinity };  // #177: replay gate — set once from the first history fill (WS hello OR REST); Infinity = "no live events until proven"
 
@@ -47,6 +50,7 @@ let gameUiContext = {
   characterId: null,   // S.character.id at capture time
   selectedLocationId: null,  // place chosen on the World → Place navigation
   selectedPoiId: null,       // #310: Living Map marker highlighted by the selection card — a map-marker selection, never a MOVE intent (that is selectedLocationId's place-navigation semantics)
+  mapOrigin: null,           // #453: ONE transient World-origin snapshot {lod, poiId, playerLocId, pending} for a validated Place → World return
   viewLocationId: null,      // place whose view validated and rendered
   lastWorldFocusId: null,    // world map focus to restore on the return
   lastWorldFocusPlayerLocId: null,  // player location when the focus was recorded — restore is skipped if the player moved since
@@ -81,7 +85,7 @@ function resetGameUiContext() {
   disposeTerrain();
   gameUiContext = {
     userRef: null, characterId: null, selectedLocationId: null,
-    selectedPoiId: null, viewLocationId: null, lastWorldFocusId: null,
+    selectedPoiId: null, mapOrigin: null, viewLocationId: null, lastWorldFocusId: null,
     lastWorldFocusPlayerLocId: null, npcId: null, draftByNpc: {},
     chatSourceLocationId: null, chatSourceLocationName: null,  // #305
   };
@@ -400,6 +404,23 @@ const routes = {
   "#/settings": viewSettings,
 };
 
+/* #453: ONE transient map-origin snapshot. Entering a place from the mounted
+   World screen records the map LOD and the selected POI (plus the player
+   location the origin belonged to); the validated Place back path restores
+   them in viewWorld and consumes the snapshot. Any other route drops it
+   (route()), session teardown clears it (resetGameUiContext), and a player
+   who moved in the meantime restores nothing (viewWorld). */
+function captureMapOrigin(placeMatch) {
+  if (!placeMatch || !S.character || !document.querySelector(".world-shell")) return false;
+  gameUiContext.mapOrigin = {
+    lod: S.mapLod,
+    poiId: gameUiContext.selectedPoiId,
+    playerLocId: S.character.location_id,
+    pending: false,  // set by the Place back affordances only
+  };
+  return true;
+}
+
 async function route() {
   navEpoch++;  // #302: every dispatch invalidates in-flight view loads
   // #308: a navigation dispatch leaves the World surface — release the tile
@@ -432,10 +453,21 @@ async function route() {
     resetGameUiContext();
   }
   const hash = location.hash;  // #161: empty hash is normalized at the top of route(); no fallback needed
+  // #72: dynamic subordinate route matcher (strict numeric id) — ONE literal
+  // occurrence; the dispatch below runs it BEFORE the static registry.
+  const placeMatch = hash.match(/^#\/location\/(\d+)$/);
   // #310: marker selection is World-screen-local — any route change away from
   // #/world drops it (World→Place→World, World→Chat→World, …). A POI click
   // never changes the hash, so no route() fires and the selection persists.
-  if (hash !== "#/world") gameUiContext.selectedPoiId = null;
+  // #453: a place entered from the mounted World screen first records the
+  // ONE map-origin snapshot; any other non-World route drops it, and a plain
+  // hash return to the map (not the Place back path) never replays it.
+  if (hash !== "#/world") {
+    if (!captureMapOrigin(placeMatch)) gameUiContext.mapOrigin = null;
+    gameUiContext.selectedPoiId = null;
+  } else if (gameUiContext.mapOrigin && !gameUiContext.mapOrigin.pending) {
+    gameUiContext.mapOrigin = null;
+  }
   // 020/#118 P1: a user without a character gets the creator screen for ANY
   // hash. The #/profile carve-out below is deliberate: #/profile falls
   // through to viewProfile, whose #128 null-guard hands off to the creator,
@@ -448,7 +480,6 @@ async function route() {
   // "#/events" entry and #79's static "#/settings" entry — 17 rows total;
   // still no topbar tab for any of them: the Place and Events screens
   // highlight «Мир», the Home, Career and Settings screens «Профиль»).
-  const placeMatch = hash.match(/^#\/location\/(\d+)$/);
   // #269: a cold direct entry to a non-world route never passes viewWorld/
   // viewLocation (the only /world loaders), so the topbar clock would sit
   // on «…» for the whole session. Bootstrap ONLY when the dispatch target
@@ -2774,6 +2805,19 @@ async function viewWorld() {
     }
     presenceReconcile();  // #399 PR4 A4: ON→OFF cutover stops presence here
     S.character = { ...S.character, ...me };
+    // #453: Place → World return restores the map origin captured on entry
+    // (LOD + selected POI). Consumed once on every outcome: a return after
+    // physical movement restores nothing (the map now belongs to the new
+    // location), and a POI missing from the fresh catalog stays dropped.
+    const mapOrigin = gameUiContext.mapOrigin;
+    if (mapOrigin && mapOrigin.pending) {
+      gameUiContext.mapOrigin = null;
+      if (mapOrigin.playerLocId === S.character.location_id) {
+        if (["island", "region", "local"].includes(mapOrigin.lod)) S.mapLod = mapOrigin.lod;
+        gameUiContext.selectedPoiId = mapOrigin.poiId != null
+          && locs.some((l) => l.id === mapOrigin.poiId) ? mapOrigin.poiId : null;
+      }
+    }
     // #302: Place → World return — restore the focus the world view had
     // when the place was entered, through the EXISTING manual-focus
     // mechanism (#92): a foreign focus carries the manual flag so the poll
@@ -2945,8 +2989,16 @@ function mapTimePhase(gameTimestamp) {
 }
 
 function mapDistance(a, b) {
-  if (!a || !b || a.x === null || a.y === null || b.x === null || b.y === null) return Infinity;
-  return Math.hypot(a.x - b.x, a.y - b.y);
+  if (!mapHasCoords(a) || !mapHasCoords(b)) return Infinity;
+  return Math.hypot(Number(a.x) - Number(b.x), Number(a.y) - Number(b.y));
+}
+
+// #452: a location is mappable only with a COMPLETE numeric pair. null,
+// undefined, absent and non-numeric axes are all invalid; zero is a valid
+// coordinate (0, 0 is the island's south-west edge, not "missing").
+function mapHasCoords(l) {
+  if (!l || l.x === null || l.x === undefined || l.y === null || l.y === undefined) return false;
+  return Number.isFinite(Number(l.x)) && Number.isFinite(Number(l.y));
 }
 
 function visibleMapLocations(locs, focus) {
@@ -2955,10 +3007,10 @@ function visibleMapLocations(locs, focus) {
   // marker set entirely; at local they downgrade to ambient spans in
   // buildLivingMap (no interactive house anchors).
   const positioned = locs.filter(l =>
-    l.x !== null && l.y !== null && l.type !== "island"
+    mapHasCoords(l) && l.type !== "island"
     && (S.mapLod === "local" || l.type !== "house"));
   if (S.mapLod === "island") return positioned;
-  if (!focus || focus.x === null || focus.y === null) return positioned;
+  if (!mapHasCoords(focus)) return positioned;
   const radius = S.mapLod === "region" ? 28 : 14;
   return positioned.filter(l => mapDistance(l, focus) <= radius);
 }
@@ -3200,8 +3252,7 @@ function recomputeMapPositions() {
     const id = node.getAttribute("data-loc-id")
       || node.getAttribute("data-location-id");
     const loc = locById.get(String(id));
-    if (!loc || loc.x === null || loc.x === undefined
-      || loc.y === null || loc.y === undefined) continue;
+    if (!mapHasCoords(loc)) continue;
     const pos = worldToScreen(locationToWorld(loc), box.w, box.h);
     node.style.left = `${pos.x}%`;
     node.style.top = `${pos.y}%`;
@@ -3213,8 +3264,7 @@ function recomputeMapPositions() {
   // #308 P2: keep the zoom origin in the projected space on resize.
   const focusId = box.card.getAttribute("data-focus-loc-id");
   const focusLoc = focusId ? locById.get(String(focusId)) : null;
-  if (focusLoc && focusLoc.x !== null && focusLoc.x !== undefined
-    && focusLoc.y !== null && focusLoc.y !== undefined) {
+  if (mapHasCoords(focusLoc)) {
     const fpos = worldToScreen(locationToWorld(focusLoc), box.w, box.h);
     box.card.style.setProperty("--map-focus-x", `${fpos.x}%`);
     box.card.style.setProperty("--map-focus-y", `${fpos.y}%`);
@@ -3241,9 +3291,26 @@ function buildLivingMap(locs, cardW, cardH) {
   // non-interactive spans at local zoom — same 8px dot visual, but no
   // button, no tab stop, no ::before hit target, no MOVE wiring; POI
   // anchors keep the Lane A interactive set.
+  // #452 LOD hierarchy: at island every child location aggregates under its
+  // parent group (one presentation-only symbol per parent); region reveals
+  // the children and local shows everything. Only the anchor layer folds —
+  // ambient/event layers keep their existing LOD rules.
+  const islandGroups = new Map();
+  const anchorLocs = S.mapLod === "island" ? visibleLocs.filter((l) => {
+    if (l.parent_id === null || l.parent_id === undefined) return true;
+    const key = String(l.parent_id);
+    if (!islandGroups.has(key)) {
+      islandGroups.set(key, {
+        parent: locs.find((p) => String(p.id) === key) || null,
+        children: [],
+      });
+    }
+    islandGroups.get(key).children.push(l);
+    return false;
+  }) : visibleLocs;
   const locationAnchors = [];
   const houseSpans = [];
-  for (const l of visibleLocs) {
+  for (const l of anchorLocs) {
     if (l.type === "house") {
       const pos = worldToScreen(locationToWorld(l), cardW, cardH);
       houseSpans.push(el("span", {
@@ -3273,8 +3340,29 @@ function buildLivingMap(locs, cardW, cardH) {
     ));
   }
 
+  // #452: a group symbol is presentation-only — no data-loc-id, no
+  // selection, no MOVE; the click only drills into the region LOD.
+  const groupSymbols = [...islandGroups.values()]
+    .filter((g) => g.parent && mapHasCoords(g.parent))
+    .map((g) => {
+      const pos = worldToScreen(locationToWorld(g.parent), cardW, cardH);
+      const style = `left:${pos.x}%; top:${pos.y}%`;
+      return el("button", {
+        class: "anchor map-group-anchor",
+        style,
+        // Shares the projection pass with every other location marker while
+        // staying out of the POI-anchor set (no data-loc-id).
+        "data-location-id": String(g.parent.id),
+        "aria-label": `${g.parent.name || "Посёлок"}: ${g.children.length} мест — приблизить`,
+        title: "Приблизить район",
+        onclick: () => drillIntoGroup(g.parent.id),
+      }, el("span", { class: "dot" }),
+        el("span", { class: "map-label" }, String(g.children.length)));
+    });
+
   const dynamicMarkers = [...mapNpcMarkers(visibleLocs, cardW, cardH), ...mapEventMarkers(visibleLocs, cardW, cardH)];
-  const markerCount = houseSpans.length + locationAnchors.length + dynamicMarkers.length + (currentLoc ? 1 : 0);
+  const markerCount = houseSpans.length + locationAnchors.length + groupSymbols.length
+    + dynamicMarkers.length + (mapHasCoords(currentLoc) ? 1 : 0);
   const nightLightLimit = S.mapQuality === "low-mobile" ? 8 : 24;
   const nightLightLocs = night ? visibleLocs.filter(l =>
     ["settlement", "house", "shop", "workshop", "kitchen"].includes(l.type)
@@ -3283,18 +3371,18 @@ function buildLivingMap(locs, cardW, cardH) {
   // #308 P2: the zoom origin must live in the SAME projected space as the
   // markers — raw author percentages diverge from them on non-author
   // viewports (390x844 etc.). Recomputed on resize from data-focus-loc-id.
-  const focusProjected = focus && focus.x !== null
+  const focusProjected = focus && mapHasCoords(focus)
     ? worldToScreen(locationToWorld(focus), cardW, cardH) : null;
   const focusStyle = focusProjected
     ? `--map-focus-x:${focusProjected.x}%; --map-focus-y:${focusProjected.y}%`
     : "--map-focus-x:50%; --map-focus-y:50%";
-  const playerPos = currentLoc && currentLoc.x !== null
+  const playerPos = currentLoc && mapHasCoords(currentLoc)
     ? worldToScreen(locationToWorld(currentLoc), cardW, cardH) : null;
 
   const mapCard = el("div", {
     class: `map-card lod-${S.mapLod} time-${timePhase} ${raining ? "is-rain" : ""} ${foggy ? "is-fog" : ""} ${night ? "is-night" : ""} ${qualityClass} ${reduced}`,
     style: focusStyle,
-    "data-focus-loc-id": focus && focus.x !== null ? String(focus.id) : "",
+    "data-focus-loc-id": focus && mapHasCoords(focus) ? String(focus.id) : "",
     "data-profile-markers": String(markerCount),
     "data-profile-budget": String(MAP_LOW_MARKER_BUDGET),
   },
@@ -3315,9 +3403,10 @@ function buildLivingMap(locs, cardW, cardH) {
       el("div", { class: "map-fog", "aria-hidden": "true" }),
       el("div", { class: "map-anchors", id: "map-anchors" },
         ...houseSpans,
+        ...groupSymbols,
         ...locationAnchors,
         ...dynamicMarkers,
-        currentLoc && currentLoc.x !== null ? el("span", {
+        currentLoc && mapHasCoords(currentLoc) ? el("span", {
           class: "anchor player",
           id: "player-marker",
           style: `left:${playerPos.x}%; top:${playerPos.y}%`,
@@ -3338,10 +3427,13 @@ function buildLivingMap(locs, cardW, cardH) {
     onclick: () => setMapLod(value),
   }, label));
 
+  // #452: quality/motion are secondary settings, not HUD. One compact
+  // Russian disclosure keeps them one tap away instead of a permanently
+  // expanded English toolbar; the values and the ONE setter are unchanged.
   const qualityButtons = [
-    ["high", "High"],
-    ["balanced", "Balanced"],
-    ["low-mobile", "Low-Mobile"],
+    ["high", "Высокое"],
+    ["balanced", "Обычное"],
+    ["low-mobile", "Экономное"],
   ].map(([value, label]) => el("button", {
     class: S.mapQuality === value ? "active" : "",
     onclick: () => setMapQuality(value),
@@ -3353,7 +3445,7 @@ function buildLivingMap(locs, cardW, cardH) {
       ...(S.mapReducedMotion ? { checked: "checked" } : {}),
       onchange: (event) => setMapReducedMotion(event.target.checked),
     }),
-    "Reduced Motion",
+    "Меньше движения",
   );
 
   const sceneHandoff = S.mapLod === "local" ? el("button", {
@@ -3365,8 +3457,10 @@ function buildLivingMap(locs, cardW, cardH) {
 
   return el("div", { class: "living-map" },
     el("div", { class: "map-toolbar", "aria-label": "Масштаб карты" }, ...lodButtons, sceneHandoff),
-    el("div", { class: "map-toolbar map-quality", "aria-label": "Качество карты" },
-      ...qualityButtons, reducedToggle),
+    el("details", { class: "map-toolbar map-quality", "aria-label": "Настройки карты" },
+      el("summary", { class: "map-quality-summary" }, "Настройки карты"),
+      el("div", { class: "map-quality-body" },
+        ...qualityButtons, reducedToggle)),
     mapCard,
     el("div", { class: "map-status muted" },
       `${S.mapLod === "island" ? "Остров" : S.mapLod === "region" ? "Район" : "Локально"} · ${dayTime((S.world && S.world.game_timestamp) || 0)}`,
@@ -3731,7 +3825,14 @@ function bindPoiSelectionKeys() {
     const ctxBar = document.querySelector(".ctx-topbar");
     const ctxDetails = ctxBar ? ctxBar.querySelector("details") : null;
     if (ctxDetails && ctxDetails.open) { ctxDetails.open = false; return; }
-    if (ctxBar) { location.hash = ctxBackHash(); return; }
+    if (ctxBar) {
+      const back = ctxBackHash();
+      // #453: Escape out of a Place is the same validated return as the
+      // «← Остров» button, so it arms the map-origin restore.
+      if (back === "#/world" && gameUiContext.mapOrigin) gameUiContext.mapOrigin.pending = true;
+      location.hash = back;
+      return;
+    }
     if (!document.getElementById("poi-card")) return;
     gameUiContext.selectedPoiId = null;
     rerenderLivingMap();
@@ -3805,7 +3906,34 @@ function updatePoiSelectionCard() {
 function setMapLod(lod) {
   if (!["island", "region", "local"].includes(lod)) return;
   S.mapLod = lod;
-  if (S.character) S.mapFocusLocationId = S.character.location_id;
+  // #452: an explicit zoom follows the SELECTED POI (the user's own focus),
+  // never a silent reset to the hero; without a selection the hero stays the
+  // origin. Selection itself is untouched (zoom never selects or moves).
+  const selected = gameUiContext.selectedPoiId != null
+    ? (S.mapLocations || []).find((l) => l.id === gameUiContext.selectedPoiId) : null;
+  if (mapHasCoords(selected)) focusMapOn(selected.id);
+  else if (S.character) focusMapOn(S.character.location_id);
+  rerenderLivingMap();
+}
+
+/* #92/#452: an explicit zoom or group drill is the user's own focus, not the
+   poll's default. Record it as manual, anchored to the player location at the
+   time, so the next poll keeps it. Release rules: the existing poll release
+   when the player physically moves (anchor mismatch), and an explicit zoom
+   that lands back on the hero (locId === anchor clears the flag). */
+function focusMapOn(locId) {
+  const anchor = S.character ? S.character.location_id : null;
+  S.mapFocusLocationId = locId;
+  S.mapFocusAnchor = anchor;
+  S.mapFocusManual = locId !== anchor;
+}
+
+/* #452: island group symbols are presentation-only aggregates: the click
+   drills into the region LOD around the group's parent. It never selects a
+   POI, so no confirmation card and no MOVE can originate here. */
+function drillIntoGroup(parentId) {
+  S.mapLod = "region";
+  focusMapOn(parentId);
   rerenderLivingMap();
 }
 
@@ -4437,7 +4565,7 @@ function renderWorld(locs, tasksData) {
       if (l.type === k || (l.name && l.name.toLowerCase().includes(k))) poiMap[k] = l;
     }
   });
-  const mapReady = keyedPois.every(k => poiMap[k] && poiMap[k].x !== null);
+  const mapReady = keyedPois.every(k => mapHasCoords(poiMap[k]));
 
   // #289: events feed lives in the left context panel (newest on top). The
   // updaters (REST fallback + WS) replaceChildren the whole #feed contents
@@ -4477,7 +4605,7 @@ function renderWorld(locs, tasksData) {
   const characterName = ch.name || `${ch.first_name || ""} ${ch.last_name || ""}`;
   const currentLoc = locs.find((l) => l.id === ch.location_id);
   const currentLocationLabel = currentLoc && currentLoc.name ? currentLoc.name : "—";
-  const autonomous = ch.control_mode === "AUTONOMOUS";
+  const autonomous = ch.control_mode === "AUTONOMOUS" && !presenceFlagOn();
 
   // #289: left context panel — header (name/money, location · job, time/weather
   // chip), needs, island events. The chip's #clock/#weather ids are the poller
@@ -4533,9 +4661,21 @@ function renderWorld(locs, tasksData) {
         mapReady ? el("div", { id: "living-map-host" }, buildLivingMap(locs)) : el("div", { class: "world-map-fallback" },
           el("h2", {}, "Остров Рейнеке"),
           el("div", { class: "locs" },
+            // #452: with no map projection the list is the accessible map
+            // surface: a keyboard-operable row SELECTS the location and opens
+            // the same confirmation card as a POI anchor — it never moves by
+            // itself (the explicit card action is the only MOVE path).
             ...locs.map((loc) => el("div", {
               class: `loc ${loc.id === ch.location_id ? "here" : ""}`,
-              onclick: () => moveTo(loc),
+              role: "button",
+              tabindex: "0",
+              "aria-label": loc.name || `#${loc.id}`,
+              onclick: () => selectPoi(loc),
+              onkeydown: (ev) => {
+                if (ev.key !== "Enter" && ev.key !== " ") return;
+                ev.preventDefault();
+                selectPoi(loc);
+              },
             }, el("span", {}, loc.name || `#${loc.id}`),
                el("span", { class: "muted" }, loc.type || ""))))),
         inspectBtn,
@@ -4583,6 +4723,11 @@ function renderWorld(locs, tasksData) {
   // #304: the World HUD's task slot renders from the adapter (the ingest
   // has already landed before renderWorld) — fill the host at mount.
   refreshTaskPresentationHosts();
+  // #452/#441 PR4b: the map tree (and with it #player-marker) was just
+  // replaced; re-render the thought last so a return at local LOD anchors
+  // the bubble immediately instead of waiting for the next poll. Idempotent:
+  // the runtime drops the old node before mounting the fresh one.
+  thoughtsRender();
 }
 
 /* #304: action lifecycle — «команда принята ≠ действие выполнено». The
@@ -5020,6 +5165,13 @@ const ACTION_VOCABULARY = [["WORK", "Пойти на работу"], ["EAT", "П
   ["SLEEP", "Отдохнуть / поспать"], ["SOCIALIZE", "Пообщаться"]];
 
 async function doAction(actionType, params = {}, after = () => {}) {
+  // #399/#441: flag ON without a joined presence session and its live epoch
+  // has no authority to fence the command (the backend answers 409
+  // authority_required) — refuse before the latch and the POST.
+  if (presenceFlagOn() && !presenceAuthorityLive()) {
+    toast(PRESENCE_HINT, true);
+    return;
+  }
   // #304: the session-owned submission latch — a second click while a
   // submission is in flight is a no-op (no second POST, no fake
   // acceptance). The default after() is a no-op: acceptance stays on the
@@ -5027,8 +5179,18 @@ async function doAction(actionType, params = {}, after = () => {}) {
   const token = beginActionSubmission();
   if (!token) return;
   try {
-    const r = await api("/actions", { method: "POST",
-      body: { character_id: S.character.id, action_type: actionType, params } });
+    const body = { character_id: S.character.id, action_type: actionType, params };
+    // #399/#441: the same authority contract as moveTo — the joined session's
+    // epoch plus one key per SUBMISSION (a retry of this body reuses it, a new
+    // command cannot replay an old receipt). Flag OFF keeps the legacy body
+    // byte-for-byte.
+    if (presenceAuthorityLive()) {
+      const seq = S.actionSeq;
+      S.actionSeq += 1;
+      body.expected_epoch = presenceClient.epoch;
+      body.idempotency_key = `action-${S.character.id}-${actionType}-${presenceClient.epoch}-${seq}`;
+    }
+    const r = await api("/actions", { method: "POST", body });
     // #304: guard (a) — navigation must not discard the task id, but a
     // session change must not accept it. The acceptance runs while the
     // token still owns the latch; the release below is independent of the
@@ -5086,10 +5248,22 @@ function actionSubmitErrorText(e) {
 
 async function moveTo(loc) {
   if (loc.id === S.character.location_id) return;
+  // #452: with the presence authority enabled the joined player keeps
+  // command authority even for an AUTONOMOUS character (the backend exempts
+  // flag-on), so the legacy gate below applies only while the flag is off.
+  if (!presenceFlagOn())
   // #144/§61: in AUTONOMOUS the server refuses MOVE with 409 — gate it
   // client-side instead of posting a doomed /actions request.
   if (S.character.control_mode === "AUTONOMOUS") {
     toast(AUTONOMOUS_HINT);
+    return;
+  }
+  // #399/#441: flag ON without a joined presence session and its live epoch
+  // has no authority to fence a mutation; the backend refuses it with 409
+  // authority_required, so refuse honestly here and never POST an
+  // authority-less /actions.
+  if (presenceFlagOn() && !presenceAuthorityLive()) {
+    toast(PRESENCE_HINT, true);
     return;
   }
   // #304: the shared submission latch + the lifecycle acceptance — the
@@ -5099,9 +5273,27 @@ async function moveTo(loc) {
   const token = beginActionSubmission();
   if (!token) return;
   try {
-    const r = await api("/actions", { method: "POST", body: {
+    const body = {
       character_id: S.character.id, action_type: "MOVE",
-      params: { location_id: loc.id } } });
+      params: { location_id: loc.id },
+    };
+    // #399/#441: under the presence authority the command must carry the
+    // live fencing epoch and a stable idempotency key (the backend rejects
+    // a flag-on command without both: 409 authority_required). Flag OFF
+    // keeps the exact legacy body byte-for-byte.
+    if (presenceAuthorityLive()) {
+      // The key identifies a SUBMISSION, not a destination: a monotonic seq
+      // keeps a later MOVE to the same place in the same epoch from
+      // replaying an earlier completed receipt (the backend receipt is keyed
+      // by (character_id, idempotency_key)). The body is built once per
+      // submission, so any retry of THIS command reuses the captured seq; a
+      // new command increments it.
+      const seq = S.moveSeq;
+      S.moveSeq += 1;
+      body.expected_epoch = presenceClient.epoch;
+      body.idempotency_key = `move-${S.character.id}-${loc.id}-${presenceClient.epoch}-${seq}`;
+    }
+    const r = await api("/actions", { method: "POST", body });
     // #304: guard (a) — the acceptance runs while the token still owns the
     // latch; the release is independent of the acceptance's detail GET.
     if (!taskContinuationCurrent(token)) return;
@@ -5940,6 +6132,9 @@ async function viewLocation(locId) {
   // missing/failed place never becomes a dialogue or back-navigation origin.
   gameUiContext.viewLocationId = locId;
   renderPlace(locId, place, locs, tasksData);
+  // #452: the Place mount replaces the map tree (and with it the marker-
+  // anchored bubble), so the HUD thought is re-rendered on the fresh screen.
+  thoughtsRender();
 }
 
 /* #302: roster dialogue candidates — NPC occupants of the player's CURRENT
@@ -5981,6 +6176,7 @@ function renderPlace(locId, place, locs, tasksData) {
       S.mapFocusLocationId = locId;
       gameUiContext.lastWorldFocusId = locId;  // #302: an explicit map return must not be overridden by viewWorld's stale pre-place focus restoration
       gameUiContext.lastWorldFocusPlayerLocId = S.character.location_id;
+      if (gameUiContext.mapOrigin) gameUiContext.mapOrigin.pending = true;  // #453: the validated Place return (not an unrelated route) restores the captured map origin
       gotoWorld();
     } }, "← Остров"),
     el("span", { class: "place-topbar-title" },
@@ -7195,6 +7391,18 @@ function presenceFlagOn() {
   return !!(S.world && S.world.presence_authority_enabled);
 }
 
+/* #399/#441: the flag alone is not authority. A mutating command is fenced
+   by the presence epoch, so it may carry the authority extras (and bypass the
+   legacy AUTONOMOUS gate) ONLY while this tab is actually joined and the join
+   issued a live epoch. Flag OFF stays the legacy surface. */
+function presenceAuthorityLive() {
+  return presenceFlagOn() && presenceClient.joined && presenceClient.epoch != null;
+}
+
+// #399: honest refusal for a flag-ON command with no live presence authority
+// (the backend would answer 409 authority_required).
+const PRESENCE_HINT = "Присутствие не установлено — подождите подключения";
+
 function presenceIndicatorState(state) {
   const node = presenceClient.indicator;
   if (!node) return;
@@ -8293,18 +8501,27 @@ function thoughtsRender() {
   const model = thoughtsModel();
   if (!model) { thoughtsRemoveNode(); return; }
   const marker = document.getElementById("player-marker");
+  // #452: the bubble anchors to the hero only where the local map is
+  // readable AND the hero marker is actually positioned; every other scale
+  // (island, region, Place and system screens) renders the compact HUD.
+  const anchor = S.mapLod === "local" && marker ? marker : null;
   // Capture before the old bubble is dropped; restore after the fresh one is
   // mounted (a map-poll rebuild must never steal the caret mid-typing).
   const focus = thoughtsFocusSnapshot();
-  const node = thoughtsBuildNode(model, marker);
+  const node = thoughtsBuildNode(model, anchor);
   thoughtsRemoveNode();
-  if (marker) {
-    thoughtsDom.marker = marker;
-    marker.classList.add("thoughts-anchored");
-    marker.append(node);
-    thoughtsPlaceMarkerBubble(node, marker);
+  if (anchor) {
+    thoughtsDom.marker = anchor;
+    anchor.classList.add("thoughts-anchored");
+    anchor.append(node);
+    thoughtsPlaceMarkerBubble(node, anchor);
   } else {
-    document.body.append(node);
+    // #452: the fixed HUD stays in the World stage (outside the scaled map
+    // subtree) so it keeps a natural tab position near the map; system
+    // screens without a stage fall back to the document body.
+    const stage = document.querySelector(".world-stage");
+    if (stage) stage.appendChild(node);
+    else document.body.append(node);
     if (thoughtsInWorldView()) node.style.bottom = thoughtsHudBottom() + "px";
     // #441 PR5b: the return summary stacks above the HUD bubble.
     returnPlace(returnDom.node);

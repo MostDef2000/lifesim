@@ -216,6 +216,7 @@ SCENARIOS = [
         "responses": _journey_responses(char=CHAR_BAL),
         "driver": _driver(
             "await __settle(); const boot = __facts(); "
+            "__clickButton('Осмотреть окрестности'); await __settle(); "
             "__clickButton('Магазин'); await __settle(); "
             "const selected = __facts(); "
             "__clickButton('Пойти сюда'); await __settle(); "
@@ -421,6 +422,7 @@ SCENARIOS = [
         "responses": _journey_responses(char=CHAR1_AUTONOMOUS),
         "driver": _driver(
             "await __settle(); "
+            "__clickButton('Осмотреть окрестности'); await __settle(); "
             "__clickButton('Магазин'); await __settle(); "
             "__clickButton('Пойти сюда'); await __settle(); "
             "const gated = __facts(); "
@@ -444,6 +446,7 @@ SCENARIOS = [
         },
         "driver": _driver(
             "await __settle(); "
+            "__clickButton('Осмотреть окрестности'); await __settle(); "
             "__clickButton('Магазин'); await __settle(); "
             "__clickButton('Пойти сюда'); await __settle(); "
             "const failed = __facts(); "
@@ -471,6 +474,7 @@ SCENARIOS = [
         },
         "driver": _driver(
             "await __settle(); const boot = __facts(); "
+            "__clickButton('Осмотреть окрестности'); await __settle(); "
             "__clickButton('Магазин'); await __settle(); "
             "__clickButton('Пойти сюда'); await __settle(); "
             "const loggedOut = __facts(); "
