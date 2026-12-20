@@ -1,0 +1,1332 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#382 · Внешний мир — поездка: маршрут, отправление, поездка, прибытие — интерактивный handoff</title>
+<style>
+  :root {
+    --bg: #F3ECDF;
+    --panel: #FFF9EF;
+    --ink: #30271F;
+    --dim: #69594C;
+    --accent: #86551E;
+    --accent-hover: #6E4519;
+    --success: #42613E;
+    --warning: #805316;
+    --critical: #A13D32;
+    --border: rgba(48, 39, 31, 0.14);
+    --line: rgba(48, 39, 31, 0.12);
+    --focus: rgba(134, 85, 30, 0.45);
+    --warm: rgba(134, 85, 30, 0.12);
+    --shadow-panel: 0 12px 32px rgba(48, 39, 31, 0.16), 0 2px 8px rgba(48, 39, 31, 0.10);
+    --shadow-soft: 0 2px 8px rgba(48, 39, 31, 0.14);
+    --r-panel: 12px;
+    --r-control: 8px;
+    --s1: 4px; --s2: 8px; --s3: 12px; --s4: 20px; --s5: 28px;
+    --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: Georgia, "Times New Roman", serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font-body); }
+  h1, h2, h3, h4 { margin: 0; font-family: var(--font-head); font-weight: 400; line-height: 1.18; }
+  h1 { font-size: clamp(30px, 4vw, 44px); }
+  h2 { font-size: 30px; }
+  h3 { font-size: 22px; }
+  h4 { font-size: 17px; font-family: var(--font-body); font-weight: 700; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--warm); font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button, select, input[type="text"] {
+    min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: inherit; cursor: pointer;
+  }
+  input[type="text"] { cursor: text; }
+  button:hover { border-color: var(--accent); background: var(--warm); }
+  button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--focus); outline-offset: 2px;
+  }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button[aria-pressed="true"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .concept-flag {
+    display: flex; flex-wrap: wrap; gap: 8px 12px;
+    align-items: center; justify-content: center; padding: 8px 16px;
+    border-bottom: 1px solid rgba(161, 61, 50, 0.32); background: #F8E8DC; color: #6B2A22;
+    font-size: 13px; line-height: 1.35; text-align: center;
+  }
+  .concept-flag strong { letter-spacing: 0.02em; }
+
+  .sheet { width: min(1320px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+  .sheet-header { display: grid; gap: 20px; padding: 28px 0 24px; border-bottom: 1px solid var(--line); }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+  .lede { max-width: 84ch; color: var(--dim); font-size: 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 13px; }
+  .pill strong { color: var(--ink); font-weight: 600; }
+  .note { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 14px; }
+  .note strong { color: var(--ink); }
+  .note-critical { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .note-success { border-left-color: var(--success); background: rgba(66, 97, 62, 0.08); }
+  .note-warning { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+
+  .toolbar {
+    display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; justify-content: space-between; margin: 20px 0; padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .toolbar-label { color: var(--dim); font-size: 13px; }
+  .toolbar button { padding: 8px 14px; font-size: 14px; }
+
+  .section { display: grid; gap: 12px; margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .section-head { display: grid; gap: 8px; max-width: 88ch; }
+  .section-head p { color: var(--dim); }
+  .section h3 { margin-top: 8px; }
+
+  .viewport-stage { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; width: 100%; overflow: auto; padding: 4px 0 8px; --scale: 1; }
+  .viewport-stage[data-view="desktop"] .frame-mobile,
+  .viewport-stage[data-view="mobile"] .frame-desktop { display: none; }
+  .viewport-stage[data-view="mobile"] { justify-content: center; }
+  .frame-wrap {
+    position: relative; flex: 0 0 auto; width: calc(var(--fw) * var(--scale)); height: calc(var(--fh) * var(--scale) + 22px);
+    overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--bg); box-shadow: var(--shadow-panel);
+  }
+  .frame-wrap.frame-desktop { --fw: 1440px; --fh: 900px; }
+  .frame-wrap.frame-mobile { --fw: 390px; --fh: 844px; }
+  .frame { width: var(--fw); height: var(--fh); overflow: hidden; transform: scale(var(--scale)); transform-origin: top left; background: var(--bg); }
+  .frame-slot { width: 100%; height: 100%; }
+  .frame-label { position: static; display: block; height: 22px; line-height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; pointer-events: none; }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .rule-card { display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .rule-card h3 { font-size: 20px; }
+  .rule-card ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; }
+  .rule-card .mini { color: var(--dim); font-size: 13px; }
+  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border); color: var(--dim); background: var(--bg); }
+  .tag-ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.1); }
+  .tag-bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .tag-warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; background: var(--panel); border-radius: var(--r-panel); overflow: hidden; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+  th { font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+  td code { white-space: normal; }
+
+  .flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .flow-step { display: grid; grid-template-columns: 32px 1fr; gap: 10px; align-content: start; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .flow-step[aria-current="step"] { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(134, 85, 30, 0.18); }
+  .flow-num { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--warm); color: var(--accent); font-weight: 700; }
+  .flow-body { display: grid; gap: 4px; }
+  .flow-body b { font-size: 15px; }
+  .flow-body > span { color: var(--dim); font-size: 13px; }
+  .flow-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .flow-actions button { min-height: 44px; padding: 6px 12px; font-size: 13px; }
+
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .footer { display: grid; gap: 6px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+  .footer strong { color: var(--ink); }
+
+  /* =====================================================================
+     Simulated game shell inside the fixed frames (#364 semantics).
+     ===================================================================== */
+  .app { width: 100%; height: 100%; display: grid; grid-template-columns: 270px minmax(0, 1fr); grid-template-rows: 88px minmax(0, 1fr); background: var(--bg); color: var(--ink); overflow: hidden; }
+  .app a { color: var(--accent); }
+  .app .brand { grid-column: 1; grid-row: 1; display: grid; align-content: center; gap: 2px; padding: 0 20px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .brand b { font-family: var(--font-head); font-size: 24px; font-weight: 400; }
+  .app .brand span { color: var(--dim); font-size: 11px; }
+  .app .top { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .ctx { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .app .avatar { display: grid; place-items: center; flex: 0 0 auto; width: 44px; height: 44px; border-radius: 50%; background: var(--warm); color: var(--accent); font-size: 13px; font-weight: 700; }
+  .app .who { display: grid; line-height: 1.25; min-width: 0; }
+  .app .who b { font-size: 15px; }
+  .app .who span { color: var(--dim); font-size: 12px; }
+  .app .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; justify-content: flex-end; }
+  .app .meta span { padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; color: var(--dim); background: var(--bg); white-space: nowrap; }
+  .app .meta .hud { color: var(--accent); border-color: rgba(134, 85, 30, 0.35); background: var(--warm); }
+  .app .meta .hud.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.08); }
+  .app .meta .hud.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.08); }
+  .app .rail { grid-column: 1; grid-row: 2; display: grid; align-content: start; gap: 2px; padding: 10px; border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
+  .app .rail button { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--dim); font: inherit; font-size: 14px; text-align: left; }
+  .app .rail button:hover { background: var(--warm); }
+  .app .rail button[aria-current="page"] { background: var(--warm); color: var(--accent); font-weight: 700; box-shadow: inset 3px 0 0 var(--accent); }
+  .app .rail .ico { width: 22px; text-align: center; font-size: 16px; }
+  .app .main { grid-column: 2; grid-row: 2; min-width: 0; overflow: auto; display: grid; gap: 12px; align-content: start; padding: 16px 24px 24px; scrollbar-width: thin; scrollbar-color: rgba(48, 39, 31, 0.28) transparent; }
+  .app .main::-webkit-scrollbar { width: 8px; }
+  .app .main::-webkit-scrollbar-thumb { background: rgba(48, 39, 31, 0.24); border-radius: 999px; }
+  .app .dock { display: none; }
+  .app button { min-height: 44px; }
+
+  .app.m { grid-template-columns: 1fr; grid-template-rows: 84px minmax(0, 1fr) 96px; }
+  .app.m .brand, .app.m .rail { display: none; }
+  .app.m .top { grid-column: 1; grid-row: 1; padding: 8px 14px; border-right: 0; }
+  .app.m .avatar { width: 38px; height: 38px; font-size: 12px; }
+  .app.m .who b { font-size: 14px; }
+  .app.m .who span { font-size: 11px; }
+  .app.m .meta { display: none; }
+  .app.m .main { grid-column: 1; grid-row: 2; padding: 10px 12px 14px; gap: 8px; }
+  .app.m .dock { grid-column: 1; grid-row: 3; display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); align-items: center; padding: 4px 6px; border-top: 1px solid var(--line); background: var(--panel); }
+  .app.m .dock button { grid-column: span 2; display: grid; justify-items: center; gap: 2px; min-height: 44px; padding: 2px; border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 11px; line-height: 1.05; text-align: center; white-space: nowrap; hyphens: none; }
+  .app.m .dock button:nth-child(6) { grid-column: 2 / span 2; }
+  .app.m .dock button span:last-child { white-space: nowrap; hyphens: none; }
+  .app.m .dock button:hover { background: var(--warm); }
+  .app.m .dock button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+  .app.m .dock .ico { font-size: 15px; }
+
+  .app .trip-grid > *, .app .col > *, .app .panel > * { min-width: 0; }
+  .app .chip, .app .badge, .app .state-line, .app .kv dd, .app .micro, .app .hint-box,
+  .app .empty-line, .app .tri-val, .app .rel-row, .app .summary, .app .constraint { overflow-wrap: anywhere; }
+
+  .app .route-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 4px 12px; }
+  .app .route-head h2 { font-size: 30px; }
+  .app .route-head p { color: var(--dim); font-size: 12px; }
+  .app .route-head .badge { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 11px; white-space: nowrap; }
+  .app .eyebrow { font-size: 11px; letter-spacing: 0.08em; }
+  .app .hud-row { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; color: var(--dim); font-size: 11px; }
+  .app .hud-row .hchip { padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); white-space: nowrap; }
+  .app .hud-row .hchip b { color: var(--ink); font-weight: 600; }
+  .app .hud-row .hchip.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); }
+  .app .hud-row .hchip.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); }
+
+  .app .trip-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 12px; align-items: start; }
+  .app .col { display: grid; gap: 10px; align-content: start; min-width: 0; }
+  .app.m .trip-grid { grid-template-columns: 1fr; }
+  .app .panel { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); box-shadow: var(--shadow-soft); }
+  .app .panel > h4 { margin: 0 0 8px; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+  .app .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+  .app .panel-head h4 { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+
+  .app .src-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--dim); font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .app .src-chip::before { content: ""; flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .app .src-chip.offline { border-style: dashed; }
+  .app .src-chip.offline::before { background: var(--dim); }
+  .app .quiet-chip { padding: 2px 8px; border: 1px dashed var(--border); border-radius: 999px; color: var(--dim); font-size: 11px; white-space: nowrap; }
+
+  .app .state-line { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 12px; font-weight: 600; line-height: 1.4; }
+  .app .state-line .dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .app .state-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .state-line.warn { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); color: var(--warning); }
+  .app .state-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+
+  .app .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; margin: 8px 0 0; font-size: 11px; }
+  .app .kv dt { color: var(--dim); }
+  .app .kv dd { margin: 0; }
+
+  .app .link-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .app .link-row .btn { flex: 1 1 auto; }
+  .app .linkbtn { min-height: 44px; padding: 4px 8px; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 12px; text-decoration: underline; text-underline-offset: 2px; text-align: left; }
+  .app .linkbtn:hover { background: var(--warm); border-radius: 6px; }
+
+  .app .tri { display: grid; gap: 6px; }
+  .app .tri-row { display: grid; grid-template-columns: 86px minmax(0, 1fr); gap: 8px; align-items: baseline; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 11px; }
+  .app .tri-key { color: var(--dim); font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; font-size: 11px; }
+  .app .tri-val { font-weight: 600; }
+  .app .tri-val.ok { color: var(--success); }
+  .app .tri-val.warn { color: var(--warning); }
+  .app .tri-val.bad { color: var(--critical); }
+
+  .app .empty-line { padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .empty-line b { color: var(--ink); }
+  .app .empty-line + .empty-line { margin-top: 4px; }
+
+  .app .rel-row { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 6px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); }
+  .app .rel-row:last-of-type { border-bottom: 0; }
+  .app .rel-row > span { color: var(--dim); font-size: 11px; }
+  .app .rel-row .linkbtn { padding-left: 0; }
+  .app .rel-row .muted { color: var(--dim); font-size: 11px; }
+
+  .app .need-list { display: grid; gap: 4px; margin-top: 4px; }
+  .app .need-row { display: grid; grid-template-columns: 70px minmax(0, 1fr) 28px; gap: 6px; align-items: center; font-size: 11px; color: var(--dim); }
+  .app .need-row .bar { height: 4px; border-radius: 999px; background: rgba(48, 39, 31, 0.12); overflow: hidden; }
+  .app .need-row .bar i { display: block; height: 100%; border-radius: 999px; background: var(--success); }
+  .app .need-row.warn .bar i { background: var(--warning); }
+  .app .need-row.bad .bar i { background: var(--critical); }
+  .app .need-row b { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; }
+
+  .app .scale { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin-top: 8px; }
+  .app .scale.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .app .scale span { padding: 4px 6px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--dim); font-size: 11px; text-align: center; line-height: 1.25; }
+  .app .scale span.done { border-color: rgba(66, 97, 62, 0.3); color: var(--success); }
+  .app .scale span.on { border-color: var(--accent); background: var(--warm); color: var(--accent); font-weight: 700; }
+  .app .scale span.term { grid-column: 1 / -1; border-style: dashed; }
+  .app.m .scale.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+  .app .status-line { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .status-line:empty { display: none; }
+  .app .status-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .status-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+  .app .status-line.warn { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); color: var(--warning); }
+
+  .app .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; text-align: center; }
+  .app .btn:hover { border-color: var(--accent); background: var(--warm); }
+  .app .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
+  .app .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .app .btn.ghost { border-style: dashed; color: var(--accent); }
+  .app .btn:disabled { opacity: 0.55; }
+  .app .micro { margin: 8px 0 0; color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .micro strong { color: var(--ink); }
+  .app .hint-box { margin-top: 8px; padding: 8px 10px; border: 1px dashed rgba(128, 83, 22, 0.5); border-radius: 8px; color: var(--warning); font-size: 11px; line-height: 1.45; }
+  .app .detail, .app .dest { max-width: 760px; }
+
+  /* ---------- trip form ---------- */
+  .app .field { display: grid; gap: 4px; margin-top: 6px; color: var(--dim); font-size: 11px; font-weight: 600; }
+  .app .field[hidden] { display: none !important; }
+  .app select, .app input[type="number"] { width: 100%; min-height: 44px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: 12px; }
+  .app .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10px; }
+  .app.m .form-grid { grid-template-columns: 1fr; }
+  .app .catalog { display: grid; gap: 4px; margin-top: 8px; }
+  .app .cat-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; color: var(--dim); font-size: 11px; }
+  .app .cat-head b { color: var(--ink); font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; }
+  .app .cat-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 2px 8px; align-items: baseline; padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 11px; }
+  .app .cat-row.on { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+  .app .cat-row b { min-width: 0; overflow-wrap: anywhere; }
+  .app .cat-row span { color: var(--dim); white-space: nowrap; }
+  .app .cat-row .cat-type { color: var(--ink); }
+  .app .summary { margin-top: 8px; padding: 6px 8px; border: 1px dashed var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .summary b { color: var(--ink); }
+  .app .constraint { display: grid; grid-template-columns: 10px minmax(0, 1fr); gap: 6px; align-items: baseline; color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .constraint .c-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+  .app .constraint.warn .c-dot { background: var(--warning); }
+  .app .constraint.ok .c-dot { background: var(--success); }
+  .app .constraints { display: grid; gap: 4px; margin-top: 8px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+  @media (max-width: 720px) {
+    table, thead, tbody, tr, th, td { display: block; width: 100%; }
+    thead { display: none; }
+    tr { margin-bottom: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
+    td { border-bottom: 0; padding: 4px 6px; }
+    td::before { content: attr(data-label) ": "; color: var(--dim); font-weight: 700; }
+  }
+</style>
+</head>
+<body>
+<div class="concept-flag" role="note">
+  <strong>ДИЗАЙН-МАКЕТ · #382 · НЕ PRODUCTION-КОД И НЕ ИГРОВОЙ ФАКТ</strong>
+  <span>ПРЕДВАРИТЕЛЬНЫЙ КОНЦЕПТ, НЕ УТВЕРЖДЁННЫЙ PRODUCTION-АССЕТ · §18/§27/§27.1 · приёмка владельцем отдельно</span>
+</div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div class="eyebrow">#382 · Внешний мир · волна 4 · внутри игровой оболочки</div>
+    <h1>Сначала маршрут и условия, потом отправление, потом отдельно прибытие</h1>
+    <p class="lede">
+      Экран <code>#/external</code> в общей оболочке «Тёплый вечер»: игрок оценивает доступную поездку,
+      выбирает назначение и видит ограничения, отличает выбор маршрута от отправления, а поездку
+      от прибытия, и возвращается на остров. Просмотр никогда не отправляет поездку; статус
+      соответствует подтверждённому движению; выключенные внешние сервисы не обещаются.
+      Переключателя режимов управления нет (#397).
+    </p>
+    <div class="meta-row">
+      <span class="pill"><strong>Канон:</strong> §18, §27, §27.1</span>
+      <span class="pill"><strong>Компоненты:</strong> #363</span>
+      <span class="pill"><strong>Навигация:</strong> #364</span>
+      <span class="pill"><strong>Семантика:</strong> #397</span>
+      <span class="pill"><strong>Атлас:</strong> #390</span>
+      <span class="pill"><strong>Борд v1:</strong> 382-external.svg · не изменяется</span>
+    </div>
+    <div class="note">
+      <strong>Граница артефакта.</strong> Это design handoff, не production-код и не игровой факт.
+      Макет не меняет симуляцию, API, БД, экономику, роли, auth или другие экраны и не закрывает #382.
+      Имена, значения, цены, причины и статусы условны и подписаны как данные. Концепт-борд v1
+      <code>382-external.svg</code> остаётся бордом, не редактируется и не заменяется этим файлом.
+      Переключателя режимов управления нет (#397).
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Управление просмотром макета">
+    <div class="toolbar-group" data-group="view">
+      <span class="toolbar-label">Композиция:</span>
+      <button type="button" data-view="desktop" aria-pressed="false">Desktop 1440×900</button>
+      <button type="button" data-view="mobile" aria-pressed="false">Mobile 390×844</button>
+      <button type="button" data-view="both" aria-pressed="true">Оба рядом</button>
+    </div>
+    <div class="toolbar-group" data-group="state">
+      <span class="toolbar-label">Состояние поездки:</span>
+      <button type="button" data-state="viewing" aria-pressed="true">Просмотр</button>
+      <button type="button" data-state="unavailable" aria-pressed="false">Недоступно</button>
+      <button type="button" data-state="accepted" aria-pressed="false">Принято</button>
+      <button type="button" data-state="transit" aria-pressed="false">В пути</button>
+      <button type="button" data-state="arrived" aria-pressed="false">Прибыл</button>
+      <button type="button" data-state="refusal" aria-pressed="false">Отказ</button>
+      <button type="button" data-state="off" aria-pressed="false">Сервисы выключены</button>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" id="external-reset">Сбросить демо</button>
+    </div>
+  </div>
+
+  <p class="sr-only" aria-live="polite" data-announcer></p>
+
+  <section class="section" id="screen">
+    <div class="section-head">
+      <h2>Экран</h2>
+      <p>
+        Desktop 1440×900 и mobile 390×844 в одном листе, внутри оболочки #364: девять пунктов
+        навигации, «Профиль» активен: <code>#/external</code> открывается из профиля, назад —
+        «Назад — в Профиль», контекст героя
+        и HUD мира в шапке. Тулбар переключает семь состояний поездки; кнопки внутри макета
+        имитируют ответ мира: сеть и сервер не вызываются. Показан один выбранный вариант композиции.
+      </p>
+    </div>
+    <div class="viewport-stage" data-view="both" id="viewport-stage">
+      <div class="frame-wrap frame-desktop">
+        <span class="frame-label">DESKTOP · 1440×900 · логический размер</span>
+        <div class="frame"><div class="frame-slot" data-frame="desktop"></div></div>
+      </div>
+      <div class="frame-wrap frame-mobile">
+        <span class="frame-label">MOBILE · 390×844</span>
+        <div class="frame"><div class="frame-slot" data-frame="mobile"></div></div>
+      </div>
+    </div>
+    <div class="note note-critical">
+      <strong>Главное правило.</strong> Маршрут ≠ отправление ≠ поездка ≠ прибытие. Выбор услуги
+      в форме ничего не отправляет; «Отправиться» создаёт задачу, но не показывает её результатом;
+      «в пути» подтверждается событием отправления, а «прибыл» — отдельным событием возвращения
+      на Рейнеке. Город не симулируется физически, поэтому экран не рисует улицы и не выдумывает
+      пребывание. Цены проезда и сроки, которых нет в данных, не показываются.
+    </div>
+  </section>
+
+  <section class="section" id="atlas">
+    <div class="section-head">
+      <h2>Кликабельный фрагмент для атласа #390</h2>
+      <p>
+        Открыть внешний мир → выбрать маршрут → отправиться → в пути → прибытие → вернуться
+        на остров. Клик по шагу переводит макет в соответствующее состояние: это узлы фрагмента
+        для общего атласа, а не настоящий сервер и не выполнение действий.
+      </p>
+    </div>
+    <ol class="flow" aria-label="Сценарий экрана «Внешний мир»">
+      <li class="flow-step" data-step="open">
+        <span class="flow-num" aria-hidden="true">1</span>
+        <div class="flow-body">
+          <b>Открыть и выбрать маршрут</b>
+          <span>Просмотр: услуга и цель выбраны, но ничего не отправлено.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="open">Показать экран</button>
+            <button type="button" data-flow="route">Выбрать «Больница»</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="depart">
+        <span class="flow-num" aria-hidden="true">2</span>
+        <div class="flow-body">
+          <b>Отправиться</b>
+          <span>Задача принята: это ещё не поездка и не прибытие.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="depart">Отправиться</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="travel">
+        <span class="flow-num" aria-hidden="true">3</span>
+        <div class="flow-body">
+          <b>Поездка и прибытие</b>
+          <span>Отправление подтверждено отдельно от возвращения; прибытие — отдельное событие.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="transit">В пути</button>
+            <button type="button" data-flow="arrive">Прибыл</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="return">
+        <span class="flow-num" aria-hidden="true">4</span>
+        <div class="flow-body">
+          <b>Возврат на остров</b>
+          <span>Контекст острова открыт; поездка завершена, ничего не обещано сверх события.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="return">К острову</button>
+          </div>
+        </div>
+      </li>
+    </ol>
+    <div class="note note-warning">
+      <strong>Граница фрагмента.</strong> Фрагмент не двигает героя и не выполняет поездку:
+      переход только открывает контекст. Полный контекст:
+      <a href="364-navigation.html">#364 навигация</a> ·
+      <a href="394-place.html">#394 место</a> ·
+      <a href="376-tasks.html">#376 дела</a> ·
+      статический борд <a href="382-external.svg">382-external.svg</a>.
+    </div>
+  </section>
+
+  <section class="section" id="matrix">
+    <div class="section-head">
+      <h2>Матрица состояний</h2>
+      <p>Семь состояний поездки и честные ответы макета. Статус берётся из подтверждённых событий и данных мира, а не вычисляется клиентом.</p>
+    </div>
+    <table>
+      <thead><tr><th>Состояние</th><th>Что видит игрок</th><th>Что можно</th><th>Честный выход</th></tr></thead>
+      <tbody>
+        <tr>
+          <td data-label="Состояние">Просмотр (<code>viewing</code>)</td>
+          <td data-label="Что видит игрок">Каталог мест и услуг, форма «куда / цель / количество», ограничения; «ничего не отправлено»</td>
+          <td data-label="Что можно">выбрать маршрут, открыть порт, отправиться отдельной кнопкой</td>
+          <td data-label="Выход">→ выбор маршрута не создаёт задачу и не двигает героя</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Недоступно (<code>unavailable</code>)</td>
+          <td data-label="Что видит игрок">«Каталог внешних мест пуст или не подтверждён»; ни одна услуга не обещается</td>
+          <td data-label="Что можно">проверить снова, вернуться на остров</td>
+          <td data-label="Выход">→ пустой каталог не превращается в список выдуманных услуг</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Принято (<code>accepted</code>)</td>
+          <td data-label="Что видит игрок">«Задача принята · транзит через порт»; маршрут и цель зафиксированы</td>
+          <td data-label="Что можно">открыть остров; дождаться подтверждений</td>
+          <td data-label="Выход">→ принято ≠ в пути: события отправления ещё нет</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">В пути (<code>transit</code>)</td>
+          <td data-label="Что видит игрок">«Подтверждено: отправление»; прибытие ещё не подтверждено</td>
+          <td data-label="Что можно">открыть остров; ждать события возвращения</td>
+          <td data-label="Выход">→ частичный прогресс, проценты и срок не выдумываются</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Прибыл (<code>arrived</code>)</td>
+          <td data-label="Что видит игрок">«Подтверждено: возвращение на Рейнеке»; сводка по событию, возврат автоматический</td>
+          <td data-label="Что можно">вернуться на остров, начать новый просмотр</td>
+          <td data-label="Выход">→ прибытие показывается отдельно, не вместе с отправлением</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Отказ (<code>refusal</code>)</td>
+          <td data-label="Что видит игрок">Причина от мира как есть: деньги, здоровье, неизвестная услуга</td>
+          <td data-label="Что можно">вернуться к просмотру, на остров</td>
+          <td data-label="Выход">→ баланс и вещи не меняются; успех не имитируется</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Сервисы выключены (<code>off</code>)</td>
+          <td data-label="Что видит игрок">«Внешние сервисы выключены»; нет каталога, цен, лечения и покупок</td>
+          <td data-label="Что можно">вернуться на остров</td>
+          <td data-label="Выход">→ ни одна услуга не обещается, пока система выключена</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Маршрут, отправление, поездка, прибытие</h3>
+    <table>
+      <thead><tr><th>Шаг</th><th>Что подтверждает</th><th>Чем не является</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Шаг">Маршрут</td><td data-label="Что подтверждает">выбраны услуга и цель поездки в форме</td><td data-label="Чем не является">не отправление и не задача</td></tr>
+        <tr><td data-label="Шаг">Отправление</td><td data-label="Что подтверждает">задача принята; позже событие <code>TRAVEL_EXTERNAL_DEPARTED</code></td><td data-label="Чем не является">не прибытие и не результат покупки</td></tr>
+        <tr><td data-label="Шаг">Поездка</td><td data-label="Что подтверждает">задача выполняется после отправления</td><td data-label="Чем не является">не прогулка по городу: город не симулируется</td></tr>
+        <tr><td data-label="Шаг">Прибытие</td><td data-label="Что подтверждает">событие <code>TRAVEL_EXTERNAL_RETURNED</code>: возврат на Рейнеке</td><td data-label="Чем не является">не выбор игрока: возврат автоматический</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Подтверждённые данные и честные пробелы</h3>
+    <table>
+      <thead><tr><th>Данные</th><th>Доступность в текущем мире</th><th>Как показано</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Данные">Каталог мест и услуг</td><td data-label="Доступность">есть: внешние локации и услуги</td><td data-label="Как показано">название, тип, цена услуги, длительность услуги</td></tr>
+        <tr><td data-label="Данные">Отправление из порта</td><td data-label="Доступность">есть: при другом месте героя мир сначала направляет его к порту</td><td data-label="Как показано">строка ограничения, а не ошибка</td></tr>
+        <tr><td data-label="Данные">Проверки денег и здоровья</td><td data-label="Доступность">есть: валидатор мира</td><td data-label="Как показано">отказ с причиной; баланс не показывается изменённым</td></tr>
+        <tr><td data-label="Данные">Полная стоимость проезда и длительность поездки</td><td data-label="Доступность">каталогом не отдаются</td><td data-label="Как показано">«недоступны»; цена услуги отдельно от проезда</td></tr>
+        <tr><td data-label="Данные">Пребывание и перемещения по городу</td><td data-label="Доступность">нет: город не симулируется физически</td><td data-label="Как показано">честная строка «недоступны»</td></tr>
+        <tr><td data-label="Данные">Выбор возвращения игроком</td><td data-label="Доступность">нет: возврат автоматический</td><td data-label="Как показано">фиксированная строка, не выдуманный переключатель</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="components">
+    <div class="section-head">
+      <h2>Использование компонентов #363</h2>
+      <p>Каждый элемент опирается на токены и правила из <code>363-design-tokens.md</code>, без новой палитры.</p>
+    </div>
+    <table>
+      <thead><tr><th>Компонент</th><th>Где в макете</th><th>Токены и правила #363</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Компонент">Оболочка игры</td><td data-label="Где">рейл из девяти пунктов (desktop), dock (mobile), шапка контекста и HUD</td><td data-label="Токены"><code>--game-bg</code>, <code>--game-panel</code>, <code>--game-border</code>; активный пункт <code>--game-warm</code> + <code>--game-accent</code>; цель ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Карточка поездки</td><td data-label="Где">главная карточка колонки</td><td data-label="Токены"><code>--game-panel</code>, радиус 12, soft-тень; один главный объект</td></tr>
+        <tr><td data-label="Компонент">Форма маршрута</td><td data-label="Где">выбор услуги, цели и количества</td><td data-label="Токены"><code>--game-bg</code> поле, <code>--game-border</code>, радиус 8, ≥ 44px; подпись не только placeholder</td></tr>
+        <tr><td data-label="Компонент">Чип состояния</td><td data-label="Где">«просмотр», «принято», «в пути», «прибыл», «отказ»</td><td data-label="Токены"><code>--game-bg</code>, <code>--game-border</code>, точка <code>--game-accent</code>; смысл не только цветом</td></tr>
+        <tr><td data-label="Компонент">Строка статуса</td><td data-label="Где">принято / в пути / прибыл / отказ / выключено</td><td data-label="Токены"><code>--game-success</code> / <code>--game-warning</code> / <code>--game-critical</code> + заливка 7%; <code>role="status"</code> / <code>role="alert"</code></td></tr>
+        <tr><td data-label="Компонент">Шкала поездки</td><td data-label="Где">маршрут → отправление → поездка → прибытие</td><td data-label="Токены">шаг «сейчас» <code>--game-warm</code> + <code>--game-accent</code>, пройденный <code>--game-success</code>; подписи текстом</td></tr>
+        <tr><td data-label="Компонент">Ограничение</td><td data-label="Где">порт, деньги, здоровье, недоступные данные</td><td data-label="Токены"><code>--game-dim</code> текст, точка <code>--game-warning</code> для неизвестного; без ложного «готово»</td></tr>
+        <tr><td data-label="Компонент">Честные пробелы</td><td data-label="Где">карточка «Честные пробелы»</td><td data-label="Токены">пунктир <code>--game-border</code>, <code>--game-dim</code>; без «скоро» и без обещаний</td></tr>
+        <tr><td data-label="Компонент">Ссылки контекста</td><td data-label="Где">«К острову», «К порту», «К поездке»</td><td data-label="Токены"><code>--game-accent</code>, подчёркивание, ≥ 44px; ведут на существующие маршруты, не исполняют</td></tr>
+        <tr><td data-label="Компонент">HUD героя</td><td data-label="Где">правая колонка: потребности</td><td data-label="Токены">плитки <code>--game-bg</code>, числа tabular-nums, полоса <code>--game-success</code> / <code>--game-warning</code> / <code>--game-critical</code></td></tr>
+        <tr><td data-label="Компонент">Focus ring</td><td data-label="Где">все кнопки, поля и ссылки тулбара и кадра</td><td data-label="Токены"><code>:focus-visible</code>, 2px <code>--game-focus</code>, offset 2</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      <strong>Только существующий язык.</strong> Палитра, типографика, радиусы и цели взяты из §27/§27.1 и #363;
+      новых цветов и «геймифицированных» бейджей нет. Значения и имена в кадре условны и подписаны как данные.
+    </div>
+  </section>
+
+  <section class="section" id="capabilities">
+    <div class="section-head">
+      <h2>Существующие возможности и границы</h2>
+      <p>Только то, что уже есть в механике и оболочке, и то, что макет намеренно не делает.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Существует <span class="tag tag-ok">real</span></h3>
+        <ul>
+          <li>экран <code>#/external</code> с каталогом внешних мест и услуг;</li>
+          <li>услуги: лечение, покупка с количеством, визит; цена и длительность услуги;</li>
+          <li>поездка существующей задачей: отправление из порта, при другом месте героя мир сначала ведёт его к порту;</li>
+          <li>проверки мира: деньги, здоровье при лечении, известная услуга;</li>
+          <li>подтверждённые события: отправление и возвращение;</li>
+          <li>автоматический возврат: задача завершается возвращением на Рейнеке;</li>
+          <li>явный отказ с причиной и возврат на остров.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Предлагает макет <span class="tag tag-warn">design</span></h3>
+        <ul>
+          <li>четыре отдельных шага: маршрут → отправление → поездка → прибытие;</li>
+          <li>форму маршрута, отдельную от кнопки отправления;</li>
+          <li>семь состояний, включая «сервисы выключены»;</li>
+          <li>контекст справа: что подтверждено, что не обещано;</li>
+          <li>возврат на остров и к поездке без изменения контекста;</li>
+          <li>матрицу состояний и кликабельный фрагмент атласа;</li>
+          <li>один выбранный вариант композиции, без альтернативных макетов.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не добавляется <span class="tag tag-bad">boundary</span></h3>
+        <ul>
+          <li>никакой симуляции улиц, пребывания и перемещений по городу;</li>
+          <li>никакой цены проезда, срока или прогресса, которых нет в данных;</li>
+          <li>никакого выбора возвращения игроком;</li>
+          <li>никакого переключателя режимов управления (#397);</li>
+          <li>никаких новых услуг, наград или изменений экономики;</li>
+          <li>никаких обещаний при выключенных сервисах;</li>
+          <li>никаких изменений backend, API, симуляции или других экранов.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Доступность <span class="tag">a11y</span></h3>
+        <ul>
+          <li>все действия, поля и ссылки семантические, ≥ 44×44;</li>
+          <li>видимый <code>:focus-visible</code> на кнопках, полях и ссылках тулбара и кадра;</li>
+          <li>статусы через <code>role="status"</code> / <code>role="alert"</code>; состояние не только цветом;</li>
+          <li>не меньше 11px для подписей;</li>
+          <li>клавиатурный путь: тулбар → форма → отправиться / порт / остров → возврат; без модального слоя;</li>
+          <li><code>prefers-reduced-motion</code> отключает переходы; dock не перекрывает контент;</li>
+          <li>горизонтальной прокрутки нет ни на странице, ни внутри кадров.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-success">
+      <strong>Пример приёмки (Gherkin).</strong> Дано: открыт каталог. Когда игрок выбирает услугу,
+      тогда форма и сводка маршрута меняются, но поездка не отправляется. Дано: нажато «Отправиться».
+      Когда задача принята, тогда показано «принято», а не «в пути» и не «прибыл». Дано: подтверждено
+      событие отправления. Когда открыт экран, тогда «в пути», но прибытие ещё не подтверждено.
+      Дано: подтверждено событие возвращения. Тогда «прибыл» с автоматическим возвратом на Рейнеке.
+      Дано: внешние сервисы выключены. Когда открыт экран, тогда ни одна услуга, цена или лечение
+      не обещаются.
+    </div>
+  </section>
+
+  <section class="section" id="handoff">
+    <div class="section-head">
+      <h2>Design handoff: что фиксирует макет и что реализует production</h2>
+      <p>Утверждение дизайна не равно приёмке реализации и не закрывает issue.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Этот handoff фиксирует <span class="tag tag-ok">design</span></h3>
+        <ul>
+          <li>композицию desktop 1440×900 и mobile 390×844 в оболочке #364;</li>
+          <li>иерархию: поездка главная, форма маршрута рядом, пробелы вторичны;</li>
+          <li>четыре шага и их раздельные подтверждения;</li>
+          <li>семь состояний и их честные формулировки;</li>
+          <li>возврат на остров и к поездке без изменения контекста;</li>
+          <li>границы: 44×44, видимый focus, 11px-пол, reduced motion, один выбранный вариант.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Production реализует отдельно <span class="tag tag-warn">impl</span></h3>
+        <ul>
+          <li>чтение каталога и его честные пустые/ошибочные состояния;</li>
+          <li>форму маршрута и отдельное отправление без двойной отправки;</li>
+          <li>presentation задачи поездки: принято / в пути / прибыл из подтверждённых событий;</li>
+          <li>показ причины отказа без изменения баланса и вещей;</li>
+          <li>маршруты к острову и порту с сохранением контекста возврата;</li>
+          <li>тесты, keyboard/focus и a11y-проверка в браузере на реальных данных.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не в этом артефакте <span class="tag tag-bad">scope</span></h3>
+        <ul>
+          <li>production-код, тесты, specs и другие борды;</li>
+          <li>backend, симуляция, новые услуги, экономика, география;</li>
+          <li>городская карта, пребывание и перемещения по городу;</li>
+          <li>переключатель режимов и любые его состояния;</li>
+          <li>правка <code>382-external.svg</code> или других v1-бордов;</li>
+          <li>визуальная приёмка владельцем и закрытие #382.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Граница данных <span class="tag">honesty</span></h3>
+        <ul>
+          <li>все имена, id, цены, причины и статусы в кадре условны;</li>
+          <li>«просмотр» не отправляет поездку;</li>
+          <li>«принято» не превращается в «в пути»;</li>
+          <li>«в пути» не превращается в «прибыл»;</li>
+          <li>«отказ» не превращается в успех;</li>
+          <li>«сервисы выключены» не превращается в список доступных услуг.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-warning">
+      <strong>Расхождение навигации: #364 и production.</strong>
+      Канон <a href="364-navigation.html">#364</a> описывает <code>#/external</code> как подчинённый экран «Профиля»:
+      активный пункт «Профиль», назад «Назад — в Профиль». Production сейчас вызывает
+      <code>topbar("#/world")</code> (<code>backend/app/web/app.js</code>) и подсвечивает «Мир».
+      Этот handoff следует #364; приведение production к канону — отдельное решение реализации,
+      здесь оно не принимается молча.
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span><strong>#382 · Внешний мир.</strong> Интерактивный design handoff, не production-ассет и не игровой факт. Приёмка владельцем и реализация — отдельные шаги.</span>
+    <span>Источники: docs/VISUAL-BIBLE.md §11, §18, §27, §27.1; #363 токены и компоненты; #364 навигация и слои; #390 атлас; issue #382; backend/app/web/app.js (viewExternal / renderExternal); backend/app/actions/validators.py (TRAVEL_EXTERNAL); backend/app/actions/lifecycle.py (отправление и возвращение); specs/007-external/spec.md; 382-external.svg; README каталога.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  function slice(list) { return Array.prototype.slice.call(list); }
+
+  var stage = document.getElementById("viewport-stage");
+  var viewButtons = slice(document.querySelectorAll("button[data-view]"));
+  var stateButtons = slice(document.querySelectorAll("button[data-state]"));
+  var announcer = document.querySelector("[data-announcer]");
+
+  var NAV = [
+    ["Мир", "◎"], ["Чат", "✉"], ["Люди", "☺"], ["Инвентарь", "▣"], ["Рынок", "◇"],
+    ["Дела", "✎"], ["Цель", "⚑"], ["Профиль", "☰"], ["Образ", "◧"]
+  ];
+  var ACTIVE_NAV = "Профиль";
+  var ROUTE_LABEL = { main: "поездка", island: "остров", port: "порт", profile: "профиль" };
+
+  var STATE_LABEL = {
+    viewing: "просмотр",
+    unavailable: "недоступно",
+    accepted: "принято",
+    transit: "в пути",
+    arrived: "прибыл",
+    refusal: "отказ",
+    off: "сервисы выключены"
+  };
+
+  /* Условные демонстрационные значения: не игровые факты. Поля повторяют
+     каталог production (название места, тип услуги, описание, цена, длительность). */
+  var SERVICES = [
+    { id: "hospital", label: "Больница · лечение", venue: "Больница", type: "treatment", purpose: "лечение", note: "восстановление здоровья, если оно не полное", price: 120, duration: 60 },
+    { id: "market", label: "Супермаркет · покупка", venue: "Супермаркет", type: "purchase", purpose: "покупки", item: "консервы", note: "количество от 1 до 10", price: 45, duration: 30 },
+    { id: "port", label: "Порт · визит", venue: "Порт", type: "visit", purpose: "визит", note: "без материального результата", price: 30, duration: 15 }
+  ];
+
+  function typeLabel(t) {
+    return t === "treatment" ? "лечение" : t === "purchase" ? "покупка" : "визит";
+  }
+
+  var NEEDS = [
+    { label: "Сытость", value: 62 },
+    { label: "Вода", value: 74 },
+    { label: "Энергия", value: 58 },
+    { label: "Общение", value: 41 }
+  ];
+
+  var S = {
+    view: "both",
+    state: "viewing",
+    route: "main",
+    service: 0,
+    purpose: "лечение",
+    qty: 1,
+    flowStep: "open",
+    flash: "",
+    flashKind: "status",
+    lastGood: "viewing"
+  };
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function fitFrames() {
+    var view = stage.getAttribute("data-view") || "both";
+    var available = Math.max(240, stage.clientWidth - 4) - (view === "both" ? 20 : 0);
+    var total = view === "desktop" ? 1440 : view === "mobile" ? 390 : 1440 + 390;
+    stage.style.setProperty("--scale", String(Math.max(0.2, Math.min(1, available / total))));
+  }
+
+  function currentService() { return SERVICES[S.service] || SERVICES[0]; }
+
+  /* ---------- shell ---------- */
+
+  function navHtml() {
+    return NAV.map(function (item) {
+      var current = item[0] === ACTIVE_NAV;
+      return '<button type="button" data-act="nav" data-nav="' + esc(item[0]) + '"' +
+        (current ? ' aria-current="page"' : "") + ">" +
+        '<span class="ico" aria-hidden="true">' + item[1] + "</span><span>" + esc(item[0]) + "</span></button>";
+    }).join("");
+  }
+
+  function connChip() {
+    if (S.state === "off" || S.state === "unavailable") return '<span class="hud warn">Связь: внешний мир недоступен</span>';
+    return '<span class="hud">Связь: есть</span>';
+  }
+
+  function heroLine() {
+    if (S.state === "accepted") return "Фермер · Поездка принята";
+    if (S.state === "transit") return "Фермер · В поездке";
+    if (S.state === "arrived") return "Фермер · Дом · возврат";
+    return "Фермер · Дом";
+  }
+
+  function ctxHtml() {
+    return '<div class="ctx">' +
+        '<span class="avatar" aria-hidden="true">АМ</span>' +
+        '<span class="who"><b>Алиса Морозова</b><span>' + esc(heroLine()) + ' · День 17 · 08:03</span></span>' +
+      "</div>" +
+      '<div class="meta">' + connChip() +
+        "<span>HUD: +18°C · ясно</span><span>Внешний мир · #/external</span><span>Рейнеке</span>" +
+      "</div>";
+  }
+
+  function headHtml(mobile) {
+    return '<header class="route-head"><div>' +
+        '<div class="eyebrow">Профиль · Внешний мир · #/external</div>' +
+        "<h2>Внешний мир</h2>" +
+        "<p>Поездка · маршрут · ограничения</p>" +
+        '<button type="button" class="linkbtn backlink" data-act="go-profile">Назад — в Профиль</button>' +
+      "</div>" +
+      '<span class="badge">' + (mobile ? "390×844" : "1440×900") + " · условный кадр</span></header>";
+  }
+
+  function hudRowHtml() {
+    var chips = '<span class="hchip">День 17 · 08:03</span>' +
+      '<span class="hchip">+18°C · ясно</span>' +
+      '<span class="hchip">Дом · остров</span>';
+    if (S.state === "transit") chips += '<span class="hchip">Поездка идёт</span>';
+    if (S.state === "arrived") chips += '<span class="hchip">Возврат подтверждён</span>';
+    if (S.state === "refusal") chips += '<span class="hchip bad">Отправление отклонено</span>';
+    if (S.state === "off") chips += '<span class="hchip warn">Сервисы выключены</span>';
+    return '<div class="hud-row" aria-label="HUD мира">' + chips + "</div>";
+  }
+
+  /* ---------- trip scale ---------- */
+
+  function tripScale() {
+    var open = '<div class="scale four" aria-label="Этапы поездки: маршрут, отправление, поездка, прибытие">';
+    if (S.state === "viewing") return open + '<span class="on">Маршрут</span><span>Отправление</span><span>Поездка</span><span>Прибытие</span></div>';
+    if (S.state === "accepted") return open + '<span class="done">Маршрут</span><span class="on">Отправление</span><span>Поездка</span><span>Прибытие</span></div>';
+    if (S.state === "transit") return open + '<span class="done">Маршрут</span><span class="done">Отправление</span><span class="on">Поездка</span><span>Прибытие</span></div>';
+    if (S.state === "arrived") return open + '<span class="done">Маршрут</span><span class="done">Отправление</span><span class="done">Поездка</span><span class="on">Прибытие</span></div>';
+    if (S.state === "refusal") return open + '<span class="done">Маршрут</span><span class="term">Отправление отклонено миром</span></div>';
+    if (S.state === "off") return open + '<span class="term">Поездка недоступна: сервисы выключены</span></div>';
+    return open + '<span class="term">Маршрут недоступен: каталог не подтверждён</span></div>';
+  }
+
+  /* ---------- trip card ---------- */
+
+  function tripChip() {
+    if (S.state === "viewing") return '<span class="src-chip">просмотр · не отправлено</span>';
+    if (S.state === "unavailable") return '<span class="src-chip offline">каталог недоступен</span>';
+    if (S.state === "accepted") return '<span class="src-chip">принято · ещё не в пути</span>';
+    if (S.state === "transit") return '<span class="src-chip">в пути · отправление подтверждено</span>';
+    if (S.state === "arrived") return '<span class="src-chip">прибыл · возврат подтверждён</span>';
+    if (S.state === "refusal") return '<span class="src-chip offline">отказ</span>';
+    return '<span class="src-chip offline">сервисы выключены</span>';
+  }
+
+  function catalogHtml() {
+    return '<div class="catalog" aria-label="Каталог внешних мест и услуг">' +
+      '<div class="cat-head"><b>Каталог мест и услуг</b><span class="quiet-chip">значения условны</span></div>' +
+      SERVICES.map(function (s, i) {
+        return '<div class="cat-row' + (i === S.service ? " on" : "") + '">' +
+          "<b>" + esc(s.venue) + "</b>" +
+          '<span class="cat-type">' + esc(typeLabel(s.type)) + "</span>" +
+          "<span>" + s.price + " ₽</span>" +
+          "<span>" + s.duration + " мин</span>" +
+          "</div>";
+      }).join("") +
+      '<p class="micro">Показаны название места, тип, цена услуги и длительность услуги; значения условны. Полная стоимость проезда и длительность поездки недоступны.</p>' +
+      "</div>";
+  }
+
+  function formHtml() {
+    var svc = currentService();
+    var isPurchase = svc.type === "purchase";
+    return '<div class="form-grid">' +
+        '<label class="field">Куда<select data-service>' +
+          SERVICES.map(function (s, i) { return '<option value="' + i + '"' + (i === S.service ? " selected" : "") + ">" + esc(s.label) + "</option>"; }).join("") +
+        "</select></label>" +
+        '<label class="field">Цель поездки<select data-purpose>' +
+          ["лечение", "покупки", "визит"].map(function (p) { return '<option' + (p === S.purpose ? " selected" : "") + ">" + p + "</option>"; }).join("") +
+        "</select></label>" +
+        '<label class="field" data-qty-row' + (isPurchase ? "" : " hidden") + ">Количество (" + esc(svc.item || "предмет") + ')<input type="number" min="1" max="10" step="1" value="' + S.qty + '" data-qty></label>' +
+      "</div>" +
+      '<div class="summary" data-service-note><b>Маршрут:</b> ' + esc(svc.label) + " · цель: " + esc(S.purpose) + ". " +
+        "<b>Описание услуги:</b> " + esc(svc.note) + ". Это ещё не отправление.</div>";
+  }
+
+  function constraintsHtml() {
+    return '<div class="constraints" aria-label="Ограничения поездки">' +
+      '<div class="constraint ok"><span class="c-dot" aria-hidden="true"></span><span>Отправление из порта: если герой не в порту, мир сначала направит его туда.</span></div>' +
+      '<div class="constraint"><span class="c-dot" aria-hidden="true"></span><span>Деньги проверяет мир: полная стоимость проезда и длительность здесь недоступны.</span></div>' +
+      '<div class="constraint"><span class="c-dot" aria-hidden="true"></span><span>Лечение доступно, только если здоровье не полное; покупка требует количества 1–10.</span></div>' +
+      '<div class="constraint warn"><span class="c-dot" aria-hidden="true"></span><span>Пребывание и перемещения по городу недоступны: город не симулируется физически.</span></div>' +
+      "</div>";
+  }
+
+  function tripCardHtml() {
+    var head = '<div class="panel-head"><h4>Поездка во Владивосток</h4>' + tripChip() + "</div>";
+    var body;
+    if (S.state === "viewing") {
+      body = "<h3>Маршрут и условия</h3>" +
+        '<div class="state-line"><span class="dot"></span>Просмотр · маршрут выбирается, но ничего не отправлено</div>' +
+        '<p class="micro">Внешняя локация — вне карты острова. Проезд через порт острова.</p>' +
+        catalogHtml() +
+        formHtml() +
+        constraintsHtml() +
+        '<div class="link-row">' +
+          '<button type="button" class="btn primary" data-act="depart" data-route-focus>Отправиться</button>' +
+          '<button type="button" class="btn" data-act="go-port">К порту</button>' +
+          '<button type="button" class="btn ghost" data-act="simulate-refusal">Имитировать отказ мира</button>' +
+        "</div>" +
+        '<p class="micro">Отправление — отдельная кнопка: выбор услуги и цели не создаёт задачу.</p>';
+    } else if (S.state === "unavailable") {
+      body = "<h3>Поездка недоступна</h3>" +
+        '<div class="state-line warn"><span class="dot"></span>Каталог внешних мест пуст или не подтверждён</div>' +
+        '<div class="empty-line">Ни одна услуга не обещается: ни лечение, ни покупка, ни визит.</div>' +
+        '<div class="link-row">' +
+          '<button type="button" class="btn primary" data-act="retry" data-route-focus>Проверить снова</button>' +
+          '<button type="button" class="btn" data-act="go-island">К острову</button>' +
+        "</div>";
+    } else if (S.state === "accepted") {
+      body = "<h3>Поездка запланирована</h3>" +
+        '<div class="state-line ok"><span class="dot"></span>Задача принята · транзит через порт</div>' +
+        tripScale() +
+        '<dl class="kv">' +
+          "<dt>Маршрут</dt><dd>" + esc(currentService().label) + "</dd>" +
+          "<dt>Цель</dt><dd>" + esc(S.purpose) + "</dd>" +
+          "<dt>Отправление</dt><dd>из порта; мир направит героя, если нужно</dd>" +
+          "<dt>Возврат</dt><dd>автоматический, задачей</dd>" +
+        "</dl>" +
+        '<div class="link-row">' +
+          '<button type="button" class="btn" data-act="to-transit" data-route-focus>Дальше: в пути (демо)</button>' +
+          '<button type="button" class="btn ghost" data-act="go-island">К острову</button>' +
+        "</div>" +
+        '<p class="micro">Принято ≠ в пути: события отправления ещё нет, результат поездки не показан.</p>';
+    } else if (S.state === "transit") {
+      body = "<h3>Поездка идёт</h3>" +
+        '<div class="state-line ok"><span class="dot"></span>Подтверждено: отправление</div>' +
+        tripScale() +
+        '<dl class="kv">' +
+          "<dt>Событие</dt><dd><code>TRAVEL_EXTERNAL_DEPARTED</code></dd>" +
+          "<dt>Прибытие</dt><dd>не подтверждено</dd>" +
+          "<dt>Частичный прогресс</dt><dd>не показывается</dd>" +
+        "</dl>" +
+        '<div class="link-row">' +
+          '<button type="button" class="btn" data-act="to-arrive" data-route-focus>Дальше: прибытие (демо)</button>' +
+          '<button type="button" class="btn ghost" data-act="go-island">К острову</button>' +
+        "</div>" +
+        '<p class="micro">В пути ≠ прибыл: проценты, оставшееся время и цена проезда не выдумываются.</p>';
+    } else if (S.state === "arrived") {
+      body = "<h3>Поездка завершена</h3>" +
+        '<div class="state-line ok"><span class="dot"></span>Подтверждено: возвращение на Рейнеке</div>' +
+        tripScale() +
+        '<dl class="kv">' +
+          "<dt>Событие</dt><dd><code>TRAVEL_EXTERNAL_RETURNED</code></dd>" +
+          "<dt>Возврат</dt><dd>автоматический · герой снова на острове</dd>" +
+          "<dt>Итог</dt><dd>по событию: потрачено, предметы, лечение (условные значения)</dd>" +
+        "</dl>" +
+        '<div class="link-row">' +
+          '<button type="button" class="btn primary" data-act="go-island" data-route-focus>К острову</button>' +
+          '<button type="button" class="btn" data-act="new-trip">Новая поездка</button>' +
+        "</div>" +
+        '<p class="micro">Прибытие показывается отдельно от поездки; выбор возвращения игроком недоступен.</p>';
+    } else if (S.state === "refusal") {
+      body = "<h3>Отправление не принято</h3>" +
+        '<div class="state-line bad" role="alert"><span class="dot"></span>Отказ · причина: не хватает денег на дорогу</div>' +
+        tripScale() +
+        '<p class="micro">Причина приходит от мира и показывается как есть. Баланс и вещи не изменились; задача не создана.</p>' +
+        '<p class="micro">Другие причины мира: здоровье уже полное · услуга неизвестна.</p>' +
+        '<div class="link-row">' +
+          '<button type="button" class="btn primary" data-act="retry" data-route-focus>Повторить просмотр</button>' +
+          '<button type="button" class="btn" data-act="go-island">К острову</button>' +
+        "</div>";
+    } else {
+      body = "<h3>Внешние сервисы выключены</h3>" +
+        '<div class="state-line warn"><span class="dot"></span>Поездки недоступны: внешний мир не подключён</div>' +
+        '<div class="empty-line">Экран не обещает услуги, цены, лечение или покупки, пока система выключена.</div>' +
+        '<div class="link-row">' +
+          '<button type="button" class="btn primary" data-act="go-island" data-route-focus>К острову</button>' +
+        "</div>" +
+        '<p class="micro">Выключенная система не изображается списком доступных услуг.</p>';
+    }
+    return '<section class="panel current" aria-label="Поездка во Владивосток" data-route-focus tabindex="-1">' + head + body + "</section>";
+  }
+
+  function factsHtml() {
+    var rows;
+    if (S.state === "off" || S.state === "unavailable") {
+      rows = "<dt>Каталог</dt><dd>не подтверждён</dd><dt>Услуги</dt><dd>не обещаются</dd><dt>Поездка</dt><dd>не создана</dd>";
+    } else if (S.state === "refusal") {
+      rows = "<dt>Каталог</dt><dd>подтверждён</dd><dt>Задача</dt><dd>не создана</dd><dt>Баланс</dt><dd>не изменён</dd>";
+    } else if (S.state === "accepted") {
+      rows = "<dt>Каталог</dt><dd>подтверждён</dd><dt>Задача</dt><dd>принята</dd><dt>Движение</dt><dd>не подтверждено</dd>";
+    } else if (S.state === "transit") {
+      rows = "<dt>Задача</dt><dd>выполняется</dd><dt>Отправление</dt><dd>подтверждено</dd><dt>Прибытие</dt><dd>не подтверждено</dd>";
+    } else if (S.state === "arrived") {
+      rows = "<dt>Задача</dt><dd>завершена</dd><dt>Отправление</dt><dd>подтверждено</dd><dt>Прибытие</dt><dd>подтверждено возвращением</dd>";
+    } else {
+      rows = "<dt>Каталог</dt><dd>подтверждён</dd><dt>Маршрут</dt><dd>выбран: " + esc(currentService().label) + "</dd><dt>Отправление</dt><dd>не выполнялось</dd>";
+    }
+    return '<section class="panel" aria-label="Что известно экрану"><h4>Что известно</h4><dl class="kv">' +
+      rows + "<dt>Город</dt><dd>не симулируется физически</dd></dl></section>";
+  }
+
+  function gapsHtml() {
+    return '<section class="panel" aria-label="Честные пробелы">' +
+      '<div class="panel-head"><h4>Честные пробелы</h4><span class="quiet-chip">не «скоро»</span></div>' +
+      '<div class="empty-line">Общее описание города недоступно.</div>' +
+      '<div class="empty-line">Пребывание и перемещения по городу недоступны.</div>' +
+      '<div class="empty-line">Возвращение по выбору игрока недоступно.</div>' +
+      '<div class="empty-line">Полная стоимость и длительность поездки недоступны.</div>' +
+      '<div class="empty-line">Данные о временной недоступности услуг недоступны.</div>' +
+      '<p class="micro">Это отсутствующие данные существующего мира, а не обещание будущих функций.</p></section>';
+  }
+
+  function contextHtml() {
+    var route, depart, trip, arrive, toneDepart = "", toneTrip = "", toneArrive = "";
+    if (S.state === "viewing") { route = "выбран в форме"; depart = "не отправлено"; trip = "не начата"; arrive = "не подтверждено"; }
+    else if (S.state === "unavailable") { route = "недоступен"; depart = "невозможно"; trip = "невозможна"; arrive = "невозможно"; toneDepart = "warn"; toneTrip = "warn"; }
+    else if (S.state === "accepted") { route = "зафиксирован"; depart = "принято, не подтверждено"; trip = "не начата"; arrive = "не подтверждено"; toneDepart = "ok"; }
+    else if (S.state === "transit") { route = "зафиксирован"; depart = "подтверждено"; trip = "идёт"; arrive = "не подтверждено"; toneDepart = "ok"; toneTrip = "ok"; }
+    else if (S.state === "arrived") { route = "зафиксирован"; depart = "подтверждено"; trip = "завершена"; arrive = "подтверждено"; toneDepart = "ok"; toneTrip = "ok"; toneArrive = "ok"; }
+    else if (S.state === "refusal") { route = "выбран"; depart = "отклонено"; trip = "не начата"; arrive = "не подтверждено"; toneDepart = "bad"; }
+    else { route = "не обещан"; depart = "невозможно"; trip = "невозможна"; arrive = "невозможно"; toneDepart = "warn"; toneTrip = "warn"; }
+    return '<section class="panel" aria-label="Контекст поездки"><h4>Контекст</h4><div class="tri">' +
+      '<div class="tri-row"><span class="tri-key">Маршрут</span><span class="tri-val">' + esc(route) + "</span></div>" +
+      '<div class="tri-row"><span class="tri-key">Отправление</span><span class="tri-val ' + toneDepart + '">' + esc(depart) + "</span></div>" +
+      '<div class="tri-row"><span class="tri-key">Поездка</span><span class="tri-val ' + toneTrip + '">' + esc(trip) + "</span></div>" +
+      '<div class="tri-row"><span class="tri-key">Прибытие</span><span class="tri-val ' + toneArrive + '">' + esc(arrive) + "</span></div>" +
+      "</div>" +
+      '<p class="micro">Маршрут ≠ отправление ≠ поездка ≠ прибытие. Возврат на остров автоматический; выбор возвращения недоступен.</p></section>';
+  }
+
+  function linksHtml() {
+    return '<section class="panel" aria-label="Связанное"><h4>Связанное</h4>' +
+      '<div class="rel-row"><span>Остров</span><button type="button" class="linkbtn" data-act="go-island">К острову →</button></div>' +
+      '<div class="rel-row"><span>Порт</span><button type="button" class="linkbtn" data-act="go-port">К порту →</button></div>' +
+      '<div class="rel-row"><span>Профиль</span><button type="button" class="linkbtn" data-act="go-profile">К профилю →</button></div>' +
+      '<p class="micro">Ссылки открывают контекст; они не отправляют поездку и не двигают героя.</p></section>';
+  }
+
+  function needsHtml() {
+    return '<section class="panel" aria-label="HUD героя: потребности"><h4>HUD героя</h4><div class="need-list">' +
+      NEEDS.map(function (n) {
+        var tone = n.value >= 50 ? "" : n.value >= 30 ? "warn" : "bad";
+        return '<div class="need-row ' + tone + '"><span>' + esc(n.label) + '</span><span class="bar" aria-hidden="true"><i style="width:' + n.value + '%"></i></span><b>' + n.value + "</b></div>";
+      }).join("") + "</div>" +
+      '<p class="micro">Значения условны; поездка меняет их только по ответу мира.</p></section>';
+  }
+
+  function defaultStatus() {
+    switch (S.state) {
+      case "viewing": return "Просмотр: маршрут выбирается в форме; отправление — отдельное действие.";
+      case "unavailable": return "Недоступно: каталог не подтверждён; услуги не обещаются.";
+      case "accepted": return "Принято: задача создана, транзит через порт; в пути ещё не подтверждено.";
+      case "transit": return "В пути: отправление подтверждено, прибытие ещё нет.";
+      case "arrived": return "Прибыл: возвращение на Рейнеке подтверждено; возврат автоматический.";
+      case "refusal": return "Отказ: причина от мира; баланс и вещи не изменены.";
+      case "off": return "Сервисы выключены: поездки, цены и услуги не обещаются.";
+      default: return "";
+    }
+  }
+
+  function statusHtml() {
+    var text = S.flash || defaultStatus();
+    var cls = S.flash ? (S.flashKind === "alert" ? "bad" : S.flashKind === "ok" ? "ok" : S.flashKind === "warn" ? "warn" : "") : "";
+    var role = S.flash && S.flashKind === "alert" ? "alert" : "status";
+    return '<p class="status-line ' + cls + '" role="' + role + '" data-status-line>' + esc(text) + "</p>";
+  }
+
+  /* ---------- routes ---------- */
+
+  function mainHtml() {
+    return '<div class="trip-grid">' +
+      '<div class="col">' + tripCardHtml() + gapsHtml() + "</div>" +
+      '<div class="col">' + contextHtml() + linksHtml() + needsHtml() + "</div>" +
+      "</div>";
+  }
+
+  function islandDestText() {
+    if (S.state === "accepted") return "Контекст острова открыт. Задача поездки принята, но отправление ещё не подтверждено; этот переход ничего не меняет.";
+    if (S.state === "transit") return "Контекст острова открыт. Поездка идёт; этот переход не меняет её статус.";
+    if (S.state === "arrived") return "Контекст острова открыт. Поездка завершена, возврат на Рейнеке подтверждён; этот переход ничего не меняет.";
+    if (S.state === "refusal") return "Контекст острова открыт. Отправление отклонено миром; этот переход ничего не меняет.";
+    return "Контекст острова открыт. Поездка не отправлена и не изменена этим переходом.";
+  }
+
+  function destHtml() {
+    var map = {
+      island: {
+        chip: "возврат",
+        title: "Остров · Рейнеке",
+        text: islandDestText(),
+        hint: "Возврат на остров доступен в любом состоянии; это навигация, а не новое действие."
+      },
+      port: {
+        chip: "не действие",
+        title: "Место · Порт",
+        text: "Открыт контекст порта. Просмотр не перемещает героя: отправление начинается только задачей.",
+        hint: "В рабочей версии это #/location/:id. Если герой не в порту, мир сам направит его туда при отправлении."
+      },
+      profile: {
+        chip: "возврат",
+        title: "Профиль",
+        text: "Возврат к исходному контексту: профиль открыт, поездка не изменена.",
+        hint: "Контекст героя сохраняется; это навигация, а не действие."
+      }
+    };
+    var d = map[S.route] || map.island;
+    return '<section class="panel dest" aria-label="Переход по ссылке">' +
+      '<div class="panel-head"><h4>Переход по ссылке</h4><span class="quiet-chip">' + d.chip + "</span></div>" +
+      "<h3>" + esc(d.title) + "</h3>" +
+      '<p class="micro">' + esc(d.text) + "</p>" +
+      '<div class="link-row">' +
+        '<button type="button" class="btn" data-act="back-trip" data-route-focus>Назад к поездке</button>' +
+        '<button type="button" class="btn ghost" data-act="go-profile">К профилю</button>' +
+      "</div>" +
+      '<div class="hint-box">' + esc(d.hint) + "</div>" +
+      "</section>";
+  }
+
+  function mainView() {
+    return S.route === "main" ? mainHtml() : destHtml();
+  }
+
+  function screenHtml(mobile) {
+    return headHtml(mobile) + hudRowHtml() + statusHtml() + mainView();
+  }
+
+  function shellHtml(mobile) {
+    return '<div class="app ' + (mobile ? "m" : "d") + '" role="group" aria-label="Макет экрана «Внешний мир», ' + (mobile ? "mobile 390×844" : "desktop 1440×900") + '">' +
+      '<div class="brand"><b>ВЛ1: Рейнеке</b><span>Северный остров · Тёплый вечер</span></div>' +
+      '<header class="top">' + ctxHtml() + "</header>" +
+      '<nav class="rail" aria-label="Разделы">' + navHtml() + "</nav>" +
+      '<main class="main">' + screenHtml(mobile) + "</main>" +
+      '<nav class="dock" aria-label="Разделы">' + navHtml() + "</nav>" +
+      "</div>";
+  }
+
+  /* ---------- render / state ---------- */
+
+  function render() {
+    var ae = document.activeElement;
+    var act = ae && ae.getAttribute ? ae.getAttribute("data-act") : null;
+    var key = ae && ae.getAttribute ? (act === "nav" ? ae.getAttribute("data-nav") : "") : "";
+    var frame = ae && ae.closest ? ae.closest("[data-frame]") : null;
+    var frameName = frame ? frame.getAttribute("data-frame") : null;
+    var focusKey = ae && ae.getAttribute ? ae.getAttribute("data-focus") : null;
+
+    var d = document.querySelector('[data-frame="desktop"]');
+    var m = document.querySelector('[data-frame="mobile"]');
+    if (d) d.innerHTML = shellHtml(false);
+    if (m) m.innerHTML = shellHtml(true);
+    if (announcer) announcer.textContent = "Состояние: " + STATE_LABEL[S.state] + "; маршрут: " + (ROUTE_LABEL[S.route] || "поездка") + ".";
+
+    if (frameName && (act || focusKey)) {
+      var sel = '[data-frame="' + frameName + '"] ' + (focusKey ? '[data-focus="' + focusKey + '"]' : '[data-act="' + act + '"]' + (key ? '[data-nav="' + key + '"]' : ""));
+      var next = document.querySelector(sel);
+      if (!next) next = document.querySelector('[data-frame="' + frameName + '"] [data-route-focus]');
+      if (next && next.focus) next.focus({ preventScroll: true });
+    }
+  }
+
+  function syncToolbar() {
+    viewButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-view") === S.view ? "true" : "false"); });
+    stateButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-state") === S.state ? "true" : "false"); });
+    slice(document.querySelectorAll(".flow-step")).forEach(function (li) {
+      if (li.getAttribute("data-step") === S.flowStep) li.setAttribute("aria-current", "step");
+      else li.removeAttribute("aria-current");
+    });
+  }
+
+  function setView(view) {
+    S.view = view;
+    stage.setAttribute("data-view", view);
+    syncToolbar();
+    fitFrames();
+  }
+
+  function setState(state, opts) {
+    opts = opts || {};
+    S.state = state;
+    if (state === "refusal") S.lastGood = "viewing";
+    else if (state !== "off" && state !== "unavailable") S.lastGood = state;
+    S.route = "main";
+    S.flowStep = "open";
+    S.flash = opts.flash || "";
+    S.flashKind = opts.flashKind || "status";
+    syncToolbar();
+    render();
+  }
+
+  function flashState(text, kind) {
+    S.flash = text;
+    S.flashKind = kind || "status";
+    syncToolbar();
+    render();
+  }
+
+  function goRoute(route, text) {
+    S.route = route;
+    S.flowStep = route === "island" ? "return" : "open";
+    flashState(text);
+  }
+
+  function backTrip() {
+    S.route = "main";
+    S.flowStep = "open";
+    var text;
+    if (S.state === "arrived") text = "Назад к поездке: поездка завершена, возврат на Рейнеке подтверждён.";
+    else if (S.state === "transit") text = "Назад к поездке: поездка идёт, прибытие ещё не подтверждено.";
+    else if (S.state === "accepted") text = "Назад к поездке: задача принята, отправление ещё не подтверждено.";
+    else text = "Назад к поездке: контекст сохранён, ничего не отправлено.";
+    flashState(text);
+  }
+
+  function navClick(name) {
+    flashState(name === ACTIVE_NAV ? "Вы уже в разделе «" + ACTIVE_NAV + "»." : "Раздел «" + name + "» в этот фрагмент не входит; макет не меняет маршрут.");
+  }
+
+  function retry() {
+    setState(lastGoodSafe(), { flash: "Экран перезагружен (имитация).", flashKind: "ok" });
+  }
+
+  function lastGoodSafe() {
+    return S.lastGood === "accepted" || S.lastGood === "transit" || S.lastGood === "arrived" ? S.lastGood : "viewing";
+  }
+
+  function runFlow(step) {
+    if (step === "open") {
+      S.state = "viewing"; S.route = "main"; S.flowStep = "open"; S.lastGood = "viewing";
+      flashState("Внешний мир открыт: просмотр, ничего не отправлено.");
+    } else if (step === "route") {
+      S.state = "viewing"; S.service = 0; S.purpose = SERVICES[0].purpose; S.route = "main"; S.flowStep = "open"; S.lastGood = "viewing";
+      flashState("Маршрут выбран: «" + SERVICES[0].label + "». Отправление не выполнено.");
+    } else if (step === "depart") {
+      S.state = "accepted"; S.route = "main"; S.flowStep = "depart"; S.lastGood = "accepted";
+      flashState("Задача принята: поездка запланирована, но ещё не в пути.");
+    } else if (step === "transit") {
+      S.state = "transit"; S.route = "main"; S.flowStep = "travel"; S.lastGood = "transit";
+      flashState("Отправление подтверждено: поездка идёт, прибытие ещё нет.");
+    } else if (step === "arrive") {
+      S.state = "arrived"; S.route = "main"; S.flowStep = "travel"; S.lastGood = "arrived";
+      flashState("Возвращение на Рейнеке подтверждено: поездка завершена.");
+    } else if (step === "return") {
+      S.route = "island"; S.flowStep = "return";
+      flashState("Возврат на остров: контекст открыт, поездка не изменена.");
+    }
+    syncToolbar();
+    render();
+  }
+
+  /* ---------- events ---------- */
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-act]") : null;
+    if (!el) return;
+    var act = el.getAttribute("data-act");
+    if (act === "nav") navClick(el.getAttribute("data-nav"));
+    else if (act === "go-island") goRoute("island", "К острову: контекст открыт, поездка не изменена.");
+    else if (act === "go-port") goRoute("port", "К порту: контекст открыт, герой не перемещён.");
+    else if (act === "go-profile") goRoute("profile", "Возврат к профилю: исходный контекст сохранён.");
+    else if (act === "back-trip") backTrip();
+    else if (act === "depart") {
+      S.state = "accepted"; S.route = "main"; S.flowStep = "depart"; S.lastGood = "accepted";
+      flashState("Задача принята: поездка запланирована, но ещё не в пути.");
+    } else if (act === "to-transit") {
+      S.state = "transit"; S.route = "main"; S.flowStep = "travel"; S.lastGood = "transit";
+      flashState("Отправление подтверждено: поездка идёт, прибытие ещё нет.");
+    } else if (act === "to-arrive") {
+      S.state = "arrived"; S.route = "main"; S.flowStep = "travel"; S.lastGood = "arrived";
+      flashState("Возвращение на Рейнеке подтверждено: поездка завершена.");
+    } else if (act === "new-trip") {
+      S.state = "viewing"; S.route = "main"; S.flowStep = "open"; S.lastGood = "viewing";
+      flashState("Новый просмотр: форма маршрута открыта, ничего не отправлено.");
+    } else if (act === "simulate-refusal") {
+      S.state = "refusal"; S.route = "main"; S.flowStep = "open"; S.lastGood = "viewing";
+      flashState("Отказ мира (демонстрация): отправление не принято.", "alert");
+    } else if (act === "retry") retry();
+  });
+
+  document.addEventListener("change", function (ev) {
+    var t = ev.target;
+    if (!t || !t.matches) return;
+    var frame = t.closest("[data-frame]");
+    if (t.matches("[data-service]")) {
+      S.service = Number(t.value);
+      S.purpose = currentService().purpose;
+      S.qty = 1;
+      render();
+      if (frame) {
+        var sel = document.querySelector('[data-frame="' + frame.getAttribute("data-frame") + '"] [data-service]');
+        if (sel && sel.focus) sel.focus({ preventScroll: true });
+      }
+    } else if (t.matches("[data-purpose]")) {
+      S.purpose = t.value;
+      render();
+      if (frame) {
+        var p = document.querySelector('[data-frame="' + frame.getAttribute("data-frame") + '"] [data-purpose]');
+        if (p && p.focus) p.focus({ preventScroll: true });
+      }
+    } else if (t.matches("[data-qty]")) {
+      S.qty = t.value;
+    }
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-flow]") : null;
+    if (el) runFlow(el.getAttribute("data-flow"));
+  });
+
+  viewButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+  });
+  stateButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setState(b.getAttribute("data-state")); });
+  });
+
+  document.getElementById("external-reset").addEventListener("click", function () {
+    S.view = "both"; S.state = "viewing"; S.route = "main"; S.service = 0; S.purpose = "лечение"; S.qty = 1;
+    S.flowStep = "open"; S.flash = ""; S.flashKind = "status"; S.lastGood = "viewing";
+    stage.setAttribute("data-view", "both");
+    syncToolbar();
+    fitFrames();
+    render();
+  });
+
+  fitFrames();
+  window.addEventListener("resize", fitFrames);
+  syncToolbar();
+  render();
+})();
+</script>
+</body>
+</html>
