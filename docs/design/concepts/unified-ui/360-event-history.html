@@ -1,0 +1,1093 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#360 · Визуальная история события — кадр, действие и запись · интерактивный handoff</title>
+<style>
+  :root {
+    --bg: #F3ECDF;
+    --panel: #FFF9EF;
+    --ink: #30271F;
+    --dim: #69594C;
+    --accent: #86551E;
+    --accent-hover: #6E4519;
+    --success: #42613E;
+    --warning: #805316;
+    --critical: #A13D32;
+    --border: rgba(48, 39, 31, 0.14);
+    --line: rgba(48, 39, 31, 0.12);
+    --focus: rgba(134, 85, 30, 0.45);
+    --warm: rgba(134, 85, 30, 0.12);
+    --shadow-panel: 0 12px 32px rgba(48, 39, 31, 0.16), 0 2px 8px rgba(48, 39, 31, 0.10);
+    --shadow-soft: 0 2px 8px rgba(48, 39, 31, 0.14);
+    --r-panel: 12px;
+    --r-control: 8px;
+    --s1: 4px;
+    --s2: 8px;
+    --s3: 12px;
+    --s4: 20px;
+    --s5: 28px;
+    --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: Georgia, "Times New Roman", serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font-body); }
+  h1, h2, h3, h4 { margin: 0; font-family: var(--font-head); font-weight: 400; line-height: 1.18; }
+  h1 { font-size: clamp(30px, 4vw, 44px); text-wrap: balance; }
+  h2 { font-size: 30px; }
+  h3 { font-size: 22px; }
+  h4 { font-size: 17px; font-family: var(--font-body); font-weight: 700; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--warm); font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button {
+    min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: inherit; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); background: var(--warm); }
+  button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--focus); outline-offset: 2px;
+  }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button:disabled:hover { border-color: var(--border); background: var(--panel); }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button[aria-pressed="true"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .concept-flag {
+    display: flex; flex-wrap: wrap; gap: 8px 12px;
+    align-items: center; justify-content: center; padding: 8px 16px;
+    border-bottom: 1px solid rgba(161, 61, 50, 0.32); background: #F8E8DC; color: #6B2A22;
+    font-size: 13px; line-height: 1.35; text-align: center;
+  }
+  .concept-flag strong { letter-spacing: 0.02em; }
+
+  .sheet { width: min(1320px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+  .sheet-header { display: grid; gap: 20px; padding: 28px 0 24px; border-bottom: 1px solid var(--line); }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+  .lede { max-width: 84ch; color: var(--dim); font-size: 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 13px; }
+  .pill strong { color: var(--ink); font-weight: 600; }
+  .note { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 14px; }
+  .note strong { color: var(--ink); }
+  .note-critical { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .note-success { border-left-color: var(--success); background: rgba(66, 97, 62, 0.08); }
+  .note-warning { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+  .note a { color: var(--accent); }
+
+  .toolbar {
+    display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; justify-content: space-between; margin: 20px 0; padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
+  .toolbar-label { color: var(--dim); font-size: 13px; }
+  .toolbar button { max-width: 100%; padding: 8px 14px; font-size: 14px; overflow-wrap: anywhere; }
+
+  .section { display: grid; gap: 12px; margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .section-head { display: grid; gap: 8px; max-width: 88ch; }
+  .section-head p { color: var(--dim); }
+  .section h3 { margin-top: 8px; }
+
+  .viewport-stage { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; width: 100%; overflow: auto; padding: 4px 0 8px; --scale: 1; }
+  .viewport-stage[data-view="desktop"] .frame-mobile,
+  .viewport-stage[data-view="mobile"] .frame-desktop { display: none; }
+  .viewport-stage[data-view="mobile"] { justify-content: center; }
+  .frame-wrap {
+    position: relative; flex: 0 0 auto; width: calc(var(--fw) * var(--scale)); height: calc(var(--fh) * var(--scale) + 22px);
+    overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--bg); box-shadow: var(--shadow-panel);
+  }
+  .frame-wrap.frame-desktop { --fw: 1440px; --fh: 900px; }
+  .frame-wrap.frame-mobile { --fw: 390px; --fh: 844px; }
+  .frame { width: var(--fw); height: var(--fh); overflow: hidden; transform: scale(var(--scale)); transform-origin: top left; background: var(--bg); }
+  .frame-slot { width: 100%; height: 100%; }
+  .frame-label { position: static; display: block; height: 22px; line-height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; pointer-events: none; }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .rule-card { display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .rule-card h3 { font-size: 20px; }
+  .rule-card ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; }
+  .rule-card .mini { color: var(--dim); font-size: 13px; }
+  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border); color: var(--dim); background: var(--bg); }
+  .tag-ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.1); }
+  .tag-bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .tag-warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; background: var(--panel); border-radius: var(--r-panel); overflow: hidden; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+  th { font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+  td code { white-space: normal; }
+
+  .flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .flow-step { display: grid; grid-template-columns: 32px 1fr; gap: 10px; align-content: start; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .flow-step[aria-current="step"] { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(134, 85, 30, 0.18); }
+  .flow-num { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--warm); color: var(--accent); font-weight: 700; }
+  .flow-body { display: grid; gap: 4px; }
+  .flow-body b { font-size: 15px; }
+  .flow-body > span { color: var(--dim); font-size: 13px; }
+  .flow-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .flow-actions button { min-height: 44px; padding: 6px 12px; font-size: 13px; }
+
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .footer { display: grid; gap: 6px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+  .footer strong { color: var(--ink); }
+
+  /* =====================================================================
+     Simulated game shell inside the fixed frames (#364 semantics).
+     Desktop: brand + 9-item rail; mobile: context header + 9-item dock.
+     ===================================================================== */
+  .app { width: 100%; height: 100%; display: grid; grid-template-columns: 270px minmax(0, 1fr); grid-template-rows: 88px minmax(0, 1fr); background: var(--bg); color: var(--ink); overflow: hidden; }
+  .app a { color: var(--accent); }
+  .app .brand { grid-column: 1; grid-row: 1; display: grid; align-content: center; gap: 2px; padding: 0 20px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .brand b { font-family: var(--font-head); font-size: 24px; font-weight: 400; }
+  .app .brand span { color: var(--dim); font-size: 11px; }
+  .app .top { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .ctx { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .app .avatar { display: grid; place-items: center; flex: 0 0 auto; width: 44px; height: 44px; border-radius: 50%; background: var(--warm); color: var(--accent); font-size: 13px; font-weight: 700; }
+  .app .who { display: grid; line-height: 1.25; min-width: 0; }
+  .app .who b { font-size: 15px; }
+  .app .who span { color: var(--dim); font-size: 12px; }
+  .app .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; justify-content: flex-end; }
+  .app .meta span { padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; color: var(--dim); background: var(--bg); white-space: nowrap; }
+  .app .meta .hud { color: var(--accent); border-color: rgba(134, 85, 30, 0.35); background: var(--warm); }
+  .app .meta .hud.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.08); }
+  .app .meta .hud.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.08); }
+  .app .rail { grid-column: 1; grid-row: 2; display: grid; align-content: start; gap: 2px; padding: 10px; border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
+  .app .rail button { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--dim); font: inherit; font-size: 14px; text-align: left; }
+  .app .rail button:hover { background: var(--warm); }
+  .app .rail button[aria-current="page"] { background: var(--warm); color: var(--accent); font-weight: 700; box-shadow: inset 3px 0 0 var(--accent); }
+  .app .rail .ico { width: 22px; text-align: center; font-size: 16px; }
+  .app .main { grid-column: 2; grid-row: 2; min-width: 0; overflow: auto; display: grid; gap: 12px; align-content: start; padding: 16px 24px 24px; scrollbar-width: thin; scrollbar-color: rgba(48, 39, 31, 0.28) transparent; }
+  .app .main::-webkit-scrollbar { width: 8px; }
+  .app .main::-webkit-scrollbar-thumb { background: rgba(48, 39, 31, 0.24); border-radius: 999px; }
+  .app .dock { display: none; }
+  .app button { min-height: 44px; }
+
+  .app.m { grid-template-columns: 1fr; grid-template-rows: 84px minmax(0, 1fr) 96px; }
+  .app.m .brand, .app.m .rail { display: none; }
+  .app.m .top { grid-column: 1; grid-row: 1; padding: 8px 14px; border-right: 0; }
+  .app.m .avatar { width: 38px; height: 38px; font-size: 12px; }
+  .app.m .who b { font-size: 14px; }
+  .app.m .who span { font-size: 11px; }
+  .app.m .meta { display: none; }
+  .app.m .main { grid-column: 1; grid-row: 2; padding: 10px 12px 14px; gap: 8px; }
+  .app.m .dock { grid-column: 1; grid-row: 3; display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); align-items: center; padding: 4px 6px; border-top: 1px solid var(--line); background: var(--panel); }
+  .app.m .dock button { grid-column: span 2; display: grid; justify-items: center; gap: 2px; min-height: 44px; padding: 2px; border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 11px; line-height: 1.05; text-align: center; white-space: nowrap; hyphens: none; }
+  .app.m .dock button:nth-child(6) { grid-column: 2 / span 2; }
+  .app.m .dock button span:last-child { white-space: nowrap; hyphens: none; }
+  .app.m .dock button:hover { background: var(--warm); }
+  .app.m .dock button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+  .app.m .dock .ico { font-size: 15px; }
+
+  /* Narrow-frame containment: grid children shrink, long labels wrap. */
+  .app .panel > *, .app .frame-card > *, .app .ev > *, .app .detail > * { min-width: 0; }
+  .app .chip, .app .badge, .app .frame-time, .app .kv dd, .app .micro { overflow-wrap: anywhere; }
+
+  /* ---------- route head / HUD ---------- */
+  .app .route-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 4px 12px; }
+  .app .route-head h2 { font-size: 30px; }
+  .app .route-head p { color: var(--dim); font-size: 12px; }
+  .app .route-head .badge { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 11px; white-space: nowrap; }
+  .app .eyebrow { font-size: 11px; letter-spacing: 0.08em; }
+
+  .app .hud-row { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; color: var(--dim); font-size: 11px; }
+  .app .hud-row .hchip { padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); white-space: nowrap; }
+  .app .hud-row .hchip b { color: var(--ink); font-weight: 600; }
+  .app .hud-row .hchip.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); }
+  .app .hud-row .hchip.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); }
+
+  /* ---------- panels ---------- */
+  .app .panel { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); box-shadow: var(--shadow-soft); }
+  .app .panel h3 { font-size: 20px; }
+  .app .panel > h4 { margin: 0 0 8px; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+  .app .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+  .app .panel-head h4 { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+
+  .app .chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--dim); font-size: 11px; line-height: 1.5; white-space: nowrap; }
+  .app .chip.ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.08); }
+  .app .chip.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+  .app .chip.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .app .chip.accent { color: var(--accent); border-color: rgba(134, 85, 30, 0.4); background: var(--warm); }
+  .app .chip .dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+  /* ---------- observed frame ---------- */
+  .app .observed { display: grid; gap: 8px; }
+  .app .observed-body { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 12px; align-items: start; }
+  .app.m .observed-body { grid-template-columns: 1fr; }
+  .app .observed-art { position: relative; min-width: 0; height: 132px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg); }
+  .app.m .observed-art { height: 104px; }
+  .app .observed-art svg { display: block; width: 100%; height: 100%; }
+  .app .observed-art .stamp { position: absolute; left: 8px; top: 8px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; background: rgba(255, 249, 239, 0.94); border: 1px solid var(--border); color: var(--dim); }
+  .app .observed-art .stamp.now { color: var(--accent); border-color: rgba(134, 85, 30, 0.4); }
+  .app .observed-art .stamp.past { color: var(--dim); }
+  .app .observed-art .stamp.none { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); }
+  .app .observed-meta { display: grid; gap: 4px; font-size: 12px; line-height: 1.45; }
+  .app .observed-meta b { font-size: 16px; }
+  .app .observed-meta .where { color: var(--dim); font-size: 11px; }
+  .app .observed-meta .micro { font-size: 11px; }
+  .app .observed-actions { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 2px; }
+
+  /* ---------- storyboard ---------- */
+  .app .storyboard { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .app.m .storyboard { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .app .frame-card { display: grid; gap: 4px; align-content: start; min-width: 0; padding: 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+  .app .frame-card:hover { border-color: var(--accent); background: var(--warm); }
+  .app .frame-card.is-current { border-color: rgba(134, 85, 30, 0.55); background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+  .app .frame-head { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 1.25; }
+  .app .frame-num { display: grid; place-items: center; flex: 0 0 auto; width: 22px; height: 22px; border-radius: 50%; background: var(--warm); color: var(--accent); font-size: 11px; font-weight: 700; }
+  .app .frame-time { color: var(--dim); font-size: 11px; }
+  .app .frame-art { display: block; height: 84px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border); background: var(--panel); }
+  .app.m .frame-art { height: 56px; }
+  .app .frame-art svg { display: block; width: 100%; height: 100%; }
+  .app .frame-cap { color: var(--dim); font-size: 11px; line-height: 1.35; }
+
+  .app .record-art { display: grid; gap: 3px; align-content: center; height: 100%; padding: 6px 8px; font-size: 11px; line-height: 1.3; background: var(--panel); }
+  .app .record-art b { color: var(--ink); font-size: 12px; }
+  .app .record-art span { color: var(--dim); }
+
+  .app .fallback { display: grid; place-items: center; gap: 3px; height: 100%; padding: 8px; border: 1px dashed rgba(128, 83, 22, 0.5); border-radius: 6px; background: rgba(128, 83, 22, 0.06); color: var(--dim); font-size: 11px; line-height: 1.35; text-align: center; }
+  .app .fallback b { color: var(--warning); font-size: 12px; }
+
+  /* ---------- record ---------- */
+  .app .record .kv { grid-template-columns: 104px minmax(0, 1fr); font-size: 12px; }
+  .app .record .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+  .app .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; margin: 0; font-size: 11px; }
+  .app .kv dt { color: var(--dim); }
+  .app .kv dd { margin: 0; }
+
+  /* ---------- status / buttons / misc ---------- */
+  .app .status-line { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .status-line:empty { display: none; }
+  .app .status-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .status-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+  .app .status-line.warn { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); color: var(--warning); }
+
+  .app .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; text-align: center; text-decoration: none; }
+  .app .btn:hover { border-color: var(--accent); background: var(--warm); }
+  .app .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
+  .app .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .app .micro { margin: 0; color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .micro strong { color: var(--ink); }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+  @media (max-width: 720px) {
+    table, thead, tbody, tr, th, td { display: block; width: 100%; }
+    thead { display: none; }
+    tr { margin-bottom: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
+    td { border-bottom: 0; padding: 4px 6px; }
+    td::before { content: attr(data-label) ": "; color: var(--dim); font-weight: 700; }
+  }
+</style>
+</head>
+<body>
+<div class="concept-flag" role="note">
+  <strong>ДИЗАЙН-МАКЕТ · #360 · НЕ PRODUCTION-КОД И НЕ ИГРОВОЙ ФАКТ</strong>
+  <span>ПРЕДВАРИТЕЛЬНЫЙ КОНЦЕПТ, НЕ УТВЕРЖДЁННЫЙ PRODUCTION-АССЕТ · §10/§19/§27/§27.1 · приёмка владельцем отдельно</span>
+</div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div class="eyebrow">#360 · Визуальная история · волна 4 · внутри игровой оболочки</div>
+    <h1>Один эпизод: кадр места, действие, подтверждённый итог и запись</h1>
+    <p class="lede">
+      Экран истории одного эпизода в общей оболочке «Тёплый вечер»: покупка и выход из магазина
+      как наблюдательная запись. Кадр показывает момент, но не является фактом и не обещает исход:
+      факт приходит из мира и остаётся в записи, даже если изображения нет. Текущая сцена всегда
+      отделена от прошедшего снимка и подписана временем и местом.
+    </p>
+    <div class="meta-row">
+      <span class="pill"><strong>Канон:</strong> §10, §19, §27, §27.1</span>
+      <span class="pill"><strong>Компоненты:</strong> #363</span>
+      <span class="pill"><strong>Навигация:</strong> #364</span>
+      <span class="pill"><strong>Семантика:</strong> #397</span>
+      <span class="pill"><strong>Атлас:</strong> #390</span>
+      <span class="pill"><strong>Журнал:</strong> #381</span>
+      <span class="pill"><strong>Борд v1:</strong> 360-event-history.svg · не изменяется</span>
+    </div>
+    <div class="note">
+      <strong>Граница артефакта.</strong> Это design handoff, не production-код и не игровой факт.
+      Макет не меняет симуляцию, API, БД, права, роли или другие экраны и не закрывает #360.
+      Времена, места, участники и кадры условны и иллюстративны. Концепт-борд v1
+      <code>360-event-history.svg</code> остаётся бордом, не редактируется и не заменяется этим файлом:
+      это условный эскиз, а не настоящий Flux-рендер.
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Управление просмотром макета">
+    <div class="toolbar-group" data-group="view">
+      <span class="toolbar-label">Композиция:</span>
+      <button type="button" data-view="desktop" aria-pressed="false">Desktop 1440×900</button>
+      <button type="button" data-view="mobile" aria-pressed="false">Mobile 390×844</button>
+      <button type="button" data-view="both" aria-pressed="true">Оба рядом</button>
+    </div>
+    <div class="toolbar-group" data-group="state">
+      <span class="toolbar-label">Состояние кадра:</span>
+      <button type="button" data-state="current" aria-pressed="true">Текущий эпизод</button>
+      <button type="button" data-state="past" aria-pressed="false">Прошедший снимок</button>
+      <button type="button" data-state="no-image" aria-pressed="false">Нет изображения</button>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" id="history-reset">Сбросить демо</button>
+    </div>
+  </div>
+
+  <p class="sr-only" aria-live="polite" data-announcer></p>
+
+  <section class="section" id="screen">
+    <div class="section-head">
+      <h2>Экран</h2>
+      <p>
+        Desktop 1440×900 и mobile 390×844 в одном листе, внутри оболочки #364: девять пунктов
+        навигации, «Мир» активен как родительский пункт журнала <code>#/events</code> (#381),
+        внутри которого история показана фрагментом, без отдельного маршрута. Контекст героя и HUD
+        в шапке. Тулбар переключает состояние кадра; кнопки внутри макета имитируют ответ мира.
+        Сеть, симуляция и модели не вызываются.
+      </p>
+    </div>
+    <div class="viewport-stage" data-view="both" id="viewport-stage">
+      <div class="frame-wrap frame-desktop">
+        <span class="frame-label">DESKTOP · 1440×900 · логический размер</span>
+        <div class="frame"><div class="frame-slot" data-frame="desktop"></div></div>
+      </div>
+      <div class="frame-wrap frame-mobile">
+        <span class="frame-label">MOBILE · 390×844</span>
+        <div class="frame"><div class="frame-slot" data-frame="mobile"></div></div>
+      </div>
+    </div>
+    <div class="note note-critical">
+      <strong>Главное правило.</strong> Изображение — свидетельство момента, а не подтверждение действия.
+      Во всех кадрах один эпизод: ракурс и крупность меняются, время наблюдения идёт 08:03–08:05,
+      а факты записи неизменны: «Магазин · День 17 · 08:05», те же участники и итог.
+      Подтверждение приходит из мира; кадр не обещает результат. Если кадра нет, запись события остаётся:
+      отсутствие изображения не удаляет событие. Текущая сцена не подменяется прошедшим снимком.
+    </div>
+  </section>
+
+  <section class="section" id="atlas">
+    <div class="section-head">
+      <h2>Кликабельный фрагмент для атласа #390</h2>
+      <p>
+        Открыть историю → осмотреть место → подтверждённое действие → итог и запись → кадр недоступен →
+        вернуться к текущему острову. Клик по шагу меняет состояние макета выше: это узлы фрагмента для
+        общего атласа, а не настоящий сервер и не перемещение героя.
+      </p>
+    </div>
+    <ol class="flow" aria-label="Сценарий экрана «Визуальная история»">
+      <li class="flow-step" data-step="open">
+        <span class="flow-num" aria-hidden="true">1</span>
+        <div class="flow-body">
+          <b>Открыть историю</b>
+          <span>Текущая сцена острова; под ней последний подтверждённый эпизод.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="open">Показать экран</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="place">
+        <span class="flow-num" aria-hidden="true">2</span>
+        <div class="flow-body">
+          <b>Осмотреть место</b>
+          <span>Прошедший снимок датирован и подписан местом; текущая сцена остаётся отдельно.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="place">Общий план места</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="action">
+        <span class="flow-num" aria-hidden="true">3</span>
+        <div class="flow-body">
+          <b>Подтверждённое действие</b>
+          <span>Кадр показывает момент покупки; исход ещё не обещан.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="action">Действие</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="outcome">
+        <span class="flow-num" aria-hidden="true">4</span>
+        <div class="flow-body">
+          <b>Итог и запись</b>
+          <span>Мир подтвердил покупку и выход; запись содержит время, место и участников.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="outcome">Подтверждённый итог</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="no-image">
+        <span class="flow-num" aria-hidden="true">5</span>
+        <div class="flow-body">
+          <b>Кадр недоступен</b>
+          <span>Честный fallback с временем наблюдения; запись события сохранена.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="no-image">Нет изображения</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="return">
+        <span class="flow-num" aria-hidden="true">6</span>
+        <div class="flow-body">
+          <b>Вернуться к текущему острову</b>
+          <span>Текущая сцена снова открыта; история не удалена и не изменена.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="return">Вернуться</button>
+          </div>
+        </div>
+      </li>
+    </ol>
+    <div class="note note-warning">
+      <strong>Граница фрагмента.</strong> Фрагмент не меняет мир, не двигает героя и не запускает покупку:
+      переход только открывает контекст. Связанные фрагменты:
+      <a href="381-events.html">381-events.html</a> ·
+      <a href="394-place.html">#394 место</a> ·
+      <a href="358-transaction.html">#358 покупка</a> ·
+      <a href="364-navigation.html">#364 навигация</a> ·
+      <a href="363-component-sheet.html">#363 компоненты</a> ·
+      статический борд <a href="360-event-history.svg">360-event-history.svg</a>.
+    </div>
+  </section>
+
+  <section class="section" id="matrix">
+    <div class="section-head">
+      <h2>Матрица состояний</h2>
+      <p>Три состояния кадра из issue #360 и честные ответы макета. Состояние кадра не меняет записанный факт.</p>
+    </div>
+    <table>
+      <thead><tr><th>Состояние</th><th>Что видит игрок</th><th>Что можно</th><th>Честный выход</th></tr></thead>
+      <tbody>
+        <tr>
+          <td data-label="Состояние">Текущий эпизод (<code>current</code>)</td>
+          <td data-label="Что видит игрок">кадр «сейчас»: место, время, чип «СЕЙЧАС»; текущая сцена не выдаётся за запись</td>
+          <td data-label="Что можно">осмотреть место, открыть запись прошлого эпизода, вернуться к острову</td>
+          <td data-label="Выход">→ прошедший снимок или нет изображения; факт не меняется</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Прошедший снимок (<code>past</code>)</td>
+          <td data-label="Что видит игрок">датированный кадр с меткой «ПРОШЛОЕ», временем и местом; рядом явно «Сейчас: Дом · 08:12»</td>
+          <td data-label="Что можно">пройти раскадровку 01–04, открыть запись, вернуться к текущему острову</td>
+          <td data-label="Выход">→ текущий эпизод; снимок остаётся доступным</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Нет изображения (<code>no-image</code>)</td>
+          <td data-label="Что видит игрок">честный fallback с временем наблюдения и текстом «Кадр недоступен»; запись события ниже цела</td>
+          <td data-label="Что можно">прочитать запись, открыть журнал, вернуться</td>
+          <td data-label="Выход">→ событие не удалено; кадр появится только от мира</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Переключатель режима</td>
+          <td data-label="Что видит игрок"><span class="tag tag-bad">отсутствует</span> никакой кнопки режима управления</td>
+          <td data-label="Что можно">источник действия показан подписью, а не режимом</td>
+          <td data-label="Выход">снят решением #396/#397</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Что показывает кадр, а что нет</h3>
+    <table>
+      <thead><tr><th>Элемент</th><th>Что показывает</th><th>Чего не делает</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Элемент">Изображение кадра</td><td data-label="Что показывает">условный эскиз места или момента; подпись прямо говорит, что это не Flux-рендер</td><td data-label="Чего не делает">не подтверждает действие и не обещает исход; не рисует реакции, участников или последствия</td></tr>
+        <tr><td data-label="Элемент">Время и место</td><td data-label="Что показывает">кадр подписан временем наблюдения 08:03–08:05; факты записи: «Магазин · День 17 · 08:05»</td><td data-label="Чего не делает">не подставляет текущее время в прошлый кадр и наоборот</td></tr>
+        <tr><td data-label="Элемент">Ракурс и крупность</td><td data-label="Что показывает">общий план → действие → итог; тот же эпизод</td><td data-label="Чего не делает">не меняет факты записи: место, участники и итог одинаковы; время наблюдения кадра идёт 08:03–08:05</td></tr>
+        <tr><td data-label="Элемент">Отсутствующий кадр</td><td data-label="Что показывает">fallback с временем наблюдения и причиной</td><td data-label="Чего не делает">не удаляет событие и не подменяет его выдуманной картинкой</td></tr>
+        <tr><td data-label="Элемент">Текущая сцена</td><td data-label="Что показывает">«Сейчас» отдельным блоком с местом и временем</td><td data-label="Чего не делает">не смешивается со снимком прошлого и не выдаёт прошлое за настоящее</td></tr>
+        <tr><td data-label="Элемент">Запись события</td><td data-label="Что показывает">тип, время, место, участников если известны, детали</td><td data-label="Чего не делает">не придумывает участников, цену, предмет или скрытые факты</td></tr>
+        <tr><td data-label="Элемент">Автогенерация</td><td data-label="Что показывает">кадр привязан к записи подтверждённого момента</td><td data-label="Чего не делает">не рисует новый кадр на каждый тик и не плодит события из анимации</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="components">
+    <div class="section-head">
+      <h2>Использование компонентов #363</h2>
+      <p>Каждый элемент опирается на токены и правила из <code>363-design-tokens.md</code>, без новой палитры.</p>
+    </div>
+    <table>
+      <thead><tr><th>Компонент</th><th>Где в макете</th><th>Токены и правила #363</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Компонент">Оболочка игры</td><td data-label="Где">рейл из девяти пунктов (desktop), dock (mobile), шапка контекста и HUD</td><td data-label="Токены"><code>--game-bg</code>, <code>--game-panel</code>, <code>--game-border</code>; активный пункт <code>--game-warm</code> + <code>--game-accent</code>; цель ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Наблюдаемый кадр</td><td data-label="Где">верхняя панель: изображение или fallback + метка состояния</td><td data-label="Токены">радиус 10, <code>--game-border</code>; метка «СЕЙЧАС»/«ПРОШЛОЕ» текстом, не только цветом</td></tr>
+        <tr><td data-label="Компонент">Карточка раскадровки</td><td data-label="Где">четыре кадра 01–04, кликабельные</td><td data-label="Токены"><code>--game-panel</code> / <code>--game-bg</code>, радиус 10; выбранная — <code>--game-warm</code> + inset <code>--game-accent</code></td></tr>
+        <tr><td data-label="Компонент">Чип состояния</td><td data-label="Где">подтверждено / нет изображения / источник</td><td data-label="Токены">success / warning / accent + заливка 8%; текст и точка, не только цвет</td></tr>
+        <tr><td data-label="Компонент">Fallback кадра</td><td data-label="Где">вместо изображения</td><td data-label="Токены">пунктир <code>--game-warning</code>, заливка 6%, 11px <code>--game-dim</code>; причина и время наблюдения текстом</td></tr>
+        <tr><td data-label="Компонент">Запись события</td><td data-label="Где">панель под раскадровкой</td><td data-label="Токены"><code>--game-panel</code>, <code>--w-line</code>; пары «поле → значение» 12/11px; неизвестное — «не уточнено»</td></tr>
+        <tr><td data-label="Компонент">Primary-кнопка</td><td data-label="Где">«Вернуться к текущему острову»</td><td data-label="Токены"><code>--game-accent</code>, текст <code>--game-panel</code>, hover <code>--game-accent-hover</code>; ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Secondary-кнопка / ссылка</td><td data-label="Где">«Открыть журнал #381», «К месту», шаги атласа</td><td data-label="Токены"><code>--game-panel</code>, <code>--game-border</code>; текст <code>--game-accent</code>; ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Focus ring</td><td data-label="Где">все кнопки, карточки и ссылки</td><td data-label="Токены"><code>:focus-visible</code>, 2px <code>--game-focus</code>, offset 2</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      <strong>Только существующий язык.</strong> Палитра, типографика, радиусы и цели взяты из §27/§27.1
+      и #363; новых цветов нет. Времена, места и кадры условны и подписаны как данные.
+    </div>
+  </section>
+
+  <section class="section" id="capabilities">
+    <div class="section-head">
+      <h2>Существующие возможности и границы</h2>
+      <p>Что уже есть как контекст, что предлагает макет и что он намеренно не делает.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Существует <span class="tag tag-ok">real</span></h3>
+        <ul>
+          <li>оболочка #364: девять пунктов навигации и общий контекст героя;</li>
+          <li>маршрут журнала <code>#/events</code> под пунктом «Мир», без десятого пункта навигации;</li>
+          <li>покупка как подтверждаемое действие мира (#358) и журнал событий (#381);</li>
+          <li>место, время и участники как подтверждённые данные или «не уточнено»;</li>
+          <li>возврат в текущий контекст без потери записи;</li>
+          <li>контракт личности #397 как design input, без переключателя режимов.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Предлагает макет <span class="tag tag-warn">design</span></h3>
+        <ul>
+          <li>раскадровку 01–04 одного эпизода: место → действие → итог → запись;</li>
+          <li>фрагмент истории внутри журнала <code>#/events</code> без нового маршрута;</li>
+          <li>явное различие текущей сцены и прошедшего снимка;</li>
+          <li>метку времени и места на историческом кадре;</li>
+          <li>честный fallback «нет изображения» при сохранённой записи;</li>
+          <li>правило «ракурс меняется, факты нет» прямо в кадре;</li>
+          <li>матрицу состояний и кликабельный фрагмент атласа.</li>
+          <li class="mini">Ничего из этого не заявлено как существующая функция.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не добавляется <span class="tag tag-bad">boundary</span></h3>
+        <ul>
+          <li>никаких переключателей режимов (#396/#397);</li>
+          <li>никаких придуманных реакций, участников, последствий или скрытых фактов;</li>
+          <li>никакой генерации кадра на каждый тик;</li>
+          <li>никакого обещания исхода изображением;</li>
+          <li>никакого перемещения героя и запуска покупки из макета;</li>
+          <li>никакого production-кода, тестов, specs и других бордов.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Доступность <span class="tag">a11y</span></h3>
+        <ul>
+          <li>кадры раскадровки — кнопки с <code>aria-pressed</code>; запись — именованный регион;</li>
+          <li>все цели ≥ 44×44, включая чипы-кнопки;</li>
+          <li>видимый <code>:focus-visible</code> на кнопках и ссылках;</li>
+          <li>не меньше 11px для подписей, включая dock и метки кадров;</li>
+          <li>клавиатурный путь: кадр → раскадровка → запись → журнал → возврат;</li>
+          <li>состояние не передаётся только цветом: текстовая метка рядом;</li>
+          <li><code>prefers-reduced-motion</code> отключает переходы; горизонтальной прокрутки нет.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-success">
+      <strong>Пример приёмки (Gherkin).</strong> Дано: эпизод покупки и выхода подтверждён миром.
+      Когда открыта история, тогда кадр датирован и подписан местом, а текущая сцена показана отдельно
+      от прошедшего события. Когда игрок переключает ракурс, тогда время наблюдения остаётся
+      в диапазоне 08:03–08:05, а факты записи (Магазин · День 17 · 08:05, участники и итог) не меняются. Дано: изображение кадра недоступно. Когда открыт эпизод, тогда показан честный fallback
+      с временем наблюдения, а запись события остаётся полной. Дано: игрок вернулся к текущему острову.
+      Когда сцена открыта, тогда история не удалена и доступна снова. Дано: Flux недоступен.
+      Когда открыт эпизод, тогда макет не рисует выдуманный вид места.
+    </div>
+  </section>
+
+  <section class="section" id="handoff">
+    <div class="section-head">
+      <h2>Design handoff: что фиксирует макет и что реализует production</h2>
+      <p>Утверждение дизайна не равно приёмке реализации и не закрывает issue.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Этот handoff фиксирует <span class="tag tag-ok">design</span></h3>
+        <ul>
+          <li>композицию desktop 1440×900 и mobile 390×844 в оболочке #364;</li>
+          <li>раскадровку 01–04 одного эпизода с неизменными фактами;</li>
+          <li>иерархию «текущая сцена → прошедший снимок → запись»;</li>
+          <li>метки времени и места на историческом кадре;</li>
+          <li>честный fallback без удаления события;</li>
+          <li>границы: 44×44, видимый focus, 11px-пол, reduced motion.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Production реализует отдельно <span class="tag tag-warn">impl</span></h3>
+        <ul>
+          <li>привязку кадра к подтверждённой записи события, а не к тику;</li>
+          <li>получение изображения и честный fallback при отказе Flux;</li>
+          <li>датирование снимка и разделение текущей сцены и прошлого;</li>
+          <li>передачу времени, места, участников и деталей из мира;</li>
+          <li>переход в журнал #381 и возврат с сохранением контекста;</li>
+          <li>тесты, keyboard/focus и a11y-проверку в браузере на реальных данных.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не в этом артефакте <span class="tag tag-bad">scope</span></h3>
+        <ul>
+          <li>production-код, backend, тесты и specs;</li>
+          <li>изменение <code>360-event-history.svg</code> и других бордов;</li>
+          <li>README каталога вне строк #360/#381;</li>
+          <li>новые события, реакции, участники или изображения;</li>
+          <li>переключатель режимов и любые его состояния;</li>
+          <li>визуальная приёмка владельцем и закрытие #360.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Отношение к #381 <span class="tag">journal</span></h3>
+        <ul>
+          <li>раскадровка и запись используют один паттерн события;</li>
+          <li>журнал #381 остаётся единственной полной лентой;</li>
+          <li>история показывает один эпизод, а не вторую ленту;</li>
+          <li>HUD мира даёт компактную выдержку, не список;</li>
+          <li>переход в журнал ничего не запускает и не меняет.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-warning">
+      <strong>Отношение к #390.</strong> Фрагмент атласа выше даёт узлы и переходы, но не является
+      полным атласом. #390 потребляет ветку «История → кадр → запись → журнал → возврат» как одну из
+      ветвей и не переопределяет её.
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span><strong>#360 · Визуальная история.</strong> Интерактивный design handoff, не production-ассет и не игровой факт. Приёмка владельцем и реализация — отдельные шаги.</span>
+    <span>Источники: docs/VISUAL-BIBLE.md §10, §19, §27, §27.1; #363 токены и компоненты; #364 навигация; #381 журнал; #390 атлас; #397 семантика; #358 покупка; issue #360; 360-event-history.svg; README каталога.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  function slice(list) { return Array.prototype.slice.call(list); }
+
+  var stage = document.getElementById("viewport-stage");
+  var viewButtons = slice(document.querySelectorAll("button[data-view]"));
+  var stateButtons = slice(document.querySelectorAll("button[data-state]"));
+  var announcer = document.querySelector("[data-announcer]");
+
+  var NAV = [
+    ["Мир", "◎"], ["Чат", "✉"], ["Люди", "☺"], ["Инвентарь", "▣"], ["Рынок", "◇"],
+    ["Дела", "✎"], ["Цель", "⚑"], ["Профиль", "☰"], ["Образ", "◧"]
+  ];
+
+  var S = { view: "both", state: "current", step: "place", flowStep: "open", flash: "", flashKind: "status" };
+
+  var STATE_LABEL = { current: "текущий эпизод", past: "прошедший снимок", "no-image": "нет изображения" };
+  var FLOW_FOR_STEP = { place: "place", action: "action", outcome: "outcome", record: "outcome" };
+
+  /* Условный эпизод: иллюстративные данные, не игровые факты. */
+  var FRAMES = [
+    { id: "place", num: "01", title: "Общий план места", time: "Магазин · День 17 · 08:03", cap: "Видно место и время. Кадр не подтверждает действие." },
+    { id: "action", num: "02", title: "Действие", time: "Магазин · День 17 · 08:04", cap: "Игрок подтвердил покупку. Кадр показывает момент, а не результат." },
+    { id: "outcome", num: "03", title: "Подтверждённый итог", time: "Магазин · День 17 · 08:05", cap: "Мир подтвердил: покупка завершена, выход из магазина." },
+    { id: "record", num: "04", title: "Запись события", time: "Магазин · День 17 · 08:05", cap: "Та же запись без кадра остаётся: время, место, участники, тип." }
+  ];
+
+  var OBS = {
+    current: {
+      chip: "текущий эпизод", chipCls: "accent", stamp: "СЕЙЧАС", stampCls: "now",
+      place: "Дом", when: "День 17 · 08:12 · +18°C · текущая сцена",
+      cap: "Текущее состояние мира. Не запись прошлого и не исторический снимок."
+    },
+    past: {
+      chip: "прошедший снимок", chipCls: "", stamp: "ПРОШЛОЕ", stampCls: "past",
+      place: "Магазин", when: "День 17 · 08:05 · исторический снимок",
+      cap: "Кадр датирован и подписан местом. Он не выдаётся за текущую сцену."
+    },
+    "no-image": {
+      chip: "нет изображения", chipCls: "warn", stamp: "НЕТ КАДРА", stampCls: "none",
+      place: "Магазин", when: "День 17 · 08:05 · время наблюдения",
+      cap: "Изображение не получено. Запись события ниже сохранена: без кадра событие не удаляется."
+    }
+  };
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function narrow() { return window.matchMedia("(max-width: 720px)").matches; }
+
+  function fitFrames() {
+    var view = stage.getAttribute("data-view") || "both";
+    var available = Math.max(240, stage.clientWidth - 4) - (view === "both" ? 20 : 0);
+    var total = view === "desktop" ? 1440 : view === "mobile" ? 390 : 1440 + 390;
+    stage.style.setProperty("--scale", String(Math.max(0.2, Math.min(1, available / total))));
+  }
+
+  /* ---------- условные эскизы кадров (inline SVG, без сети) ---------- */
+  function sceneShop() {
+    return '<svg viewBox="0 0 320 132" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Условный эскиз: магазин, общий план">' +
+      '<rect width="320" height="132" fill="#E9DFCC"/>' +
+      '<path d="M0 96Q80 84 160 94T320 92V132H0Z" fill="#CDBF9F"/>' +
+      '<rect x="74" y="46" width="150" height="62" rx="2" fill="#FFF9EF" stroke="#69594C"/>' +
+      '<path d="M64 46H234L220 30H78Z" fill="#86551E"/>' +
+      '<rect x="88" y="60" width="38" height="26" fill="#D9C9AB" stroke="#69594C"/>' +
+      '<rect x="148" y="58" width="30" height="50" fill="#B99A6B" stroke="#69594C"/>' +
+      '<circle cx="262" cy="74" r="18" fill="#7C8D6E"/>' +
+      '<rect x="259" y="88" width="6" height="24" fill="#766A54"/>' +
+      '<circle cx="46" cy="82" r="14" fill="#8C9C7C"/>' +
+      '<rect x="43" y="94" width="6" height="20" fill="#766A54"/>' +
+      '<path d="M0 120H320" stroke="#B7A98C"/>' +
+      '</svg>';
+  }
+
+  function sceneAction() {
+    return '<svg viewBox="0 0 320 132" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Условный эскиз: действие у прилавка">' +
+      '<rect width="320" height="132" fill="#EFE6D5"/>' +
+      '<rect x="0" y="92" width="320" height="40" fill="#C9B795"/>' +
+      '<rect x="0" y="34" width="320" height="58" fill="#E3D5BC"/>' +
+      '<rect x="20" y="42" width="120" height="8" rx="2" fill="#B9A47F"/>' +
+      '<rect x="20" y="58" width="120" height="8" rx="2" fill="#B9A47F"/>' +
+      '<rect x="20" y="74" width="120" height="8" rx="2" fill="#B9A47F"/>' +
+      '<rect x="168" y="70" width="132" height="22" rx="3" fill="#A98B5D"/>' +
+      '<rect x="180" y="62" width="34" height="8" rx="2" fill="#86551E"/>' +
+      '<circle cx="96" cy="62" r="11" fill="#86551E"/>' +
+      '<path d="M84 76Q96 66 108 76L112 118H80Z" fill="#86551E" opacity=".85"/>' +
+      '<path d="M112 92H150" stroke="#69594C" stroke-width="2"/>' +
+      '</svg>';
+  }
+
+  function sceneOutcome() {
+    return '<svg viewBox="0 0 320 132" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Условный эскиз: подтверждённый итог, выход из магазина">' +
+      '<rect width="320" height="132" fill="#E9DFCC"/>' +
+      '<path d="M0 100Q90 88 170 98T320 96V132H0Z" fill="#CDBF9F"/>' +
+      '<rect x="96" y="34" width="128" height="70" rx="2" fill="#FFF9EF" stroke="#69594C"/>' +
+      '<rect x="150" y="52" width="34" height="52" fill="#B99A6B" stroke="#69594C"/>' +
+      '<path d="M184 78H246" stroke="#86551E" stroke-width="3"/>' +
+      '<path d="M236 68L248 78L236 88" fill="none" stroke="#86551E" stroke-width="3"/>' +
+      '<circle cx="250" cy="44" r="14" fill="#42613E"/>' +
+      '<path d="M243 44L248 49L258 38" fill="none" stroke="#FFF9EF" stroke-width="3"/>' +
+      '</svg>';
+  }
+
+  function sceneHome() {
+    return '<svg viewBox="0 0 320 132" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Условный эскиз: текущая сцена, дом">' +
+      '<rect width="320" height="132" fill="#E9DFCC"/>' +
+      '<path d="M0 98Q90 86 180 96T320 94V132H0Z" fill="#CDBF9F"/>' +
+      '<rect x="106" y="56" width="108" height="52" fill="#FFF9EF" stroke="#69594C"/>' +
+      '<path d="M92 56L214 56L196 34H110Z" fill="#86551E"/>' +
+      '<rect x="128" y="72" width="24" height="20" fill="#D9C9AB" stroke="#69594C"/>' +
+      '<rect x="170" y="72" width="22" height="36" fill="#B99A6B" stroke="#69594C"/>' +
+      '<circle cx="262" cy="78" r="16" fill="#7C8D6E"/>' +
+      '<rect x="259" y="90" width="6" height="22" fill="#766A54"/>' +
+      '<circle cx="46" cy="84" r="13" fill="#8C9C7C"/>' +
+      '<rect x="43" y="95" width="6" height="18" fill="#766A54"/>' +
+      '<path d="M0 120H320" stroke="#B7A98C"/>' +
+      '</svg>';
+  }
+
+  function SCENE(kind) {
+    if (kind === "place") return sceneShop();
+    if (kind === "action") return sceneAction();
+    if (kind === "outcome") return sceneOutcome();
+    return sceneHome();
+  }
+
+  function fallbackHtml(title, text) {
+    return '<span class="fallback"><b>' + esc(title) + '</b><span>' + esc(text) + '</span></span>';
+  }
+
+  function recordArtHtml() {
+    return '<span class="record-art"><b>Покупка завершена</b><span>День 17 · 08:05 · Магазин</span><span>Запись без изображения — нормально.</span></span>';
+  }
+
+  /* ---------- оболочка ---------- */
+  function navHtml() {
+    return NAV.map(function (item) {
+      var current = item[0] === "Мир";
+      return '<button type="button" data-act="nav" data-nav="' + esc(item[0]) + '"' +
+        (current ? ' aria-current="page"' : "") + '>' +
+        '<span class="ico" aria-hidden="true">' + item[1] + '</span><span>' + esc(item[0]) + '</span></button>';
+    }).join("");
+  }
+
+  function ctxHtml(time) {
+    return '<div class="ctx">' +
+        '<span class="avatar" aria-hidden="true">АМ</span>' +
+        '<span class="who"><b>Алиса Морозова</b><span>Фермер · Дом · День 17 · ' + esc(time) + '</span></span>' +
+      '</div>' +
+      '<div class="meta">' +
+        '<span class="hud">+18°C · ясно</span><span>' + esc(time) + '</span><span>Мир · #/events</span><span>Рейнеке</span>' +
+      '</div>';
+  }
+
+  function headHtml(mobile) {
+    return '<header class="route-head"><div>' +
+        '<div class="eyebrow">Мир · #/events · фрагмент истории</div>' +
+        '<h2>История</h2>' +
+        '<p>Один эпизод · кадр и запись · Магазин</p>' +
+      '</div>' +
+      '<span class="badge">' + (mobile ? "390×844" : "1440×900") + ' · условный кадр</span></header>';
+  }
+
+  function hudRowHtml() {
+    return '<div class="hud-row" aria-label="HUD мира">' +
+      '<span class="hchip">День 17 · 08:12</span>' +
+      '<span class="hchip">+18°C · ясно</span>' +
+      '<span class="hchip">Дом</span>' +
+      '<span class="hchip"><b>Журнал:</b> 4 записи · одна лента</span>' +
+      '</div>';
+  }
+
+  function observedHtml() {
+    var o = OBS[S.state];
+    var art = S.state === "current" ? sceneHome() : S.state === "past" ? sceneShop() : fallbackHtml("Кадр недоступен", "Время наблюдения: День 17 · 08:05. Событие сохранено в записи ниже.");
+    return '<section class="panel observed" aria-label="Наблюдаемый кадр">' +
+      '<div class="panel-head"><h4>Наблюдаемый кадр</h4><span class="chip ' + o.chipCls + '">' + esc(o.chip) + '</span></div>' +
+      '<div class="observed-body">' +
+        '<div class="observed-art">' + art + '<span class="stamp ' + o.stampCls + '">' + esc(o.stamp) + '</span></div>' +
+        '<div class="observed-meta">' +
+          '<b>' + esc(o.place) + '</b>' +
+          '<span class="where">' + esc(o.when) + '</span>' +
+          '<span>' + esc(o.cap) + '</span>' +
+          '<div class="observed-actions">' +
+            '<button type="button" class="btn primary" data-act="return-island">Вернуться к текущему острову</button>' +
+            '<span class="micro">Сейчас: Дом · День 17 · 08:12. Текущая сцена не меняется кадром прошлого.</span>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+    '</section>';
+  }
+
+  function frameArt(f) {
+    if (f.id === "record") return recordArtHtml();
+    if (S.state === "no-image" && f.id === "outcome") {
+      return fallbackHtml("Кадр недоступен", "Запись 04 сохранена: время, место и итог не удаляются.");
+    }
+    return SCENE(f.id);
+  }
+
+  function storyboardHtml() {
+    return FRAMES.map(function (f) {
+      var current = S.step === f.id;
+      return '<button type="button" class="frame-card' + (current ? " is-current" : "") + '" data-act="frame" data-step="' + esc(f.id) + '" aria-pressed="' + (current ? "true" : "false") + '">' +
+        '<span class="frame-head"><span class="frame-num" aria-hidden="true">' + esc(f.num) + '</span><b>' + esc(f.title) + '</b></span>' +
+        '<span class="frame-time">' + esc(f.time) + '</span>' +
+        '<span class="frame-art">' + frameArt(f) + '</span>' +
+        '<span class="frame-cap">' + esc(f.cap) + '</span>' +
+      '</button>';
+    }).join("");
+  }
+
+  function episodeHtml() {
+    var chip = S.state === "no-image"
+      ? '<span class="chip warn"><span class="dot" aria-hidden="true"></span>кадр 03 отсутствует · запись цела</span>'
+      : '<span class="chip ok"><span class="dot" aria-hidden="true"></span>подтверждён миром · 08:05</span>';
+    return '<section class="panel" aria-label="Раскадровка эпизода">' +
+      '<div class="panel-head"><h4>Эпизод · покупка и выход из магазина</h4>' + chip + '</div>' +
+      '<div class="storyboard">' + storyboardHtml() + '</div>' +
+      '<p class="micro" style="margin-top:8px"><strong>Ракурс меняется, факты нет:</strong> во всех кадрах один эпизод: наблюдение 08:03–08:05, запись неизменна — Магазин, День 17, 08:05. Кадр не обещает исход: подтверждение приходит из мира. Новых кадров без события не появляется.</p>' +
+    '</section>';
+  }
+
+  function recordHtml() {
+    return '<section class="panel record" aria-label="Запись события">' +
+      '<div class="panel-head"><h4>Запись события · журнал #381</h4><span class="chip">одна лента</span></div>' +
+      '<dl class="kv">' +
+        '<dt>Событие</dt><dd>Покупка завершена · выход из магазина</dd>' +
+        '<dt>Время</dt><dd>День 17 · 08:05</dd>' +
+        '<dt>Место</dt><dd>Магазин</dd>' +
+        '<dt>Участники</dt><dd>Алиса Морозова · герой; другие не уточнены</dd>' +
+        '<dt>Тип</dt><dd>подтверждённое действие героя</dd>' +
+        '<dt>Детали</dt><dd>Подтверждённый итог; предмет и цена не уточнены.</dd>' +
+      '</dl>' +
+      '<div class="actions">' +
+        '<a class="btn" href="381-events.html">Открыть журнал #381 →</a>' +
+        '<button type="button" class="btn" data-act="open-place">К месту: Магазин</button>' +
+      '</div>' +
+      '<p class="micro" style="margin-top:6px">Переход в журнал не меняет мир; «К месту» только сообщает границу фрагмента и не двигает героя.</p>' +
+    '</section>';
+  }
+
+  function defaultStatus() {
+    switch (S.state) {
+      case "current": return "Текущая сцена: Дом · 08:12. Кадр обновляется по подтверждённым событиям, не каждый тик.";
+      case "past": return "Прошедший снимок: Магазин · 08:05. Он датирован и не подменяет текущую сцену.";
+      case "no-image": return "Нет изображения: запись события сохранена; без кадра событие не удаляется.";
+      default: return "";
+    }
+  }
+
+  function statusHtml() {
+    var text = S.flash || defaultStatus();
+    var cls = S.flash ? (S.flashKind === "alert" ? "bad" : S.flashKind === "ok" ? "ok" : S.flashKind === "warn" ? "warn" : "") : "";
+    var role = S.flash && S.flashKind === "alert" ? "alert" : "status";
+    return '<p class="status-line ' + cls + '" role="' + role + '">' + esc(text) + '</p>';
+  }
+
+  function screenHtml(mobile) {
+    return headHtml(mobile) + hudRowHtml() + observedHtml() + statusHtml() + episodeHtml() + recordHtml();
+  }
+
+  function shellHtml(mobile) {
+    return '<div class="app ' + (mobile ? "m" : "d") + '" role="group" aria-label="Макет экрана «Визуальная история», ' + (mobile ? "mobile 390×844" : "desktop 1440×900") + '">' +
+      '<div class="brand"><b>ВЛ1: Рейнеке</b><span>Северный остров · Тёплый вечер</span></div>' +
+      '<header class="top">' + ctxHtml("08:12") + '</header>' +
+      '<nav class="rail" aria-label="Разделы">' + navHtml() + '</nav>' +
+      '<main class="main">' + screenHtml(mobile) + '</main>' +
+      '<nav class="dock" aria-label="Разделы">' + navHtml() + '</nav>' +
+      '</div>';
+  }
+
+  function render() {
+    var ae = document.activeElement;
+    var act = ae && ae.getAttribute ? ae.getAttribute("data-act") : null;
+    var key = "";
+    if (ae && ae.getAttribute && act === "frame") key = ae.getAttribute("data-step") || "";
+    else if (ae && ae.getAttribute && act === "nav") key = ae.getAttribute("data-nav") || "";
+    var frame = ae && ae.closest ? ae.closest("[data-frame]") : null;
+    var frameName = frame ? frame.getAttribute("data-frame") : null;
+
+    var d = document.querySelector('[data-frame="desktop"]');
+    var m = document.querySelector('[data-frame="mobile"]');
+    if (d) d.innerHTML = shellHtml(false);
+    if (m) m.innerHTML = shellHtml(true);
+
+    if (announcer) announcer.textContent = "Состояние кадра: " + STATE_LABEL[S.state] + "; шаг: " + S.step + ".";
+
+    if (frameName && act) {
+      var keyAttr = act === "frame" ? "data-step" : act === "nav" ? "data-nav" : "";
+      var sel = '[data-frame="' + frameName + '"] [data-act="' + act + '"]' + (key && keyAttr ? '[' + keyAttr + '="' + key + '"]' : "");
+      var next = slice(document.querySelectorAll(sel)).filter(function (el) { return el.getClientRects().length > 0; })[0];
+      if (next && next.focus) next.focus({ preventScroll: true });
+    }
+  }
+
+  function syncToolbar() {
+    viewButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-view") === S.view ? "true" : "false"); });
+    stateButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-state") === S.state ? "true" : "false"); });
+    slice(document.querySelectorAll(".flow-step")).forEach(function (li) {
+      if (li.getAttribute("data-step") === S.flowStep) li.setAttribute("aria-current", "step");
+      else li.removeAttribute("aria-current");
+    });
+  }
+
+  function setView(view) {
+    S.view = view;
+    stage.setAttribute("data-view", view);
+    syncToolbar();
+    fitFrames();
+  }
+
+  function setState(name, quiet) {
+    S.state = name;
+    if (name === "current") S.step = "place";
+    if (name === "past" && !FRAMES.some(function (f) { return f.id === S.step; })) S.step = "place";
+    if (!quiet) {
+      S.flash = "";
+      S.flashKind = "status";
+      S.flowStep = name === "no-image" ? "no-image" : name === "past" ? (FLOW_FOR_STEP[S.step] || "place") : "open";
+    }
+    syncToolbar();
+    render();
+  }
+
+  function selectFrame(id) {
+    S.step = id;
+    S.flowStep = id === "record" ? "outcome" : id;
+    if (S.state === "current") S.state = "past";
+    S.flash = "Открыт кадр «" + (FRAMES.filter(function (f) { return f.id === id; })[0] || { title: id }).title + "»: тот же эпизод, другой ракурс.";
+    S.flashKind = "status";
+    syncToolbar();
+    render();
+  }
+
+  function returnIsland() {
+    S.state = "current";
+    S.step = "place";
+    S.flowStep = "return";
+    S.flash = "Возврат к текущему острову: Дом · 08:12. История не удалена.";
+    S.flashKind = "ok";
+    syncToolbar();
+    render();
+  }
+
+  function openPlace() {
+    S.flash = "Контекст места (#394) в этот фрагмент не входит; герой не перемещён.";
+    S.flashKind = "warn";
+    render();
+  }
+
+  function navClick(name) {
+    if (name === "Мир") {
+      S.flash = "Вы уже в разделе «Мир»: история показана фрагментом журнала #/events.";
+      S.flashKind = "status";
+    } else if (name === "Чат") {
+      S.flash = "Раздел «Чат» открывается отдельным фрагментом 375-chat.html.";
+      S.flashKind = "status";
+    } else {
+      S.flash = "Раздел «" + name + "» в этот фрагмент не входит; макет не меняет маршрут.";
+      S.flashKind = "status";
+    }
+    render();
+  }
+
+  function runFlow(step) {
+    S.flowStep = step;
+    if (step === "open") { setState("current"); }
+    else if (step === "place") { S.state = "past"; S.step = "place"; S.flash = ""; S.flashKind = "status"; syncToolbar(); render(); }
+    else if (step === "action") { S.state = "past"; S.step = "action"; S.flash = ""; S.flashKind = "status"; syncToolbar(); render(); }
+    else if (step === "outcome") { S.state = "past"; S.step = "outcome"; S.flash = ""; S.flashKind = "status"; syncToolbar(); render(); }
+    else if (step === "no-image") { setState("no-image"); }
+    else if (step === "return") { returnIsland(); }
+    S.flowStep = step;
+    syncToolbar();
+  }
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-act]") : null;
+    if (!el) return;
+    var act = el.getAttribute("data-act");
+    if (act === "nav") navClick(el.getAttribute("data-nav"));
+    else if (act === "frame") selectFrame(el.getAttribute("data-step"));
+    else if (act === "return-island") returnIsland();
+    else if (act === "open-place") openPlace();
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-flow]") : null;
+    if (el) runFlow(el.getAttribute("data-flow"));
+  });
+
+  viewButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+  });
+  stateButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setState(b.getAttribute("data-state")); });
+  });
+
+  document.getElementById("history-reset").addEventListener("click", function () {
+    var mobile = narrow();
+    S.view = mobile ? "mobile" : "both";
+    S.state = mobile ? "past" : "current";
+    S.step = "place";
+    S.flowStep = "open";
+    S.flash = "";
+    S.flashKind = "status";
+    stage.setAttribute("data-view", S.view);
+    syncToolbar();
+    fitFrames();
+    render();
+  });
+
+  if (narrow()) {
+    S.view = "mobile";
+    stage.setAttribute("data-view", "mobile");
+    S.state = "past";
+    S.step = "place";
+  }
+  fitFrames();
+  window.addEventListener("resize", fitFrames);
+  syncToolbar();
+  render();
+})();
+</script>
+</body>
+</html>

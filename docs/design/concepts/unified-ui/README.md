@@ -16,7 +16,7 @@
 | #378 | [Профиль](378-profile.svg) · [интерактивный handoff](378-profile.html) |
 | #379 | [Дом](379-home.svg) · [интерактивный handoff](379-home.html) |
 | #380 | [Карьера](380-career.svg) · [интерактивный handoff](380-career.html) |
-| #381 | [События](381-events.svg) |
+| #381 | [События](381-events.svg) · [интерактивный handoff](381-events.html) |
 | #382 | [Внешний мир](382-external.svg) · [интерактивный handoff](382-external.html) |
 | #383 | [Настройки](383-settings.svg) |
 | #384 | [Вход](384-login.svg) · [интерактивный handoff](384-login.html) |
@@ -32,7 +32,7 @@
 - [#355 — сквозной сценарий](355-journey.svg)
 - [#357 — идентичность жителя](357-identity.svg)
 - [#358 — lifecycle покупки](358-transaction.svg)
-- [#360 — визуальная история](360-event-history.svg)
+- [#360 — визуальная история](360-event-history.svg) · [интерактивный handoff](360-event-history.html)
 
 Все четыре — предварительные концептуальные boards на общих компонентах; фактические Flux-рендеры, окончательные character turnarounds и визуальная приёмка ещё не выполнены.
 
