@@ -50,6 +50,7 @@ def _full_journey_driver():
         "await __settle(); "
         "const s1 = __facts(); "
         # Stage 2: select POI 2, preview the remote place, return to World.
+        "__clickButton('Осмотреть окрестности'); await __settle(); "
         "__clickButton('Магазин'); await __settle(); "
         "const s2a = __facts(); "
         "__clickAnchor('Посмотреть место'); await __settle(); "
@@ -106,6 +107,7 @@ SCENARIOS = [
         "driver": (
             "await __settle(); "
             "const boot = __facts(); "
+            "__clickButton('Осмотреть окрестности'); await __settle(); "
             "__clickButton('Магазин'); await __settle(); "
             "const selected = __facts(); "
             "__clickAnchor('Посмотреть место'); await __settle(); "
@@ -121,6 +123,7 @@ SCENARIOS = [
         "responses": _journey_responses(),
         "driver": (
             "await __settle(); "
+            "__clickButton('Осмотреть окрестности'); await __settle(); "
             "__clickButton('Магазин'); await __settle(); "
             "__clickButton('Пойти сюда'); await __settle(); "
             "const accepted = __facts(); "

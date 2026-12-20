@@ -62,6 +62,7 @@ def _canonical_journey_driver():
     return (
         "await __settle(); "
         # Stage 2: select POI 2, preview the remote place, return to World.
+        "__clickButton('Осмотреть окрестности'); await __settle(); "
         "__clickButton('Магазин'); await __settle(); "
         "__clickAnchor('Посмотреть место'); await __settle(); "
         "__clickButton('← Остров'); await __settle(); "
@@ -105,6 +106,7 @@ SCENARIOS = [
         "responses": _journey_responses(),
         "driver": (
             "await __settle(); "
+            "__clickButton('Осмотреть окрестности'); await __settle(); "
             "__clickButton('Магазин'); await __settle(); "
             "__clickAnchor('Посмотреть место'); await __settle(); "
             "__clickButton('← Остров'); await __settle(); "
@@ -177,6 +179,7 @@ SCENARIOS = [
         "responses": _journey_responses(),
         "driver": (
             "await __settle(); "
+            "__clickButton('Осмотреть окрестности'); await __settle(); "
             "__clickButton('Магазин'); await __settle(); "
             "__clickAnchor('Посмотреть место'); await __settle(); "
             "__clickButton('← Остров'); await __settle(); "

@@ -157,15 +157,24 @@ def test_world_to_screen_round_trip(projection):
         assert abs(screen["y"] - loc["y"]) <= 0.01, f"{k}: y round trip drifted"
 
 
-# ---- marker sites: both go through the shared transform ----
+# ---- marker sites: all go through the shared transform ----
 def test_marker_sites_use_shared_projection():
     body = _living_map_body()
     assert body.count("worldToScreen(locationToWorld(l), cardW, cardH)") == 2, (
         "both marker sites (house span + POI anchor) must use the projection"
     )
-    assert body.count("style: `left:${pos.x}%; top:${pos.y}%`") == 3, (
-        "house, POI and night-light marker styles must read the projected pos"
+    projected_style = "`left:${pos.x}%; top:${pos.y}%`"
+    assert body.count(projected_style) == 4, (
+        "house, POI, night-light and group symbol styles must read the projected pos"
     )
+    assert body.count(f"style: {projected_style}") == 3
+    assert (
+        "const pos = worldToScreen(locationToWorld(g.parent), cardW, cardH);\n"
+        f"      const style = {projected_style};\n"
+        '      return el("button", {\n'
+        '        class: "anchor map-group-anchor",\n'
+        "        style,"
+    ) in body, "group symbol must use the shared projection of its parent"
     assert "left:${l.x}%; top:${l.y}%" not in body, (
         "raw /locations percentages must not position markers anymore"
     )

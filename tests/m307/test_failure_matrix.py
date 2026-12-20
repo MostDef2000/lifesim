@@ -237,6 +237,7 @@ SCENARIOS = [
         "responses": _busy_responses(),
         "driver": (
             "await __settle(); "
+            "__clickButton('Осмотреть окрестности'); await __settle(); "
             "__clickButton('Магазин'); await __settle(); "
             "__clickButton('Пойти сюда'); await __settle(); "
             "const rejected = __facts(); "
@@ -261,6 +262,7 @@ SCENARIOS = [
         "responses": _offline_responses(),
         "driver": (
             "await __settle(); "
+            "__clickButton('Осмотреть окрестности'); await __settle(); "
             "__clickButton('Магазин'); await __settle(); "
             "__clickButton('Пойти сюда'); await __settle(); "
             "const failed = __facts(); "
@@ -284,6 +286,7 @@ SCENARIOS = [
         "responses": _autonomous_responses(),
         "driver": (
             "await __settle(); "
+            "__clickButton('Осмотреть окрестности'); await __settle(); "
             "__clickButton('Магазин'); await __settle(); "
             "__clickButton('Пойти сюда'); await __settle(); "
             "const gated = __facts(); "

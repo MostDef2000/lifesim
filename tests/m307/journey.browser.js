@@ -466,6 +466,7 @@ async (page) => {
     results.push(check("caseJourneySixSteps/" + exp.label + "/s1-world-shell", s1.hasWorldShell, ".world-shell " + (s1.hasWorldShell ? "found" : "MISSING")));
     results.push(overflowChecks("caseJourneySixSteps/" + exp.label + "/s1", s1));
     // Stage 2: select POI 2, preview the remote place, return to World.
+    await page.getByRole("button", { name: "Осмотреть окрестности", exact: true }).click();
     await page.locator("button", { hasText: "Магазин" }).first().click();
     await page.waitForFunction(() => !!document.querySelector(".poi-card"), undefined, { timeout: 8000 });
     await page.locator("a", { hasText: "Посмотреть место" }).first().click();
@@ -644,6 +645,7 @@ async (page) => {
   async function caseStateBusy(exp) {
     if (MODE === "fixture") { moveResponse = { status: "busy_409" }; }
     await gotoHash("#/world", ".world-shell", exp);
+    await page.getByRole("button", { name: "Осмотреть окрестности", exact: true }).click();
     await page.locator("button", { hasText: "Магазин" }).first().click();
     await page.waitForFunction(() => !!document.querySelector(".poi-card"), undefined, { timeout: 8000 });
     await page.locator("button", { hasText: "Пойти сюда" }).first().click();
@@ -671,6 +673,7 @@ async (page) => {
   async function caseStateOffline(exp) {
     if (MODE === "fixture") { moveNetworkFail = true; }
     await gotoHash("#/world", ".world-shell", exp);
+    await page.getByRole("button", { name: "Осмотреть окрестности", exact: true }).click();
     await page.locator("button", { hasText: "Магазин" }).first().click();
     await page.waitForFunction(() => !!document.querySelector(".poi-card"), undefined, { timeout: 8000 });
     await page.locator("button", { hasText: "Пойти сюда" }).first().click();
@@ -705,6 +708,7 @@ async (page) => {
       await loadWorld();
     }
     await gotoHash("#/world", ".world-shell", exp);
+    await page.getByRole("button", { name: "Осмотреть окрестности", exact: true }).click();
     await page.locator("button", { hasText: "Магазин" }).first().click();
     await page.waitForFunction(() => !!document.querySelector(".poi-card"), undefined, { timeout: 8000 });
     const postsBefore = requests.filter((r) => r.method === "POST" && r.url.indexOf("/actions") >= 0).length;

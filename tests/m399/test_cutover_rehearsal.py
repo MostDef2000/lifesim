@@ -144,6 +144,7 @@ SCENARIOS = [
         "responses": _journey_presence(),
         "driver": _driver(
             "await __settle(); "
+            "__clickButton('Осмотреть окрестности'); await __settle(); "
             "__clickButton('Магазин'); await __settle(); "
             "__clickButton('Пойти сюда'); await __settle(); "
             "__advance(10000); await __settle(); "

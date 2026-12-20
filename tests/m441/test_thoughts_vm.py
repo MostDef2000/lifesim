@@ -287,7 +287,7 @@ def test_flag_off_legacy_and_flag_on_join_offers(results):
     for i, stage in enumerate(("first", "second", "third", "capped")):
         snap = r[stage]
         assert requests(snap, WISHES) == [["GET", LOAD, None]]
-        assert snap["count"] == 1 and snap["marker"] and snap["anchored"]
+        assert snap["count"] == 1 and snap["marker"] and snap["hud"]
         assert "Лишняя мысль" not in snap["text"]
         if i < 3:
             assert f"{i + 1} из 3" in snap["text"]

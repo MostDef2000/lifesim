@@ -235,7 +235,7 @@ def _bubble_text(text):
     return f"document.querySelector({BUBBLE!r})?.innerText.includes({json.dumps(text)})"
 
 
-def _visible_bubble(page, *, anchored):
+def _visible_bubble(page, *, anchored, hud_with_marker=False):
     assert page.js(f"""(() => {{
       const all = document.querySelectorAll('.thoughts-bubble');
       const bubble = document.querySelector({BUBBLE!r});
@@ -249,7 +249,8 @@ def _visible_bubble(page, *, anchored):
         ({str(anchored).lower()}
           ? marker?.contains(bubble) && card && bounds.left >= card.left &&
             bounds.right <= card.right && getComputedStyle(bubble).position === 'absolute'
-          : !marker && getComputedStyle(bubble).position === 'fixed');
+          : ({str(hud_with_marker).lower()} || !marker) &&
+            getComputedStyle(bubble).position === 'fixed');
     }})()"""), "expected one visible marker bubble or fixed HUD, never a topbar duplicate"
 
 
@@ -299,7 +300,7 @@ def test_marker_offers_and_hide_across_poll(open_page, width, height):
     _offer_is(page, OFFER["source_text"])
     # Dismiss the first-run help through its real button so it cannot cover the card.
     _press(page, "Я освоился", "body")
-    _visible_bubble(page, anchored=True)
+    _visible_bubble(page, anchored=False, hud_with_marker=True)
     _motion_and_layout(page, width, "marker")
     assert not (small := _undersized_targets(page)), small
     assert page.js(_bubble_text("Хочется пить"))
@@ -417,7 +418,7 @@ def test_reconnect_and_heartbeat_do_not_reload_thoughts(open_page):
     assert (method, path, body["authority_epoch"]) == ("POST", HEARTBEAT, 7)
     assert _calls(page, WISHES) == [["GET", LOAD, None]]
     _offer_is(page, OFFER["source_text"])
-    _visible_bubble(page, anchored=True)
+    _visible_bubble(page, anchored=False, hud_with_marker=True)
     assert page.errors_since() == []
 
 
