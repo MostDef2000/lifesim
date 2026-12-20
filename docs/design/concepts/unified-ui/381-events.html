@@ -1,0 +1,1191 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#381 · События — журнал острова · интерактивный handoff</title>
+<style>
+  :root {
+    --bg: #F3ECDF;
+    --panel: #FFF9EF;
+    --ink: #30271F;
+    --dim: #69594C;
+    --accent: #86551E;
+    --accent-hover: #6E4519;
+    --success: #42613E;
+    --warning: #805316;
+    --critical: #A13D32;
+    --border: rgba(48, 39, 31, 0.14);
+    --line: rgba(48, 39, 31, 0.12);
+    --focus: rgba(134, 85, 30, 0.45);
+    --warm: rgba(134, 85, 30, 0.12);
+    --shadow-panel: 0 12px 32px rgba(48, 39, 31, 0.16), 0 2px 8px rgba(48, 39, 31, 0.10);
+    --shadow-soft: 0 2px 8px rgba(48, 39, 31, 0.14);
+    --r-panel: 12px;
+    --r-control: 8px;
+    --s1: 4px;
+    --s2: 8px;
+    --s3: 12px;
+    --s4: 20px;
+    --s5: 28px;
+    --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: Georgia, "Times New Roman", serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font-body); }
+  h1, h2, h3, h4 { margin: 0; font-family: var(--font-head); font-weight: 400; line-height: 1.18; }
+  h1 { font-size: clamp(30px, 4vw, 44px); text-wrap: balance; }
+  h2 { font-size: 30px; }
+  h3 { font-size: 22px; }
+  h4 { font-size: 17px; font-family: var(--font-body); font-weight: 700; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--warm); font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button {
+    min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: inherit; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); background: var(--warm); }
+  button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--focus); outline-offset: 2px;
+  }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button:disabled:hover { border-color: var(--border); background: var(--panel); }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button[aria-pressed="true"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .concept-flag {
+    display: flex; flex-wrap: wrap; gap: 8px 12px;
+    align-items: center; justify-content: center; padding: 8px 16px;
+    border-bottom: 1px solid rgba(161, 61, 50, 0.32); background: #F8E8DC; color: #6B2A22;
+    font-size: 13px; line-height: 1.35; text-align: center;
+  }
+  .concept-flag strong { letter-spacing: 0.02em; }
+
+  .sheet { width: min(1320px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+  .sheet-header { display: grid; gap: 20px; padding: 28px 0 24px; border-bottom: 1px solid var(--line); }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+  .lede { max-width: 84ch; color: var(--dim); font-size: 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 13px; }
+  .pill strong { color: var(--ink); font-weight: 600; }
+  .note { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 14px; }
+  .note strong { color: var(--ink); }
+  .note-critical { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .note-success { border-left-color: var(--success); background: rgba(66, 97, 62, 0.08); }
+  .note-warning { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+  .note a { color: var(--accent); }
+
+  .toolbar {
+    display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; justify-content: space-between; margin: 20px 0; padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
+  .toolbar-label { color: var(--dim); font-size: 13px; }
+  .toolbar button { max-width: 100%; padding: 8px 14px; font-size: 14px; overflow-wrap: anywhere; }
+
+  .section { display: grid; gap: 12px; margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .section-head { display: grid; gap: 8px; max-width: 88ch; }
+  .section-head p { color: var(--dim); }
+  .section h3 { margin-top: 8px; }
+
+  .viewport-stage { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; width: 100%; overflow: auto; padding: 4px 0 8px; --scale: 1; }
+  .viewport-stage[data-view="desktop"] .frame-mobile,
+  .viewport-stage[data-view="mobile"] .frame-desktop { display: none; }
+  .viewport-stage[data-view="mobile"] { justify-content: center; }
+  .frame-wrap {
+    position: relative; flex: 0 0 auto; width: calc(var(--fw) * var(--scale)); height: calc(var(--fh) * var(--scale) + 22px);
+    overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--bg); box-shadow: var(--shadow-panel);
+  }
+  .frame-wrap.frame-desktop { --fw: 1440px; --fh: 900px; }
+  .frame-wrap.frame-mobile { --fw: 390px; --fh: 844px; }
+  .frame { width: var(--fw); height: var(--fh); overflow: hidden; transform: scale(var(--scale)); transform-origin: top left; background: var(--bg); }
+  .frame-slot { width: 100%; height: 100%; }
+  .frame-label { position: static; display: block; height: 22px; line-height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; pointer-events: none; }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .rule-card { display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .rule-card h3 { font-size: 20px; }
+  .rule-card ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; }
+  .rule-card .mini { color: var(--dim); font-size: 13px; }
+  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border); color: var(--dim); background: var(--bg); }
+  .tag-ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.1); }
+  .tag-bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .tag-warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; background: var(--panel); border-radius: var(--r-panel); overflow: hidden; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+  th { font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+  td code { white-space: normal; }
+
+  .flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .flow-step { display: grid; grid-template-columns: 32px 1fr; gap: 10px; align-content: start; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .flow-step[aria-current="step"] { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(134, 85, 30, 0.18); }
+  .flow-num { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--warm); color: var(--accent); font-weight: 700; }
+  .flow-body { display: grid; gap: 4px; }
+  .flow-body b { font-size: 15px; }
+  .flow-body > span { color: var(--dim); font-size: 13px; }
+  .flow-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .flow-actions button { min-height: 44px; padding: 6px 12px; font-size: 13px; }
+
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .footer { display: grid; gap: 6px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+  .footer strong { color: var(--ink); }
+
+  /* =====================================================================
+     Simulated game shell inside the fixed frames (#364 semantics).
+     Desktop: brand + 9-item rail; mobile: context header + 9-item dock.
+     ===================================================================== */
+  .app { width: 100%; height: 100%; display: grid; grid-template-columns: 270px minmax(0, 1fr); grid-template-rows: 88px minmax(0, 1fr); background: var(--bg); color: var(--ink); overflow: hidden; }
+  .app a { color: var(--accent); }
+  .app .brand { grid-column: 1; grid-row: 1; display: grid; align-content: center; gap: 2px; padding: 0 20px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .brand b { font-family: var(--font-head); font-size: 24px; font-weight: 400; }
+  .app .brand span { color: var(--dim); font-size: 11px; }
+  .app .top { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .ctx { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .app .avatar { display: grid; place-items: center; flex: 0 0 auto; width: 44px; height: 44px; border-radius: 50%; background: var(--warm); color: var(--accent); font-size: 13px; font-weight: 700; }
+  .app .who { display: grid; line-height: 1.25; min-width: 0; }
+  .app .who b { font-size: 15px; }
+  .app .who span { color: var(--dim); font-size: 12px; }
+  .app .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; justify-content: flex-end; }
+  .app .meta span { padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; color: var(--dim); background: var(--bg); white-space: nowrap; }
+  .app .meta .hud { color: var(--accent); border-color: rgba(134, 85, 30, 0.35); background: var(--warm); }
+  .app .meta .hud.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.08); }
+  .app .meta .hud.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.08); }
+  .app .rail { grid-column: 1; grid-row: 2; display: grid; align-content: start; gap: 2px; padding: 10px; border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
+  .app .rail button { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--dim); font: inherit; font-size: 14px; text-align: left; }
+  .app .rail button:hover { background: var(--warm); }
+  .app .rail button[aria-current="page"] { background: var(--warm); color: var(--accent); font-weight: 700; box-shadow: inset 3px 0 0 var(--accent); }
+  .app .rail .ico { width: 22px; text-align: center; font-size: 16px; }
+  .app .main { grid-column: 2; grid-row: 2; min-width: 0; overflow: auto; display: grid; gap: 12px; align-content: start; padding: 16px 24px 24px; scrollbar-width: thin; scrollbar-color: rgba(48, 39, 31, 0.28) transparent; }
+  .app .main::-webkit-scrollbar { width: 8px; }
+  .app .main::-webkit-scrollbar-thumb { background: rgba(48, 39, 31, 0.24); border-radius: 999px; }
+  .app .dock { display: none; }
+  .app button { min-height: 44px; }
+
+  .app.m { grid-template-columns: 1fr; grid-template-rows: 84px minmax(0, 1fr) 96px; }
+  .app.m .brand, .app.m .rail { display: none; }
+  .app.m .top { grid-column: 1; grid-row: 1; padding: 8px 14px; border-right: 0; }
+  .app.m .avatar { width: 38px; height: 38px; font-size: 12px; }
+  .app.m .who b { font-size: 14px; }
+  .app.m .who span { font-size: 11px; }
+  .app.m .meta { display: none; }
+  .app.m .main { grid-column: 1; grid-row: 2; padding: 10px 12px 14px; gap: 8px; }
+  .app.m .dock { grid-column: 1; grid-row: 3; display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); align-items: center; padding: 4px 6px; border-top: 1px solid var(--line); background: var(--panel); }
+  .app.m .dock button { grid-column: span 2; display: grid; justify-items: center; gap: 2px; min-height: 44px; padding: 2px; border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 11px; line-height: 1.05; text-align: center; white-space: nowrap; hyphens: none; }
+  .app.m .dock button:nth-child(6) { grid-column: 2 / span 2; }
+  .app.m .dock button span:last-child { white-space: nowrap; hyphens: none; }
+  .app.m .dock button:hover { background: var(--warm); }
+  .app.m .dock button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+  .app.m .dock .ico { font-size: 15px; }
+
+  /* Narrow-frame containment: grid children shrink, long labels wrap. */
+  .app .panel > *, .app .ev > *, .app .detail > * { min-width: 0; }
+  .app .chip, .app .badge, .app .kv dd, .app .micro, .app .ev-body span, .app .absence { overflow-wrap: anywhere; }
+
+  /* ---------- route head / HUD ---------- */
+  .app .route-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 4px 12px; }
+  .app .route-head h2 { font-size: 30px; }
+  .app .route-head p { color: var(--dim); font-size: 12px; }
+  .app .route-head .badge { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 11px; white-space: nowrap; }
+  .app .eyebrow { font-size: 11px; letter-spacing: 0.08em; }
+
+  .app .hud-row { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; color: var(--dim); font-size: 11px; }
+  .app .hud-row .hchip { padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); white-space: nowrap; }
+  .app .hud-row .hchip b { color: var(--ink); font-weight: 600; }
+  .app .hud-row .hchip.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); }
+  .app .hud-row .hchip.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); }
+
+  /* ---------- panels ---------- */
+  .app .panel { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); box-shadow: var(--shadow-soft); }
+  .app .panel h3 { font-size: 20px; }
+  .app .panel > h4 { margin: 0 0 8px; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+  .app .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+  .app .panel-head h4 { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+
+  .app .chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--dim); font-size: 11px; line-height: 1.5; white-space: nowrap; }
+  .app .chip.ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.08); }
+  .app .chip.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+  .app .chip.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .app .chip.accent { color: var(--accent); border-color: rgba(134, 85, 30, 0.4); background: var(--warm); }
+  .app .chip .dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+  /* ---------- current / absence ---------- */
+  .app .now { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 8px 10px; border: 1px solid rgba(134, 85, 30, 0.5); border-radius: 10px; background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); font-size: 12px; }
+  .app .now-chip { padding: 2px 8px; border-radius: 999px; background: var(--warm); color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: 0.05em; }
+  .app .now-note { color: var(--dim); font-size: 11px; }
+  .app .now .btn { margin-left: auto; }
+  .app.m .now .btn { margin-left: 0; }
+  .app .absence { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 6px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; }
+  .app .absence b { color: var(--ink); }
+
+  /* ---------- journal ---------- */
+  .app .journal-grid { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 12px; align-items: start; }
+  .app.m .journal-grid { grid-template-columns: 1fr; gap: 8px; }
+  .app .journal-list { display: grid; gap: 6px; }
+  .app .feed-day { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px; color: var(--dim); font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+  .app .ev { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 4px 8px; align-items: start; width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+  .app .ev:hover { border-color: var(--accent); background: var(--warm); }
+  .app .ev.is-selected { border-color: rgba(134, 85, 30, 0.55); background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+  .app .ev-time { color: var(--accent); font-size: 11px; font-variant-numeric: tabular-nums; padding-top: 1px; }
+  .app .ev-body { display: grid; gap: 1px; min-width: 0; }
+  .app .ev-body b { font-size: 13px; line-height: 1.3; }
+  .app .ev-body span { color: var(--dim); font-size: 11px; line-height: 1.35; }
+  .app .ev-tags { grid-column: 2; display: flex; flex-wrap: wrap; gap: 4px; }
+  .app .ev-tags .chip { white-space: normal; }
+
+  .app .detail { display: grid; gap: 8px; }
+  .app .detail-title { display: grid; gap: 1px; }
+  .app .detail-title b { font-size: 16px; line-height: 1.3; }
+  .app .detail-title span { color: var(--dim); font-size: 11px; }
+  .app .detail .kv { grid-template-columns: 92px minmax(0, 1fr); font-size: 12px; }
+  .app .detail .links { display: flex; flex-wrap: wrap; gap: 6px; }
+  .app .linked { padding: 6px 8px; border: 1px dashed var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .linked b { color: var(--ink); }
+
+  .app .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; margin: 0; font-size: 11px; }
+  .app .kv dt { color: var(--dim); }
+  .app .kv dd { margin: 0; }
+
+  .app .empty-line { padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .empty-line b { color: var(--ink); }
+
+  /* ---------- skeleton ---------- */
+  .app .sk { display: grid; gap: 8px; }
+  .app .sk-row { display: grid; gap: 6px; padding: 10px; border: 1px dashed var(--border); border-radius: 10px; }
+  .app .sk-bar { height: 9px; border-radius: 999px; background: rgba(48, 39, 31, 0.12); }
+  .app .sk-bar.w40 { width: 40%; }
+  .app .sk-bar.w60 { width: 60%; }
+  .app .sk-bar.w80 { width: 80%; }
+
+  /* ---------- status / buttons / misc ---------- */
+  .app .status-line { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .status-line:empty { display: none; }
+  .app .status-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .status-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+  .app .status-line.warn { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); color: var(--warning); }
+
+  .app .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; text-align: center; text-decoration: none; }
+  .app .btn:hover { border-color: var(--accent); background: var(--warm); }
+  .app .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
+  .app .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .app .btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+  .app .btn[aria-disabled="true"]:hover { border-color: var(--border); background: var(--panel); }
+
+  .app .micro { margin: 0; color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .micro strong { color: var(--ink); }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+  @media (max-width: 720px) {
+    table, thead, tbody, tr, th, td { display: block; width: 100%; }
+    thead { display: none; }
+    tr { margin-bottom: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
+    td { border-bottom: 0; padding: 4px 6px; }
+    td::before { content: attr(data-label) ": "; color: var(--dim); font-weight: 700; }
+  }
+</style>
+</head>
+<body>
+<div class="concept-flag" role="note">
+  <strong>ДИЗАЙН-МАКЕТ · #381 · НЕ PRODUCTION-КОД И НЕ ИГРОВОЙ ФАКТ</strong>
+  <span>ПРЕДВАРИТЕЛЬНЫЙ КОНЦЕПТ, НЕ УТВЕРЖДЁННЫЙ PRODUCTION-АССЕТ · §18/§27/§27.1 · приёмка владельцем отдельно</span>
+</div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div class="eyebrow">#381 · События · волна 4 · внутри игровой оболочки</div>
+    <h1>Один журнал острова: прошлое отдельно, настоящее отдельно</h1>
+    <p class="lede">
+      Экран <code>#/events</code> в общей оболочке «Тёплый вечер»: единственная полная лента событий
+      острова. Записи идут хронологически и помечены источником — подтверждённое действие игрока или
+      самостоятельное событие мира. Текущее состояние живёт в отдельном блоке «Сейчас», а запись
+      открывает связанное место или жителя только когда связь подтверждена. Сводка отсутствия
+      компактна и не становится второй лентой.
+    </p>
+    <div class="meta-row">
+      <span class="pill"><strong>Канон:</strong> §18, §27, §27.1</span>
+      <span class="pill"><strong>Компоненты:</strong> #363</span>
+      <span class="pill"><strong>Навигация:</strong> #364</span>
+      <span class="pill"><strong>Семантика:</strong> #396/#397</span>
+      <span class="pill"><strong>Атлас:</strong> #390</span>
+      <span class="pill"><strong>Сводка:</strong> #403</span>
+      <span class="pill"><strong>Борд v1:</strong> 381-events.svg · не изменяется</span>
+    </div>
+    <div class="note">
+      <strong>Граница артефакта.</strong> Это design handoff, не production-код и не игровой факт.
+      Макет не меняет симуляцию, API, БД, права, роли или другие экраны и не закрывает #381.
+      Времена, места, участники и события условны и иллюстративны. Концепт-борд v1
+      <code>381-events.svg</code> остаётся бордом, не редактируется и не заменяется этим файлом;
+      переключатели режимов из старых эскизов в этом handoff не воспроизводятся (#396/#397).
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Управление просмотром макета">
+    <div class="toolbar-group" data-group="view">
+      <span class="toolbar-label">Композиция:</span>
+      <button type="button" data-view="desktop" aria-pressed="false">Desktop 1440×900</button>
+      <button type="button" data-view="mobile" aria-pressed="false">Mobile 390×844</button>
+      <button type="button" data-view="both" aria-pressed="true">Оба рядом</button>
+    </div>
+    <div class="toolbar-group" data-group="state">
+      <span class="toolbar-label">Состояние:</span>
+      <button type="button" data-state="new" aria-pressed="true">Новые</button>
+      <button type="button" data-state="read" aria-pressed="false">Прочитанные</button>
+      <button type="button" data-state="empty" aria-pressed="false">Пусто</button>
+      <button type="button" data-state="loading" aria-pressed="false">Загрузка</button>
+      <button type="button" data-state="offline" aria-pressed="false">Нет связи</button>
+      <button type="button" data-state="error" aria-pressed="false">Ошибка</button>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" id="events-reset">Сбросить демо</button>
+    </div>
+  </div>
+
+  <p class="sr-only" aria-live="polite" data-announcer></p>
+
+  <section class="section" id="screen">
+    <div class="section-head">
+      <h2>Экран</h2>
+      <p>
+        Desktop 1440×900 и mobile 390×844 в одном листе, внутри оболочки #364: девять пунктов
+        навигации, «Мир» активен как родительский пункт подчинённого экрана <code>#/events</code>,
+        контекст героя и HUD в шапке. Тулбар переключает состояния журнала; кнопки внутри макета
+        имитируют ответ мира. Сеть, симуляция и модели не вызываются.
+      </p>
+    </div>
+    <div class="viewport-stage" data-view="both" id="viewport-stage">
+      <div class="frame-wrap frame-desktop">
+        <span class="frame-label">DESKTOP · 1440×900 · логический размер</span>
+        <div class="frame"><div class="frame-slot" data-frame="desktop"></div></div>
+      </div>
+      <div class="frame-wrap frame-mobile">
+        <span class="frame-label">MOBILE · 390×844</span>
+        <div class="frame"><div class="frame-slot" data-frame="mobile"></div></div>
+      </div>
+    </div>
+    <div class="note note-critical">
+      <strong>Главное правило.</strong> Журнал один: полная лента только здесь, а HUD мира показывает одну
+      компактную выдержку, не второй список. Записи журнала — прошлое; блок «Сейчас» — текущее состояние,
+      они не смешиваются. Источник записи подписан словами: «ваше действие» или «мир», без переключателя
+      режимов. Неизвестные поля честно «не уточнены», а связи открываются только когда подтверждены.
+    </div>
+  </section>
+
+  <section class="section" id="atlas">
+    <div class="section-head">
+      <h2>Кликабельный фрагмент для атласа #390</h2>
+      <p>
+        Открыть журнал → прочитать запись → открыть связанное место → открыть связанного жителя →
+        недоступная связь → вернуться к карте. Клик по шагу меняет состояние макета выше: это узлы
+        фрагмента для общего атласа, а не настоящий сервер и не перемещение героя.
+      </p>
+    </div>
+    <ol class="flow" aria-label="Сценарий экрана «События»">
+      <li class="flow-step" data-step="open">
+        <span class="flow-num" aria-hidden="true">1</span>
+        <div class="flow-body">
+          <b>Открыть журнал</b>
+          <span>Из «Мира»: одна лента, «Сейчас» отдельно, две новые записи.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="open">Показать журнал</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="read">
+        <span class="flow-num" aria-hidden="true">2</span>
+        <div class="flow-body">
+          <b>Прочитать запись</b>
+          <span>Запись открыта, отмечена прочитанной; прошлое не становится текущим.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="read">Прочитать</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="place">
+        <span class="flow-num" aria-hidden="true">3</span>
+        <div class="flow-body">
+          <b>Открыть связанное место</b>
+          <span>Только при подтверждённой связи; иначе кнопка недоступна с причиной.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="place">К месту</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="person">
+        <span class="flow-num" aria-hidden="true">4</span>
+        <div class="flow-body">
+          <b>Открыть связанного жителя</b>
+          <span>Участник подтверждён — переход доступен; иначе «участники не уточнены».</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="person">К жителю</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="offline">
+        <span class="flow-num" aria-hidden="true">5</span>
+        <div class="flow-body">
+          <b>Связь недоступна</b>
+          <span>Последние подтверждённые записи с честной датой, без новых обещаний.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="offline">Нет связи</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="return">
+        <span class="flow-num" aria-hidden="true">6</span>
+        <div class="flow-body">
+          <b>Вернуться к карте</b>
+          <span>Мир открыт; журнал не изменён и не дублируется.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="return">К карте</button>
+          </div>
+        </div>
+      </li>
+    </ol>
+    <div class="note note-warning">
+      <strong>Граница фрагмента.</strong> Фрагмент не меняет мир и не двигает героя: переход только
+      открывает контекст. Связанные фрагменты:
+      <a href="360-event-history.html">360-event-history.html</a> ·
+      <a href="403-return.html">#403 возвращение</a> ·
+      <a href="394-place.html">#394 место</a> ·
+      <a href="374-people.html">#374 люди</a> ·
+      <a href="364-navigation.html">#364 навигация</a> ·
+      <a href="363-component-sheet.html">#363 компоненты</a> ·
+      статический борд <a href="381-events.svg">381-events.svg</a>.
+    </div>
+  </section>
+
+  <section class="section" id="matrix">
+    <div class="section-head">
+      <h2>Матрица состояний</h2>
+      <p>Шесть состояний из issue #381 и честные ответы макета. Пустота и разрыв не заполняются выдуманными записями.</p>
+    </div>
+    <table>
+      <thead><tr><th>Состояние</th><th>Что видит игрок</th><th>Что можно</th><th>Честный выход</th></tr></thead>
+      <tbody>
+        <tr>
+          <td data-label="Состояние">Новые (<code>new</code>)</td>
+          <td data-label="Что видит игрок">лента с метками «новое» у непрочитанных записей; счётчик новых; «Сейчас» отдельно</td>
+          <td data-label="Что можно">прочитать запись, открыть место/жителя если связь есть, выйти к карте</td>
+          <td data-label="Выход">→ прочитанные; новые не выдумываются</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Прочитанные (<code>read</code>)</td>
+          <td data-label="Что видит игрок">те же записи с меткой «прочитано»; счётчик новых пуст</td>
+          <td data-label="Что можно">открыть запись, связанное место или жителя, вернуться</td>
+          <td data-label="Выход">→ новые появятся только от мира</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Пусто (<code>empty</code>)</td>
+          <td data-label="Что видит игрок">«Событий пока нет»; никаких выдуманных записей и обещаний</td>
+          <td data-label="Что можно">«К карте»; журнал остаётся пустым честно</td>
+          <td data-label="Выход">→ запись появится только после подтверждённого события</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Загрузка (<code>loading</code>)</td>
+          <td data-label="Что видит игрок">скелетон строк и «Загружаются записи журнала…»; содержимое не подменяется</td>
+          <td data-label="Что можно">ждать; управление остаётся доступным</td>
+          <td data-label="Выход">→ новые / пусто / ошибка</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Недоступная связь (<code>offline</code>)</td>
+          <td data-label="Что видит игрок">«Связь с миром недоступна»; только последние подтверждённые записи до 08:00 — список, деталь и сводка по срезу</td>
+          <td data-label="Что можно">читать прошлое, повторить, вернуться к карте</td>
+          <td data-label="Выход">→ свежие данные после ответа мира; без ответа остаётся честная дата</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Ошибка (<code>error</code>)</td>
+          <td data-label="Что видит игрок">«Не удалось загрузить журнал»; записи не подставляются</td>
+          <td data-label="Что можно">явная кнопка «Повторить загрузку»</td>
+          <td data-label="Выход">→ повторная загрузка или честная ошибка снова</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Переключатель режима</td>
+          <td data-label="Что видит игрок"><span class="tag tag-bad">отсутствует</span> никакой кнопки режима управления</td>
+          <td data-label="Что можно">источник записи показан чипом «ваше действие» / «мир»</td>
+          <td data-label="Выход">снят решением #396/#397</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Что показывает запись, а что нет</h3>
+    <table>
+      <thead><tr><th>Поле</th><th>Если известно</th><th>Если неизвестно</th><th>Чего макет не делает</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Поле">Время</td><td data-label="Если известно">день и время записи, табличными цифрами</td><td data-label="Если неизвестно">запись без времени не выдумывает его</td><td data-label="Не делает">не подставляет текущее время в прошлую запись</td></tr>
+        <tr><td data-label="Поле">Место</td><td data-label="Если известно">подтверждённое место и кнопка «Открыть место»</td><td data-label="Если неизвестно">«место не уточнено», кнопка недоступна с причиной</td><td data-label="Не делает">не угадывает место по типу события</td></tr>
+        <tr><td data-label="Поле">Участники</td><td data-label="Если известно">подтверждённые участники и кнопка «Открыть жителя»</td><td data-label="Если неизвестно">«участники не уточнены»</td><td data-label="Не делает">не придумывает жителей и скрытые связи</td></tr>
+        <tr><td data-label="Поле">Тип события</td><td data-label="Если известно">покупка, перемещение, работа, погода</td><td data-label="Если неизвестно">«тип не уточнён»</td><td data-label="Не делает">не вводит новые типы ради макета</td></tr>
+        <tr><td data-label="Поле">Детали</td><td data-label="Если известно">только подтверждённые детали</td><td data-label="Если неизвестно">«детали не уточнены»</td><td data-label="Не делает">не придумывает предмет, цену, последствия</td></tr>
+        <tr><td data-label="Поле">Источник</td><td data-label="Если известно">«ваше действие» или «мир» словами</td><td data-label="Если неизвестно">«источник не уточнён»</td><td data-label="Не делает">не вводит режим управления; это подпись записи</td></tr>
+        <tr><td data-label="Поле">Связь с миром</td><td data-label="Если известно">кнопки места/жителя ведут в контекст</td><td data-label="Если неизвестно">кнопка отключена, причина рядом</td><td data-label="Не делает">не двигает героя и не меняет журнал</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Механика #396 в этом экране</h3>
+    <table>
+      <thead><tr><th>Правило</th><th>Как показано</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Правило">Один журнал</td><td data-label="Как показано">полная лента только на <code>#/events</code>; HUD показывает одну выдержку «последнее: покупка · 08:05»; сводка #403 не повторяется</td></tr>
+        <tr><td data-label="Правило">Компактная сводка отсутствия</td><td data-label="Как показано">одна строка: период отсутствия 04:43–08:03 + committed-события периода; не вторая лента</td></tr>
+        <tr><td data-label="Правило">Прошлое против текущего</td><td data-label="Как показано">блок «Сейчас» отдельно от записей; запись подписана «прошлое, не текущее состояние»</td></tr>
+        <tr><td data-label="Правило">Действие игрока против автономного</td><td data-label="Как показано">чип источника на записи: «ваше действие» / «мир»; без переключателя режимов</td></tr>
+        <tr><td data-label="Правило">Без токенов режимов</td><td data-label="Как показано">в кадре нет AUTONOMOUS / GUIDED / DIRECT и никакого селектора режима</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="components">
+    <div class="section-head">
+      <h2>Использование компонентов #363</h2>
+      <p>Каждый элемент опирается на токены и правила из <code>363-design-tokens.md</code>, без новой палитры.</p>
+    </div>
+    <table>
+      <thead><tr><th>Компонент</th><th>Где в макете</th><th>Токены и правила #363</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Компонент">Оболочка игры</td><td data-label="Где">рейл из девяти пунктов (desktop), dock (mobile), шапка контекста и HUD</td><td data-label="Токены"><code>--game-bg</code>, <code>--game-panel</code>, <code>--game-border</code>; активный пункт <code>--game-warm</code> + <code>--game-accent</code>; цель ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Строка «Сейчас»</td><td data-label="Где">над журналом</td><td data-label="Токены">inset <code>--game-accent</code>, <code>--game-panel</code>; чип <code>--game-warm</code>; текст 12/11px</td></tr>
+        <tr><td data-label="Компонент">Сводка отсутствия</td><td data-label="Где">одна строка под «Сейчас»</td><td data-label="Токены">пунктир <code>--game-border</code>, 11px <code>--game-dim</code>; период и committed-события текстом</td></tr>
+        <tr><td data-label="Компонент">Запись журнала</td><td data-label="Где">хронологическая лента, сгруппированная по дням</td><td data-label="Токены"><code>--game-panel</code> / <code>--game-bg</code>, радиус 10; выбранная — <code>--game-warm</code> + inset <code>--game-accent</code>; время 11px tabular</td></tr>
+        <tr><td data-label="Компонент">Чип источника</td><td data-label="Где">на каждой записи: ваше действие / мир</td><td data-label="Токены">success для подтверждённого действия, нейтральный для мира; текст, не только цвет</td></tr>
+        <tr><td data-label="Компонент">Деталь записи</td><td data-label="Где">правая панель (desktop), первая на mobile</td><td data-label="Токены">пары «поле → значение» 12/11px; неизвестное — «не уточнено»</td></tr>
+        <tr><td data-label="Компонент">Скелетон загрузки</td><td data-label="Где">список и деталь в состоянии загрузки</td><td data-label="Токены">пунктир <code>--game-border</code>, полосы 12% <code>--game-ink</code>; без подмены текстом «готово»</td></tr>
+        <tr><td data-label="Компонент">Primary-кнопка</td><td data-label="Где">«Повторить загрузку», «К карте» в действиях</td><td data-label="Токены"><code>--game-accent</code>, текст <code>--game-panel</code>, hover <code>--game-accent-hover</code>; ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Secondary-кнопка / ссылка</td><td data-label="Где">«Открыть место», «Открыть жителя», шаги атласа</td><td data-label="Токены"><code>--game-panel</code>, <code>--game-border</code>; текст <code>--game-accent</code>; ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Focus ring</td><td data-label="Где">все кнопки, записи и ссылки</td><td data-label="Токены"><code>:focus-visible</code>, 2px <code>--game-focus</code>, offset 2</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      <strong>Только существующий язык.</strong> Палитра, типографика, радиусы и цели взяты из §27/§27.1
+      и #363; новых цветов нет. Времена, места, участники и события условны и подписаны как данные.
+    </div>
+  </section>
+
+  <section class="section" id="capabilities">
+    <div class="section-head">
+      <h2>Существующие возможности и границы</h2>
+      <p>Что уже есть как контекст, что предлагает макет и что он намеренно не делает.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Существует <span class="tag tag-ok">real</span></h3>
+        <ul>
+          <li>оболочка #364: девять пунктов навигации и общий контекст героя;</li>
+          <li>подчинённый маршрут <code>#/events</code> под пунктом «Мир»;</li>
+          <li>события мира и лента событий как подтверждённые данные;</li>
+          <li>история и текущее положение героя;</li>
+          <li>место и участники как подтверждённые данные или «не уточнено»;</li>
+          <li>контракт личности #397 как design input, без переключателя режимов.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Предлагает макет <span class="tag tag-warn">design</span></h3>
+        <ul>
+          <li>один журнал: прошлое отдельно от «Сейчас»;</li>
+          <li>хронологию по дням с временем и типом;</li>
+          <li>чип источника «ваше действие» / «мир»;</li>
+          <li>связанное место и жителя, когда связь подтверждена;</li>
+          <li>компактную сводку отсутствия без второй ленты;</li>
+          <li>шесть честных состояний и кликабельный фрагмент атласа.</li>
+          <li class="mini">Ничего из этого не заявлено как существующая функция.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не добавляется <span class="tag tag-bad">boundary</span></h3>
+        <ul>
+          <li>никаких переключателей режимов (#396/#397);</li>
+          <li>никаких выдуманных значений, участников или функций;</li>
+          <li>никакой второй ленты или повторного журнала в HUD;</li>
+          <li>никакого обещания наград или прогресса за отсутствие;</li>
+          <li>никакого перемещения героя из записи;</li>
+          <li>никакого production-кода, тестов, specs и других бордов.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Доступность <span class="tag">a11y</span></h3>
+        <ul>
+          <li>записи журнала — кнопки с <code>aria-pressed</code>; деталь — именованный регион;</li>
+          <li>все цели ≥ 44×44, включая чипы-кнопки;</li>
+          <li>видимый <code>:focus-visible</code> на кнопках и ссылках;</li>
+          <li>не меньше 11px для подписей, включая dock и чипы;</li>
+          <li>клавиатурный путь: журнал → запись → деталь → место/житель → возврат;</li>
+          <li>состояние не передаётся только цветом: текстовая метка рядом;</li>
+          <li><code>prefers-reduced-motion</code> отключает переходы; горизонтальной прокрутки нет.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-success">
+      <strong>Пример приёмки (Gherkin).</strong> Дано: в журнале есть непрочитанные записи.
+      Когда игрок открывает <code>#/events</code>, тогда видит одну ленту с метками «новое», а «Сейчас»
+      показано отдельно от записей. Когда игрок открывает запись, тогда она отмечена прочитанной,
+      а источник подписан «ваше действие» или «мир». Дано: у записи подтверждено место.
+      Когда игрок нажимает «Открыть место», тогда открывается контекст места, а герой не перемещается.
+      Дано: участник не подтверждён. Когда открыта запись, тогда видно «участники не уточнены»,
+      а кнопка жителя недоступна с причиной. Дано: связь с миром недоступна. Когда открыт журнал,
+      тогда показаны только записи до 08:00 с честным срезом и предупреждением.
+      Дано: игрок вернулся к карте. Когда открыт мир, тогда журнал не изменён и не продублирован.
+    </div>
+  </section>
+
+  <section class="section" id="handoff">
+    <div class="section-head">
+      <h2>Design handoff: что фиксирует макет и что реализует production</h2>
+      <p>Утверждение дизайна не равно приёмке реализации и не закрывает issue.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Этот handoff фиксирует <span class="tag tag-ok">design</span></h3>
+        <ul>
+          <li>композицию desktop 1440×900 и mobile 390×844 в оболочке #364;</li>
+          <li>один журнал и отдельный блок текущего состояния;</li>
+          <li>хронологию по дням с временем, типом и источником;</li>
+          <li>связи с местом и жителем только при подтверждении;</li>
+          <li>компактную сводку отсутствия без второй ленты;</li>
+          <li>границы: 44×44, видимый focus, 11px-пол, reduced motion.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Production реализует отдельно <span class="tag tag-warn">impl</span></h3>
+        <ul>
+          <li>чтение committed-событий по курсору #397 и честный разрыв;</li>
+          <li>период отсутствия и сводку отсутствия без офлайн-симуляции;</li>
+          <li>подписи источника записи из подтверждённых данных;</li>
+          <li>связи с местом и участником по подтверждённым идентификаторам;</li>
+          <li>состояния загрузки, пустоты, недоступной связи и ошибки;</li>
+          <li>тесты, keyboard/focus и a11y-проверку в браузере на реальных данных.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не в этом артефакте <span class="tag tag-bad">scope</span></h3>
+        <ul>
+          <li>production-код, backend, тесты и specs;</li>
+          <li>изменение <code>381-events.svg</code> и других бордов;</li>
+          <li>README каталога вне строк #360/#381;</li>
+          <li>новые события, типы, участники или значения;</li>
+          <li>переключатель режимов и любые его состояния;</li>
+          <li>визуальная приёмка владельцем и закрытие #381.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Отношение к #403 <span class="tag">summary</span></h3>
+        <ul>
+          <li>#403 даёт короткую сводку возвращения, а не второй журнал;</li>
+          <li>здесь только строка периода и committed-событий;</li>
+          <li>полная история остаётся в этом журнале;</li>
+          <li>HUD мира даёт одну выдержку, не список;</li>
+          <li>переход между ними ничего не запускает.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-warning">
+      <strong>Отношение к #390.</strong> Фрагмент атласа выше даёт узлы и переходы, но не является
+      полным атласом. #390 потребляет ветку «Журнал → запись → место/житель → возврат» как одну из
+      ветвей и не переопределяет её.
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span><strong>#381 · События.</strong> Интерактивный design handoff, не production-ассет и не игровой факт. Приёмка владельцем и реализация — отдельные шаги.</span>
+    <span>Источники: docs/VISUAL-BIBLE.md §18, §27, §27.1; #363 токены и компоненты; #364 навигация; #396/#397 семантика; #403 сводка возвращения; #360 визуальная история; #390 атлас; issue #381; 381-events.svg; README каталога.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  function slice(list) { return Array.prototype.slice.call(list); }
+
+  var stage = document.getElementById("viewport-stage");
+  var viewButtons = slice(document.querySelectorAll("button[data-view]"));
+  var stateButtons = slice(document.querySelectorAll("button[data-state]"));
+  var announcer = document.querySelector("[data-announcer]");
+
+  var NAV = [
+    ["Мир", "◎"], ["Чат", "✉"], ["Люди", "☺"], ["Инвентарь", "▣"], ["Рынок", "◇"],
+    ["Дела", "✎"], ["Цель", "⚑"], ["Профиль", "☰"], ["Образ", "◧"]
+  ];
+
+  /* Условные записи: иллюстративные данные, не игровые факты. at = день+время для среза офлайна. */
+  var EVENTS = [
+    { id: "purchase", day: "День 17", time: "08:05", at: "170805", type: "покупка", title: "Покупка завершена",
+      place: "Магазин", people: "Алиса Морозова · герой", source: "player",
+      details: "Покупка и выход из магазина; предмет и цена не уточнены.", placeLink: true, personLink: true, isNew: true },
+    { id: "exit", day: "День 17", time: "08:05", at: "170805", type: "перемещение", title: "Выход из магазина",
+      place: "Магазин · выход", people: "Алиса Морозова · герой", source: "player",
+      details: "Подтверждённый выход; новое место не уточнено.", placeLink: true, personLink: true, isNew: true },
+    { id: "work", day: "День 17", time: "08:00", at: "170800", type: "работа", title: "Работа завершена",
+      place: "Мастерская", people: "не уточнены", source: "world",
+      details: "Событие мира; участники и результат не уточнены.", placeLink: true, personLink: false, isNew: false },
+    { id: "weather", day: "День 16", time: "17:10", at: "161710", type: "погода", title: "Погода ухудшилась: дождь",
+      place: "Остров", people: "не уточнены", source: "world",
+      details: "Наблюдение мира; значения не уточнены.", placeLink: false, personLink: false, isNew: false }
+  ];
+
+  /* Офлайн показывает только записи не позже День 17 · 08:00. */
+  var OFFLINE_CUTOFF = "170800";
+
+  var S = { view: "both", state: "new", selected: "purchase", flowStep: "open", read: {}, linked: null, returned: false, flash: "", flashKind: "status" };
+
+  var STATE_LABEL = { "new": "новые", read: "прочитанные", empty: "пусто", loading: "загрузка", offline: "нет связи", error: "ошибка" };
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function narrow() { return window.matchMedia("(max-width: 720px)").matches; }
+
+  function fitFrames() {
+    var view = stage.getAttribute("data-view") || "both";
+    var available = Math.max(240, stage.clientWidth - 4) - (view === "both" ? 20 : 0);
+    var total = view === "desktop" ? 1440 : view === "mobile" ? 390 : 1440 + 390;
+    stage.style.setProperty("--scale", String(Math.max(0.2, Math.min(1, available / total))));
+  }
+
+  function eventById(id) {
+    for (var i = 0; i < EVENTS.length; i++) if (EVENTS[i].id === id) return EVENTS[i];
+    return null;
+  }
+
+  function offlineVisible(e) { return !!e && e.at <= OFFLINE_CUTOFF; }
+
+  function visibleEvents() {
+    return S.state === "offline" ? EVENTS.filter(offlineVisible) : EVENTS;
+  }
+
+  function selectedEvent() {
+    var e = eventById(S.selected);
+    var list = visibleEvents();
+    return e && list.indexOf(e) >= 0 ? e : list[0] || EVENTS[0];
+  }
+
+  function isNew(e) { return e.isNew && !S.read[e.id]; }
+
+  function newCount() {
+    return EVENTS.filter(function (e) { return isNew(e); }).length;
+  }
+
+  function allRead() {
+    return EVENTS.every(function (e) { return !isNew(e); });
+  }
+
+  function sourceChip(e) {
+    return e.source === "player"
+      ? '<span class="chip ok"><span class="dot" aria-hidden="true"></span>ваше действие</span>'
+      : '<span class="chip"><span class="dot" aria-hidden="true"></span>мир · самостоятельно</span>';
+  }
+
+  /* ---------- оболочка ---------- */
+  function navHtml() {
+    return NAV.map(function (item) {
+      var current = item[0] === "Мир";
+      return '<button type="button" data-act="nav" data-nav="' + esc(item[0]) + '"' +
+        (current ? ' aria-current="page"' : "") + '>' +
+        '<span class="ico" aria-hidden="true">' + item[1] + '</span><span>' + esc(item[0]) + '</span></button>';
+    }).join("");
+  }
+
+  function ctxHtml() {
+    return '<div class="ctx">' +
+        '<span class="avatar" aria-hidden="true">АМ</span>' +
+        '<span class="who"><b>Алиса Морозова</b><span>Фермер · Дом · День 17 · 08:12</span></span>' +
+      '</div>' +
+      '<div class="meta">' +
+        '<span class="hud">+18°C · ясно</span><span>08:12</span><span>Мир · #/events</span><span>Рейнеке</span>' +
+      '</div>';
+  }
+
+  function headHtml(mobile) {
+    var badge = '<span class="badge">' + (mobile ? "390×844" : "1440×900") + ' · условный кадр</span>';
+    if (S.returned) {
+      return '<header class="route-head"><div>' +
+          '<div class="eyebrow">Мир · #/world</div>' +
+          '<h2>Мир</h2>' +
+          '<p>Текущая сцена · журнал не изменён</p>' +
+        '</div>' + badge + '</header>';
+    }
+    return '<header class="route-head"><div>' +
+        '<div class="eyebrow">Мир · #/events</div>' +
+        '<h2>Журнал острова</h2>' +
+        '<p>Один журнал · прошлое и настоящее · связи</p>' +
+      '</div>' + badge + '</header>';
+  }
+
+  function hudExcerpt() {
+    if (S.state === "loading") return '<span class="hchip">Журнал: <b>загружается</b></span>';
+    if (S.state === "error") return '<span class="hchip bad">Журнал: <b>недоступен</b></span>';
+    if (S.state === "empty") return '<span class="hchip">Журнал: <b>пусто</b></span>';
+    if (S.state === "offline") return '<span class="hchip warn">Журнал: <b>последнее до 08:00</b></span>';
+    return '<span class="hchip">Журнал: <b>последнее 08:05 · покупка</b></span>';
+  }
+
+  function hudRowHtml() {
+    return '<div class="hud-row" aria-label="HUD мира">' +
+      '<span class="hchip">День 17 · 08:12</span>' +
+      '<span class="hchip">+18°C · ясно</span>' +
+      '<span class="hchip">Дом</span>' +
+      hudExcerpt() +
+      '</div>';
+  }
+
+  function nowHtml() {
+    return '<section class="now" aria-label="Текущее состояние">' +
+      '<span class="now-chip">СЕЙЧАС</span>' +
+      '<span><b>Дом</b> · День 17 · 08:12 · +18°C · ясно</span>' +
+      '<span class="now-note">Текущее состояние отдельно от записей.</span>' +
+      '<button type="button" class="btn" data-act="to-map">К карте</button>' +
+    '</section>';
+  }
+
+  function absenceHtml() {
+    if (S.state === "loading") return '<div class="absence" aria-busy="true"><span>Период отсутствия загружается…</span></div>';
+    if (S.state === "error") return '<div class="absence"><span>Период отсутствия недоступен: журнал не загружен.</span></div>';
+    if (S.state === "empty") return '<div class="absence"><span>Периода отсутствия нет: событий за него не записано.</span></div>';
+    if (S.state === "offline") return '<div class="absence"><b>Отсутствие:</b> 04:43–08:00 · 1 committed-событие (работа завершена, 08:00) · данные до 08:00 · подробнее в #403, здесь не вторая лента</div>';
+    return '<div class="absence"><b>Отсутствие:</b> 04:43–08:03 · 1 committed-событие (работа завершена, 08:00) · подробнее в #403, здесь не вторая лента</div>';
+  }
+
+  function entryHtml(e) {
+    var selected = selectedEvent().id === e.id;
+    var tags = '<span class="chip">' + esc(e.type) + '</span>' + sourceChip(e);
+    if (isNew(e)) tags += '<span class="chip accent">новое</span>';
+    else if (S.state === "read") tags += '<span class="chip">прочитано</span>';
+    if (S.state === "offline") tags += '<span class="chip warn">последнее подтверждённое</span>';
+    return '<button type="button" class="ev' + (selected ? " is-selected" : "") + '" data-act="select-event" data-id="' + esc(e.id) + '" aria-pressed="' + (selected ? "true" : "false") + '">' +
+      '<span class="ev-time">' + esc(e.time) + '</span>' +
+      '<span class="ev-body"><b>' + esc(e.title) + '</b><span>' + esc(e.day) + ' · ' + esc(e.place) + ' · ' + esc(e.people) + '</span></span>' +
+      '<span class="ev-tags">' + tags + '</span>' +
+    '</button>';
+  }
+
+  function listHeadChip() {
+    if (S.state === "loading") return '<span class="chip">загрузка…</span>';
+    if (S.state === "error") return '<span class="chip bad"><span class="dot" aria-hidden="true"></span>ошибка</span>';
+    if (S.state === "empty") return '<span class="chip">записей нет</span>';
+    if (S.state === "offline") return '<span class="chip warn"><span class="dot" aria-hidden="true"></span>последние подтверждённые · до 08:00</span>';
+    if (S.state === "read" || allRead()) return '<span class="chip ok"><span class="dot" aria-hidden="true"></span>все прочитаны</span>';
+    return '<span class="chip accent"><span class="dot" aria-hidden="true"></span>новых: ' + newCount() + '</span>';
+  }
+
+  function skeletonHtml(rows) {
+    var one = '<div class="sk-row" aria-hidden="true"><span class="sk-bar w40"></span><span class="sk-bar w80"></span><span class="sk-bar w60"></span></div>';
+    var out = "";
+    for (var i = 0; i < rows; i++) out += one;
+    return out;
+  }
+
+  function listBody() {
+    if (S.state === "loading") {
+      return '<div class="sk" role="status" aria-busy="true"><span class="micro">Загружаются записи журнала…</span>' + skeletonHtml(3) + '</div>';
+    }
+    if (S.state === "error") {
+      return '<div class="empty-line"><b>Не удалось загрузить журнал.</b> Записи не подставляются.</div>' +
+        '<div class="links" style="margin-top:8px"><button type="button" class="btn primary" data-act="retry">Повторить загрузку</button></div>';
+    }
+    if (S.state === "empty") {
+      return '<div class="empty-line"><b>Событий пока нет.</b> Журнал не заполняется выдуманными записями; запись появится после подтверждённого события.</div>' +
+        '<div class="links" style="margin-top:8px"><button type="button" class="btn" data-act="to-map">К карте</button></div>';
+    }
+    var out = "";
+    if (S.state === "offline") {
+      out += '<div class="empty-line" style="margin-bottom:6px"><b>Связь с миром недоступна.</b> Показаны последние подтверждённые записи до 08:00; новые не обещаются.</div>' +
+        '<div class="links" style="margin-bottom:6px"><button type="button" class="btn primary" data-act="retry">Повторить связь</button></div>';
+    }
+    var days = [];
+    var events = visibleEvents();
+    events.forEach(function (e) { if (days.indexOf(e.day) < 0) days.push(e.day); });
+    days.forEach(function (day) {
+      out += '<div class="feed-day"><span>' + esc(day) + '</span><span>записи журнала</span></div>';
+      events.filter(function (e) { return e.day === day; }).forEach(function (e) { out += entryHtml(e); });
+    });
+    return out;
+  }
+
+  function linkedHtml() {
+    if (!S.linked) return "";
+    var e = selectedEvent();
+    if (S.linked === "place") return '<div class="linked"><b>Связь: место «' + esc(e.place) + '».</b> Переход в контекст места (#394) вне этого фрагмента; герой не перемещён.</div>';
+    return '<div class="linked"><b>Связь: житель «' + esc(e.people) + '».</b> Переход в контекст жителя (#374) вне этого фрагмента; журнал не изменён.</div>';
+  }
+
+  function detailBody() {
+    if (S.state === "loading") {
+      return '<div class="sk" aria-busy="true"><span class="sk-bar w60"></span><span class="sk-bar w80"></span><span class="sk-bar w40"></span></div><p class="micro">Деталь появится после загрузки журнала.</p>';
+    }
+    if (S.state === "error") {
+      return '<div class="empty-line"><b>Запись недоступна.</b> Журнал не загружен; вымышленные записи не подставляются.</div>' +
+        '<div class="links" style="margin-top:8px"><button type="button" class="btn primary" data-act="retry">Повторить загрузку</button></div>';
+    }
+    if (S.state === "empty") {
+      return '<div class="empty-line"><b>Записей нет.</b> Деталь появится, когда мир запишет событие.</div>';
+    }
+    var e = selectedEvent();
+    var placeBtn = e.placeLink
+      ? '<button type="button" class="btn" data-act="open-place">Открыть место: ' + esc(e.place) + ' →</button>'
+      : '<button type="button" class="btn" aria-disabled="true" disabled>Открыть место</button><span class="micro">Связь с местом не подтверждена.</span>';
+    var personBtn = e.personLink
+      ? '<button type="button" class="btn" data-act="open-person">Открыть жителя: ' + esc(e.people) + ' →</button>'
+      : '<button type="button" class="btn" aria-disabled="true" disabled>Открыть жителя</button><span class="micro">Участники не уточнены.</span>';
+    return '<div class="detail-title"><b>' + esc(e.title) + '</b><span>' + esc(e.day) + ' · ' + esc(e.time) + ' · ' + esc(e.type) + '</span></div>' +
+      '<div class="ev-tags" style="grid-column:auto">' + sourceChip(e) + (isNew(e) ? '<span class="chip accent">новое</span>' : '<span class="chip">прочитано</span>') + '</div>' +
+      '<dl class="kv">' +
+        '<dt>Время</dt><dd>' + esc(e.day) + ' · ' + esc(e.time) + '</dd>' +
+        '<dt>Место</dt><dd>' + esc(e.place) + '</dd>' +
+        '<dt>Участники</dt><dd>' + esc(e.people) + '</dd>' +
+        '<dt>Тип</dt><dd>' + esc(e.type) + '</dd>' +
+        '<dt>Детали</dt><dd>' + esc(e.details) + '</dd>' +
+      '</dl>' +
+      '<p class="micro"><strong>Историческая запись:</strong> прошлое, не текущее состояние. Текущее — в блоке «Сейчас» выше.</p>' +
+      linkedHtml() +
+      '<div class="links">' + placeBtn + personBtn + '</div>';
+  }
+
+  function mainView(mobile) {
+    if (S.returned) {
+      return '<section class="panel" aria-label="Мир">' +
+          '<div class="panel-head"><h4>Мир · текущая сцена</h4><span class="chip ok"><span class="dot" aria-hidden="true"></span>открыт</span></div>' +
+          '<div class="detail-title"><b>Дом · День 17 · 08:12</b><span>Алиса Морозова · +18°C · ясно</span></div>' +
+          '<p class="micro">Журнал закрыт как экран, но не изменён и не продублирован: записи остались в <code>#/events</code>, HUD показывает одну выдержку.</p>' +
+          '<div class="links"><button type="button" class="btn primary" data-act="open-journal">Открыть журнал →</button></div>' +
+        '</section>';
+    }
+    var journal = '<section class="panel" aria-label="Журнал острова"><div class="panel-head"><h4>Журнал острова · одна лента</h4>' + listHeadChip() + '</div>' +
+      '<div class="journal-list">' + listBody() + '</div></section>';
+    var detail = '<section class="panel detail" aria-label="Деталь записи"><div class="panel-head"><h4>Запись</h4><span class="chip">прошлое</span></div>' + detailBody() + '</section>';
+    return '<div class="journal-grid">' + (mobile ? detail + journal : journal + detail) + '</div>';
+  }
+
+  function defaultStatus() {
+    switch (S.state) {
+      case "new": return "Журнал открыт: одна лента, «Сейчас» отдельно; непрочитанных записей: " + newCount() + ".";
+      case "read": return "Все записи прочитаны; новые появятся только от мира.";
+      case "empty": return "Журнал пуст: событий нет, выдуманные записи не показываются.";
+      case "loading": return "Журнал загружается: содержимое не подменяется заранее.";
+      case "offline": return "Связь с миром недоступна: показаны последние подтверждённые записи до 08:00.";
+      case "error": return "Ошибка загрузки журнала: без вымышленных записей.";
+      default: return "";
+    }
+  }
+
+  function statusHtml() {
+    var text = S.flash || defaultStatus();
+    var cls = S.flash ? (S.flashKind === "alert" ? "bad" : S.flashKind === "ok" ? "ok" : S.flashKind === "warn" ? "warn" : "") : "";
+    var role = S.flash && S.flashKind === "alert" ? "alert" : "status";
+    return '<p class="status-line ' + cls + '" role="' + role + '">' + esc(text) + '</p>';
+  }
+
+  function screenHtml(mobile) {
+    return headHtml(mobile) + hudRowHtml() + nowHtml() + absenceHtml() + statusHtml() + mainView(mobile);
+  }
+
+  function shellHtml(mobile) {
+    return '<div class="app ' + (mobile ? "m" : "d") + '" role="group" aria-label="Макет экрана «События», ' + (mobile ? "mobile 390×844" : "desktop 1440×900") + '">' +
+      '<div class="brand"><b>ВЛ1: Рейнеке</b><span>Северный остров · Тёплый вечер</span></div>' +
+      '<header class="top">' + ctxHtml() + '</header>' +
+      '<nav class="rail" aria-label="Разделы">' + navHtml() + '</nav>' +
+      '<main class="main">' + screenHtml(mobile) + '</main>' +
+      '<nav class="dock" aria-label="Разделы">' + navHtml() + '</nav>' +
+      '</div>';
+  }
+
+  function render() {
+    var ae = document.activeElement;
+    var act = ae && ae.getAttribute ? ae.getAttribute("data-act") : null;
+    var key = "";
+    if (ae && ae.getAttribute && act === "select-event") key = ae.getAttribute("data-id") || "";
+    else if (ae && ae.getAttribute && act === "nav") key = ae.getAttribute("data-nav") || "";
+    var frame = ae && ae.closest ? ae.closest("[data-frame]") : null;
+    var frameName = frame ? frame.getAttribute("data-frame") : null;
+
+    var d = document.querySelector('[data-frame="desktop"]');
+    var m = document.querySelector('[data-frame="mobile"]');
+    if (d) d.innerHTML = shellHtml(false);
+    if (m) m.innerHTML = shellHtml(true);
+
+    if (announcer) announcer.textContent = "Состояние журнала: " + STATE_LABEL[S.state] + "; выбрана запись: " + S.selected + ".";
+
+    if (frameName && act) {
+      var keyAttr = act === "select-event" ? "data-id" : act === "nav" ? "data-nav" : "";
+      var sel = '[data-frame="' + frameName + '"] [data-act="' + act + '"]' + (key && keyAttr ? '[' + keyAttr + '="' + key + '"]' : "");
+      var next = slice(document.querySelectorAll(sel)).filter(function (el) { return el.getClientRects().length > 0; })[0];
+      if (next && next.focus) next.focus({ preventScroll: true });
+    }
+  }
+
+  function syncToolbar() {
+    viewButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-view") === S.view ? "true" : "false"); });
+    stateButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-state") === S.state ? "true" : "false"); });
+    slice(document.querySelectorAll(".flow-step")).forEach(function (li) {
+      if (li.getAttribute("data-step") === S.flowStep) li.setAttribute("aria-current", "step");
+      else li.removeAttribute("aria-current");
+    });
+  }
+
+  function setView(view) {
+    S.view = view;
+    stage.setAttribute("data-view", view);
+    syncToolbar();
+    fitFrames();
+  }
+
+  function setState(name) {
+    S.state = name;
+    S.flowStep = name === "offline" ? "offline" : name === "read" ? "read" : "open";
+    S.returned = false;
+    S.linked = null;
+    if (name === "new") S.read = {};
+    if (name === "read") EVENTS.forEach(function (e) { S.read[e.id] = true; });
+    if (!eventById(S.selected)) S.selected = EVENTS[0].id;
+    if (name === "empty" || name === "error" || name === "loading") { /* список не выдумывается */ }
+    S.flash = "";
+    S.flashKind = "status";
+    syncToolbar();
+    render();
+  }
+
+  function selectEvent(id) {
+    if (!eventById(id)) return;
+    S.selected = id;
+    S.read[id] = true;
+    S.linked = null;
+    S.flash = "Запись открыта и отмечена прочитанной: " + eventById(id).title + ".";
+    S.flashKind = "status";
+    render();
+  }
+
+  function openLinked(kind) {
+    var e = selectedEvent();
+    if (kind === "place" && !e.placeLink) return;
+    if (kind === "person" && !e.personLink) return;
+    S.linked = kind;
+    S.flash = kind === "place"
+      ? "Связь: место «" + e.place + "». Переход в #394 вне этого фрагмента; герой не перемещён."
+      : "Связь: житель «" + e.people + "». Переход в #374 вне этого фрагмента; журнал не изменён.";
+    S.flashKind = "status";
+    render();
+  }
+
+  function toMap() {
+    S.returned = true;
+    S.flash = "Возврат к карте мира: журнал не изменён и не дублируется.";
+    S.flashKind = "ok";
+    S.flowStep = "return";
+    syncToolbar();
+    render();
+  }
+
+  function openJournal() {
+    S.returned = false;
+    S.flowStep = "open";
+    S.flash = "Журнал открыт снова: та же лента, без дублей.";
+    S.flashKind = "status";
+    syncToolbar();
+    render();
+  }
+
+  function retry() {
+    S.state = "new";
+    S.read = {};
+    S.linked = null;
+    S.returned = false;
+    S.flowStep = "open";
+    S.flash = "Журнал перезагружен (имитация); записи снова доступны.";
+    S.flashKind = "ok";
+    syncToolbar();
+    render();
+  }
+
+  function navClick(name) {
+    if (name === "Мир") {
+      S.flash = S.returned
+        ? "Вы уже в разделе «Мир»: текущая сцена открыта, журнал доступен кнопкой."
+        : "Вы уже в разделе «Мир»: журнал — его подчинённый экран.";
+      S.flashKind = "status";
+    } else if (name === "Чат") {
+      S.flash = "Раздел «Чат» открывается отдельным фрагментом 375-chat.html.";
+      S.flashKind = "status";
+    } else {
+      S.flash = "Раздел «" + name + "» в этот фрагмент не входит; макет не меняет маршрут.";
+      S.flashKind = "status";
+    }
+    render();
+  }
+
+  function runFlow(step) {
+    S.flowStep = step;
+    if (step === "read" || step === "place" || step === "person") S.returned = false;
+    if (step === "open") { setState("new"); }
+    else if (step === "read") { S.state = "read"; EVENTS.forEach(function (e) { S.read[e.id] = true; }); selectEvent("purchase"); }
+    else if (step === "place") { S.state = "read"; EVENTS.forEach(function (e) { S.read[e.id] = true; }); S.selected = "purchase"; openLinked("place"); }
+    else if (step === "person") { S.state = "read"; EVENTS.forEach(function (e) { S.read[e.id] = true; }); S.selected = "purchase"; openLinked("person"); }
+    else if (step === "offline") { setState("offline"); }
+    else if (step === "return") { toMap(); }
+    S.flowStep = step;
+    syncToolbar();
+  }
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-act]") : null;
+    if (!el) return;
+    var act = el.getAttribute("data-act");
+    if (act === "nav") navClick(el.getAttribute("data-nav"));
+    else if (act === "select-event") selectEvent(el.getAttribute("data-id"));
+    else if (act === "open-place") openLinked("place");
+    else if (act === "open-person") openLinked("person");
+    else if (act === "to-map") toMap();
+    else if (act === "open-journal") openJournal();
+    else if (act === "retry") retry();
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-flow]") : null;
+    if (el) runFlow(el.getAttribute("data-flow"));
+  });
+
+  viewButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+  });
+  stateButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setState(b.getAttribute("data-state")); });
+  });
+
+  document.getElementById("events-reset").addEventListener("click", function () {
+    var mobile = narrow();
+    S.view = mobile ? "mobile" : "both";
+    S.state = mobile ? "offline" : "new";
+    S.selected = "purchase";
+    S.flowStep = "open";
+    S.read = {};
+    S.linked = null;
+    S.returned = false;
+    S.flash = "";
+    S.flashKind = "status";
+    stage.setAttribute("data-view", S.view);
+    syncToolbar();
+    fitFrames();
+    render();
+  });
+
+  if (narrow()) {
+    S.view = "mobile";
+    stage.setAttribute("data-view", "mobile");
+    S.state = "offline";
+  }
+  fitFrames();
+  window.addEventListener("resize", fitFrames);
+  syncToolbar();
+  render();
+})();
+</script>
+</body>
+</html>
