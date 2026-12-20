@@ -1,0 +1,1150 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#374 · Люди — карточка жителя, присутствие и переход к разговору · интерактивный handoff</title>
+<style>
+  :root {
+    --bg: #F3ECDF;
+    --panel: #FFF9EF;
+    --ink: #30271F;
+    --dim: #69594C;
+    --accent: #86551E;
+    --accent-hover: #6E4519;
+    --success: #42613E;
+    --warning: #805316;
+    --critical: #A13D32;
+    --border: rgba(48, 39, 31, 0.14);
+    --line: rgba(48, 39, 31, 0.12);
+    --focus: rgba(134, 85, 30, 0.45);
+    --warm: rgba(134, 85, 30, 0.12);
+    --shadow-panel: 0 12px 32px rgba(48, 39, 31, 0.16), 0 2px 8px rgba(48, 39, 31, 0.10);
+    --shadow-soft: 0 2px 8px rgba(48, 39, 31, 0.14);
+    --r-panel: 12px;
+    --r-control: 8px;
+    --s1: 4px;
+    --s2: 8px;
+    --s3: 12px;
+    --s4: 20px;
+    --s5: 28px;
+    --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-head: Georgia, "Times New Roman", serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font-body); }
+  h1, h2, h3, h4 { margin: 0; font-family: var(--font-head); font-weight: 400; line-height: 1.18; }
+  h1 { font-size: clamp(30px, 4vw, 44px); text-wrap: balance; }
+  h2 { font-size: 30px; }
+  h3 { font-size: 22px; }
+  h4 { font-size: 17px; font-family: var(--font-body); font-weight: 700; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--warm); font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button {
+    min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--r-control);
+    background: var(--panel); color: var(--ink); font: inherit; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); background: var(--warm); }
+  button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--focus); outline-offset: 2px;
+  }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button:disabled:hover { border-color: var(--border); background: var(--panel); }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+  button[aria-pressed="true"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  .concept-flag {
+    display: flex; flex-wrap: wrap; gap: 8px 12px;
+    align-items: center; justify-content: center; padding: 8px 16px;
+    border-bottom: 1px solid rgba(161, 61, 50, 0.32); background: #F8E8DC; color: #6B2A22;
+    font-size: 13px; line-height: 1.35; text-align: center;
+  }
+  .concept-flag strong { letter-spacing: 0.02em; }
+
+  .sheet { width: min(1320px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+  .sheet-header { display: grid; gap: 20px; padding: 28px 0 24px; border-bottom: 1px solid var(--line); }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+  .lede { max-width: 84ch; color: var(--dim); font-size: 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 13px; }
+  .pill strong { color: var(--ink); font-weight: 600; }
+  .note { padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--warm); color: var(--dim); font-size: 14px; }
+  .note strong { color: var(--ink); }
+  .note-critical { border-left-color: var(--critical); background: rgba(161, 61, 50, 0.08); }
+  .note-success { border-left-color: var(--success); background: rgba(66, 97, 62, 0.08); }
+  .note-warning { border-left-color: var(--warning); background: rgba(128, 83, 22, 0.08); }
+  .note a { color: var(--accent); }
+
+  .toolbar {
+    display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; justify-content: space-between; margin: 20px 0; padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--r-panel);
+    background: rgba(255, 249, 239, 0.96); box-shadow: var(--shadow-soft);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
+  .toolbar-label { color: var(--dim); font-size: 13px; }
+  .toolbar button { max-width: 100%; padding: 8px 14px; font-size: 14px; overflow-wrap: anywhere; }
+
+  .section { display: grid; gap: 12px; margin-top: 44px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .section-head { display: grid; gap: 8px; max-width: 88ch; }
+  .section-head p { color: var(--dim); }
+  .section h3 { margin-top: 8px; }
+
+  .viewport-stage { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; width: 100%; overflow: auto; padding: 4px 0 8px; --scale: 1; }
+  .viewport-stage[data-view="desktop"] .frame-mobile,
+  .viewport-stage[data-view="mobile"] .frame-desktop { display: none; }
+  .viewport-stage[data-view="mobile"] { justify-content: center; }
+  .frame-wrap {
+    position: relative; flex: 0 0 auto; width: calc(var(--fw) * var(--scale)); height: calc(var(--fh) * var(--scale) + 22px);
+    overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--bg); box-shadow: var(--shadow-panel);
+  }
+  .frame-wrap.frame-desktop { --fw: 1440px; --fh: 900px; }
+  .frame-wrap.frame-mobile { --fw: 390px; --fh: 844px; }
+  .frame { width: var(--fw); height: var(--fh); overflow: hidden; transform: scale(var(--scale)); transform-origin: top left; background: var(--bg); }
+  .frame-slot { width: 100%; height: 100%; }
+  .frame-label { position: static; display: block; height: 22px; line-height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 249, 239, 0.94); color: var(--dim); font-size: 11px; pointer-events: none; }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .rule-card { display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .rule-card h3 { font-size: 20px; }
+  .rule-card ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 14px; display: grid; gap: 4px; }
+  .rule-card .mini { color: var(--dim); font-size: 13px; }
+  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border); color: var(--dim); background: var(--bg); }
+  .tag-ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.1); }
+  .tag-bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .tag-warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; background: var(--panel); border-radius: var(--r-panel); overflow: hidden; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+  th { font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--dim); background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+  td code { white-space: normal; }
+
+  .flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .flow-step { display: grid; grid-template-columns: 32px 1fr; gap: 10px; align-content: start; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); }
+  .flow-step[aria-current="step"] { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(134, 85, 30, 0.18); }
+  .flow-num { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--warm); color: var(--accent); font-weight: 700; }
+  .flow-body { display: grid; gap: 4px; }
+  .flow-body b { font-size: 15px; }
+  .flow-body > span { color: var(--dim); font-size: 13px; }
+  .flow-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .flow-actions button { min-height: 44px; padding: 6px 12px; font-size: 13px; }
+
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  .footer { display: grid; gap: 6px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+  .footer strong { color: var(--ink); }
+
+  /* =====================================================================
+     Simulated game shell inside the fixed frames (#364 semantics).
+     Desktop: brand + 9-item rail; mobile: context header + 9-item dock.
+     ===================================================================== */
+  .app { width: 100%; height: 100%; display: grid; grid-template-columns: 270px minmax(0, 1fr); grid-template-rows: 88px minmax(0, 1fr); background: var(--bg); color: var(--ink); overflow: hidden; }
+  .app a { color: var(--accent); }
+  .app .brand { grid-column: 1; grid-row: 1; display: grid; align-content: center; gap: 2px; padding: 0 20px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .brand b { font-family: var(--font-head); font-size: 24px; font-weight: 400; }
+  .app .brand span { color: var(--dim); font-size: 11px; }
+  .app .top { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .app .ctx { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .app .avatar { display: grid; place-items: center; flex: 0 0 auto; width: 44px; height: 44px; border-radius: 50%; background: var(--warm); color: var(--accent); font-size: 13px; font-weight: 700; }
+  .app .who { display: grid; line-height: 1.25; min-width: 0; }
+  .app .who b { font-size: 15px; }
+  .app .who span { color: var(--dim); font-size: 12px; }
+  .app .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; justify-content: flex-end; }
+  .app .meta span { padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; color: var(--dim); background: var(--bg); white-space: nowrap; }
+  .app .meta .hud { color: var(--accent); border-color: rgba(134, 85, 30, 0.35); background: var(--warm); }
+  .app .meta .hud.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.08); }
+  .app .meta .hud.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.08); }
+  .app .rail { grid-column: 1; grid-row: 2; display: grid; align-content: start; gap: 2px; padding: 10px; border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
+  .app .rail button { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--dim); font: inherit; font-size: 14px; text-align: left; }
+  .app .rail button:hover { background: var(--warm); }
+  .app .rail button[aria-current="page"] { background: var(--warm); color: var(--accent); font-weight: 700; box-shadow: inset 3px 0 0 var(--accent); }
+  .app .rail .ico { width: 22px; text-align: center; font-size: 16px; }
+  .app .main { grid-column: 2; grid-row: 2; min-width: 0; overflow: auto; display: grid; gap: 12px; align-content: start; padding: 16px 24px 24px; scrollbar-width: thin; scrollbar-color: rgba(48, 39, 31, 0.28) transparent; }
+  .app .main::-webkit-scrollbar { width: 8px; }
+  .app .main::-webkit-scrollbar-thumb { background: rgba(48, 39, 31, 0.24); border-radius: 999px; }
+  .app .dock { display: none; }
+  .app button { min-height: 44px; }
+
+  .app.m { grid-template-columns: 1fr; grid-template-rows: 84px minmax(0, 1fr) 96px; }
+  .app.m .brand, .app.m .rail { display: none; }
+  .app.m .top { grid-column: 1; grid-row: 1; padding: 8px 14px; border-right: 0; }
+  .app.m .avatar { width: 38px; height: 38px; font-size: 12px; }
+  .app.m .who b { font-size: 14px; }
+  .app.m .who span { font-size: 11px; }
+  .app.m .meta { display: none; }
+  .app.m .main { grid-column: 1; grid-row: 2; padding: 10px 12px 14px; gap: 8px; }
+  .app.m .dock { grid-column: 1; grid-row: 3; display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); align-items: center; padding: 4px 6px; border-top: 1px solid var(--line); background: var(--panel); }
+  .app.m .dock button { grid-column: span 2; display: grid; justify-items: center; gap: 2px; min-height: 44px; padding: 2px; border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 11px; line-height: 1.05; text-align: center; white-space: nowrap; hyphens: none; }
+  .app.m .dock button:nth-child(6) { grid-column: 2 / span 2; }
+  .app.m .dock button span:last-child { white-space: nowrap; hyphens: none; }
+  .app.m .dock button:hover { background: var(--warm); }
+  .app.m .dock button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+  .app.m .dock .ico { font-size: 15px; }
+
+  /* Narrow-frame containment: grid children shrink, long labels wrap. */
+  .app .people-grid > *, .app .panel > *, .app .rcard > * { min-width: 0; }
+  .app .chip, .app .badge, .app .rcard-name b, .app .rcard-name span, .app .presence,
+  .app .rcard-facts dd, .app .state-line, .app .kv dd { overflow-wrap: anywhere; }
+
+  /* ---------- route head / HUD ---------- */
+  .app .route-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 4px 12px; }
+  .app .route-head h2 { font-size: 30px; }
+  .app .route-head p { color: var(--dim); font-size: 12px; }
+  .app .route-head .badge { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 11px; white-space: nowrap; }
+  .app .eyebrow { font-size: 11px; letter-spacing: 0.08em; }
+
+  .app .hud-row { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; color: var(--dim); font-size: 11px; }
+  .app .hud-row .hchip { padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); white-space: nowrap; }
+  .app .hud-row .hchip b { color: var(--ink); font-weight: 600; }
+  .app .hud-row .hchip.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.4); }
+  .app .hud-row .hchip.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.4); }
+
+  /* ---------- panels ---------- */
+  .app .panel { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r-panel); background: var(--panel); box-shadow: var(--shadow-soft); }
+  .app .panel h3 { font-size: 20px; }
+  .app .panel > h4 { margin: 0 0 8px; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+  .app .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+  .app .panel-head h4 { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--dim); font: 700 11px/1.3 var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+
+  /* ---------- people layout ---------- */
+  .app .people-grid { display: grid; grid-template-columns: 380px minmax(0, 1fr); gap: 12px; align-items: start; }
+  .app.m .people-grid { grid-template-columns: 1fr; gap: 8px; }
+  .app .person-list { display: grid; gap: 6px; }
+
+  /* One card pattern, reused by the list and the detail (#374 acceptance). */
+  .app .rcard { display: grid; gap: 6px; width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; text-align: left; }
+  .app button.rcard { cursor: pointer; }
+  .app button.rcard:hover { border-color: var(--accent); background: var(--warm); }
+  .app .rcard.is-selected { border-color: rgba(134, 85, 30, 0.5); background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+  .app .rcard-detail { padding: 14px; gap: 8px; border-radius: var(--r-panel); background: var(--panel); }
+  .app .rcard-head { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+  .app .rcard-detail .rcard-head { grid-template-columns: 64px minmax(0, 1fr) auto; }
+  .app .mono { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--border); background: var(--warm); color: var(--accent); font-weight: 700; font-size: 13px; }
+  .app .rcard-detail .mono { width: 64px; height: 64px; font-size: 18px; }
+  .app .rcard-name { display: grid; gap: 1px; min-width: 0; line-height: 1.25; }
+  .app .rcard-name b { font-size: 14px; }
+  .app .rcard-detail .rcard-name b { font-size: 18px; }
+  .app .rcard-name span { color: var(--dim); font-size: 11px; }
+  .app .presence { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; color: var(--dim); background: var(--panel); white-space: nowrap; }
+  .app .presence .dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+  .app .presence.ok { color: var(--success); border-color: rgba(66, 97, 62, 0.35); background: rgba(66, 97, 62, 0.08); }
+  .app .presence.ok .dot { background: var(--success); }
+  .app .presence.warn { color: var(--warning); border-color: rgba(128, 83, 22, 0.35); background: rgba(128, 83, 22, 0.08); }
+  .app .presence.warn .dot { background: var(--warning); }
+  .app .presence.bad { color: var(--critical); border-color: rgba(161, 61, 50, 0.35); background: rgba(161, 61, 50, 0.08); }
+  .app .presence.bad .dot { background: var(--critical); }
+  .app .rcard-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 10px; margin: 0; font-size: 11px; }
+  .app .rcard-facts dt { color: var(--dim); }
+  .app .rcard-facts dd { margin: 0; }
+  .app .rcard-note { margin: 0; color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .rcard-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .app .rcard-actions .btn { flex: 1 1 auto; }
+
+  .app .state-line { display: flex; align-items: center; gap: 8px; margin: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 12px; font-weight: 600; line-height: 1.4; }
+  .app .state-line .dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .app .state-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .state-line.warn { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); color: var(--warning); }
+  .app .state-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+
+  .app .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; margin: 0; font-size: 11px; }
+  .app .kv dt { color: var(--dim); }
+  .app .kv dd { margin: 0; }
+
+  .app .privacy-box { display: grid; gap: 3px; padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .privacy-box b { color: var(--ink); }
+
+  .app .empty-line { padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .empty-line b { color: var(--ink); }
+
+  /* ---------- status / buttons / misc ---------- */
+  .app .status-line { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); font-size: 11px; line-height: 1.45; }
+  .app .status-line:empty { display: none; }
+  .app .status-line.ok { border-color: rgba(66, 97, 62, 0.4); background: rgba(66, 97, 62, 0.07); color: var(--success); }
+  .app .status-line.bad { border-color: rgba(161, 61, 50, 0.4); background: rgba(161, 61, 50, 0.07); color: var(--critical); }
+  .app .status-line.warn { border-color: rgba(128, 83, 22, 0.4); background: rgba(128, 83, 22, 0.07); color: var(--warning); }
+
+  .app .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; text-align: center; text-decoration: none; }
+  .app .btn:hover { border-color: var(--accent); background: var(--warm); }
+  .app .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
+  .app .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .app .btn.ghost { border-style: dashed; color: var(--accent); }
+  .app .btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+  .app .btn[aria-disabled="true"]:hover { border-color: var(--border); background: var(--panel); }
+
+  .app .micro { margin: 0; color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .app .micro strong { color: var(--ink); }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+  }
+  @media (max-width: 720px) {
+    table, thead, tbody, tr, th, td { display: block; width: 100%; }
+    thead { display: none; }
+    tr { margin-bottom: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
+    td { border-bottom: 0; padding: 4px 6px; }
+    td::before { content: attr(data-label) ": "; color: var(--dim); font-weight: 700; }
+  }
+</style>
+</head>
+<body>
+<div class="concept-flag" role="note">
+  <strong>ДИЗАЙН-МАКЕТ · #374 · НЕ PRODUCTION-КОД И НЕ ИГРОВОЙ ФАКТ</strong>
+  <span>ПРЕДВАРИТЕЛЬНЫЙ КОНЦЕПТ, НЕ УТВЕРЖДЁННЫЙ PRODUCTION-АССЕТ · §18/§27/§27.1 · приёмка владельцем отдельно</span>
+</div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div class="eyebrow">#374 · Люди · волна 4 · внутри игровой оболочки</div>
+    <h1>Одна карточка жителя: что известно, что доступно, что скрыто</h1>
+    <p class="lede">
+      Экран <code>#/people</code> в общей оболочке «Тёплый вечер»: список жителей и деталь используют
+      один и тот же паттерн карточки. Игрок видит только подтверждённые имя, роль, место, отношение
+      и репутацию; неизвестное подписано «не уточнено», а не додумано. Присутствие и доступность
+      различаются: разговор предлагается только когда он подтверждённо доступен. Переход к разговору
+      ничего не отправляет, а возврат сохраняет список и выбор.
+    </p>
+    <div class="meta-row">
+      <span class="pill"><strong>Канон:</strong> §18, §27, §27.1</span>
+      <span class="pill"><strong>Компоненты:</strong> #363</span>
+      <span class="pill"><strong>Навигация:</strong> #364</span>
+      <span class="pill"><strong>Семантика:</strong> #397</span>
+      <span class="pill"><strong>Атлас:</strong> #390</span>
+      <span class="pill"><strong>Борд v1:</strong> 374-people.svg · не изменяется</span>
+    </div>
+    <div class="note">
+      <strong>Граница артефакта.</strong> Это design handoff, не production-код и не игровой факт.
+      Макет не меняет симуляцию, API, БД, права, роли или другие экраны и не закрывает #374.
+      Имена, роли, отношения, репутация, присутствие и время условны и иллюстративны.
+      Переключателя режимов нет (#397). Концепт-борд v1 <code>374-people.svg</code> остаётся бордом,
+      не редактируется и не заменяется этим файлом.
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Управление просмотром макета">
+    <div class="toolbar-group" data-group="view">
+      <span class="toolbar-label">Композиция:</span>
+      <button type="button" data-view="desktop" aria-pressed="false">Desktop 1440×900</button>
+      <button type="button" data-view="mobile" aria-pressed="false">Mobile 390×844</button>
+      <button type="button" data-view="both" aria-pressed="true">Оба рядом</button>
+    </div>
+    <div class="toolbar-group" data-group="state">
+      <span class="toolbar-label">Состояние:</span>
+      <button type="button" data-state="empty" aria-pressed="false">Нет знакомых</button>
+      <button type="button" data-state="selected" aria-pressed="true">Выбран</button>
+      <button type="button" data-state="available" aria-pressed="false">Доступен</button>
+      <button type="button" data-state="nearby" aria-pressed="false">Не рядом</button>
+      <button type="button" data-state="unknown" aria-pressed="false">Неизвестно</button>
+      <button type="button" data-state="error" aria-pressed="false">Ошибка</button>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" id="people-reset">Сбросить демо</button>
+    </div>
+  </div>
+
+  <p class="sr-only" aria-live="polite" data-announcer></p>
+
+  <section class="section" id="screen">
+    <div class="section-head">
+      <h2>Экран</h2>
+      <p>
+        Desktop 1440×900 и mobile 390×844 в одном листе, внутри оболочки #364: девять пунктов
+        навигации, «Люди» активен как <code>#/people</code>, контекст героя и HUD в шапке.
+        Тулбар переключает состояния; карточки и кнопки внутри макета имитируют ответ мира.
+        Сеть, симуляция и модели не вызываются.
+      </p>
+    </div>
+    <div class="viewport-stage" data-view="both" id="viewport-stage">
+      <div class="frame-wrap frame-desktop">
+        <span class="frame-label">DESKTOP · 1440×900 · логический размер</span>
+        <div class="frame"><div class="frame-slot" data-frame="desktop"></div></div>
+      </div>
+      <div class="frame-wrap frame-mobile">
+        <span class="frame-label">MOBILE · 390×844</span>
+        <div class="frame"><div class="frame-slot" data-frame="mobile"></div></div>
+      </div>
+    </div>
+    <div class="note note-critical">
+      <strong>Главное правило.</strong> Список и деталь — один паттерн карточки: одни и те же поля,
+      один и тот же порядок, различается только раскрытие. Недоступный разговор не выглядит доступным:
+      кнопка отключена и рядом стоит причина. Отношение, репутация и присутствие показываются только
+      как подтверждённые данные или «не уточнено»; скрытые данные и придуманные связи не показываются.
+      Портрет другого жителя не выдумывается: монограмма и честная подпись вместо лица.
+    </div>
+  </section>
+
+  <section class="section" id="atlas">
+    <div class="section-head">
+      <h2>Кликабельный фрагмент для атласа #390</h2>
+      <p>
+        Открыть «Люди» → выбрать жителя → проверить доступность → перейти к разговору или вернуться
+        к исходному контексту. Клик по шагу меняет состояние макета выше: это узлы фрагмента для
+        общего атласа, а не настоящий сервер и не отправка сообщений.
+      </p>
+    </div>
+    <ol class="flow" aria-label="Сценарий экрана «Люди»">
+      <li class="flow-step" data-step="open">
+        <span class="flow-num" aria-hidden="true">1</span>
+        <div class="flow-body">
+          <b>Открыть «Люди»</b>
+          <span>Список жителей и карточка выбранного; «Люди» активен в оболочке.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="open">Показать экран</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="select">
+        <span class="flow-num" aria-hidden="true">2</span>
+        <div class="flow-body">
+          <b>Выбрать жителя</b>
+          <span>Та же карточка раскрывается; список, выбор и контекст сохраняются.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="select">Выбрать Миру</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="check">
+        <span class="flow-num" aria-hidden="true">3</span>
+        <div class="flow-body">
+          <b>Проверить доступность</b>
+          <span>Присутствие подтверждено, не рядом или неизвестно. Без подтверждения разговор не предлагается.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="check">Проверить</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="talk">
+        <span class="flow-num" aria-hidden="true">4</span>
+        <div class="flow-body">
+          <b>Перейти к разговору</b>
+          <span>Открывается контекст беседы. Сообщение не отправлено, герой не перемещён.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="talk">Начать разговор</button>
+          </div>
+        </div>
+      </li>
+      <li class="flow-step" data-step="return">
+        <span class="flow-num" aria-hidden="true">5</span>
+        <div class="flow-body">
+          <b>Вернуться к людям</b>
+          <span>Тот же список и тот же выбранный житель; ничего не отправлено и не изменено.</span>
+          <div class="flow-actions">
+            <button type="button" data-flow="return">Вернуться</button>
+          </div>
+        </div>
+      </li>
+    </ol>
+    <div class="note note-warning">
+      <strong>Граница фрагмента.</strong> Фрагмент не меняет мир, не двигает героя и не отправляет
+      сообщений: переход только открывает контекст. Связанные фрагменты:
+      <a href="375-chat.html">375-chat.html</a> ·
+      <a href="364-navigation.html">#364 навигация</a> ·
+      <a href="363-component-sheet.html">#363 компоненты</a> ·
+      статический борд <a href="374-people.svg">374-people.svg</a>.
+    </div>
+  </section>
+
+  <section class="section" id="matrix">
+    <div class="section-head">
+      <h2>Матрица состояний</h2>
+      <p>Шесть состояний из issue #374 и честные ответы макета. Присутствие подтверждается миром, а не вычисляется клиентом.</p>
+    </div>
+    <table>
+      <thead><tr><th>Состояние</th><th>Что видит игрок</th><th>Что можно</th><th>Честный выход</th></tr></thead>
+      <tbody>
+        <tr>
+          <td data-label="Состояние">Нет знакомых (<code>empty</code>)</td>
+          <td data-label="Что видит игрок">«Вы ещё ни с кем не знакомы»; список пуст, скрытые жители не показываются</td>
+          <td data-label="Что можно">осмотреть место, открыть «Мир»; карточки нет</td>
+          <td data-label="Выход">→ знакомство появится только после подтверждённой встречи</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Выбран (<code>selected</code>)</td>
+          <td data-label="Что видит игрок">карточка жителя: имя, роль, место, отношение/репутация если известны; «Доступность не проверена»</td>
+          <td data-label="Что можно">проверить доступность, выбрать другого жителя; разговор пока не предлагается</td>
+          <td data-label="Выход">→ доступен / не рядом / неизвестно</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Доступен (<code>available</code>)</td>
+          <td data-label="Что видит игрок">«Доступен для разговора · на месте»; причина не нужна; карточка та же</td>
+          <td data-label="Что можно">«Начать разговор» (переход), «К месту» как контекст</td>
+          <td data-label="Выход">→ контекст разговора; сообщение не отправлено</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Не рядом (<code>nearby</code>)</td>
+          <td data-label="Что видит игрок">«Не рядом · Причал»; кнопка разговора отключена, причина видна</td>
+          <td data-label="Что можно">прочитать карточку, открыть место, вернуться</td>
+          <td data-label="Выход">→ разговор только после подтверждённой близости</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Неизвестно (<code>unknown</code>)</td>
+          <td data-label="Что видит игрок">«Присутствие не подтверждено · последнее подтверждение 08:01»; ничего не выдумано</td>
+          <td data-label="Что можно">проверить снова, прочитать карточку, вернуться</td>
+          <td data-label="Выход">→ после ответа мира: доступен / не рядом; без ответа — остаётся неизвестно</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Ошибка (<code>error</code>)</td>
+          <td data-label="Что видит игрок">«Не удалось загрузить жителей»; вымышленные карточки не подставляются</td>
+          <td data-label="Что можно">явная кнопка «Повторить загрузку»</td>
+          <td data-label="Выход">→ повторная загрузка или честная ошибка снова</td>
+        </tr>
+        <tr>
+          <td data-label="Состояние">Переключатель режима</td>
+          <td data-label="Что видит игрок"><span class="tag tag-bad">отсутствует</span> никакой кнопки режима управления</td>
+          <td data-label="Что можно">доступность показывается присутствием, а не режимом</td>
+          <td data-label="Выход">снят решением #397</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Что карточка показывает, а что нет</h3>
+    <table>
+      <thead><tr><th>Поле</th><th>Если известно</th><th>Если неизвестно</th><th>Чего макет не делает</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Поле">Имя</td><td data-label="Если известно">имя жителя как есть</td><td data-label="Если неизвестно">карточка не выводится под придуманным именем</td><td data-label="Не делает">не придумывает имя и не показывает чужой скрытый профиль</td></tr>
+        <tr><td data-label="Поле">Роль</td><td data-label="Если известно">подтверждённая роль, например «Пекарь»</td><td data-label="Если неизвестно">«роль не уточнена»</td><td data-label="Не делает">не выводит роль из одежды или места</td></tr>
+        <tr><td data-label="Поле">Отношение</td><td data-label="Если известно">подтверждённое отношение</td><td data-label="Если неизвестно">«отношение не уточнено»</td><td data-label="Не делает">не показывает скрытые отношения и не угадывает симпатии</td></tr>
+        <tr><td data-label="Поле">Репутация</td><td data-label="Если известно">подтверждённая репутация</td><td data-label="Если неизвестно">«репутация не уточнена»</td><td data-label="Не делает">не выводит репутацию из слухов</td></tr>
+        <tr><td data-label="Поле">Присутствие</td><td data-label="Если известно">место и доступность</td><td data-label="Если неизвестно">«не подтверждено» + время последнего подтверждения</td><td data-label="Не делает">не называет доступным без подтверждения</td></tr>
+        <tr><td data-label="Поле">Портрет</td><td data-label="Если известно">только владельцу из его референсов</td><td data-label="Если неизвестно">монограмма и подпись «портрет недоступен»</td><td data-label="Не делает">не рисует вымышленное лицо и не публикует чужое изображение</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="components">
+    <div class="section-head">
+      <h2>Использование компонентов #363</h2>
+      <p>Каждый элемент опирается на токены и правила из <code>363-design-tokens.md</code>, без новой палитры.</p>
+    </div>
+    <table>
+      <thead><tr><th>Компонент</th><th>Где в макете</th><th>Токены и правила #363</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Компонент">Оболочка игры</td><td data-label="Где">рейл из девяти пунктов (desktop), dock (mobile), шапка контекста и HUD</td><td data-label="Токены"><code>--game-bg</code>, <code>--game-panel</code>, <code>--game-border</code>; активный пункт <code>--game-warm</code> + <code>--game-accent</code>; цель ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Карточка жителя</td><td data-label="Где">список и деталь, один паттерн</td><td data-label="Токены"><code>--game-panel</code> / <code>--game-bg</code>, радиус 10–12, <code>--game-border</code>; выбранная — <code>--game-warm</code> + inset <code>--game-accent</code></td></tr>
+        <tr><td data-label="Компонент">Монограмма</td><td data-label="Где">вместо портрета другого жителя</td><td data-label="Токены">круг <code>--game-warm</code>, текст <code>--game-accent</code>; подпись «портрет недоступен» текстом</td></tr>
+        <tr><td data-label="Компонент">Чип присутствия</td><td data-label="Где">на месте / не рядом / не подтверждено</td><td data-label="Токены">success / warning / critical + заливка 8%; точка и текст, не только цвет</td></tr>
+        <tr><td data-label="Компонент">Строка доступности</td><td data-label="Где">под фактами карточки</td><td data-label="Токены"><code>role="status"</code>; <code>--game-success</code> / <code>--game-warning</code> / <code>--game-critical</code>; причина рядом с отключённой кнопкой</td></tr>
+        <tr><td data-label="Компонент">Primary-кнопка</td><td data-label="Где">«Начать разговор»</td><td data-label="Токены"><code>--game-accent</code>, текст <code>--game-panel</code>, hover <code>--game-accent-hover</code>; ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Secondary-кнопка</td><td data-label="Где">«Проверить доступность», «Назад к людям», «К месту»</td><td data-label="Токены"><code>--game-panel</code>, <code>--game-border</code>; ≥ 44px</td></tr>
+        <tr><td data-label="Компонент">Пустое / неизвестное / ошибочное</td><td data-label="Где">список и деталь</td><td data-label="Токены">пунктир <code>--game-border</code>; warning/critical для неизвестного и ошибки; retry 44px</td></tr>
+        <tr><td data-label="Компонент">Блок приватности</td><td data-label="Где">деталь карточки</td><td data-label="Токены">пунктир <code>--game-border</code>, 11px <code>--game-dim</code>; смысл текстом, не иконкой</td></tr>
+        <tr><td data-label="Компонент">Focus ring</td><td data-label="Где">все кнопки, карточки и ссылки</td><td data-label="Токены"><code>:focus-visible</code>, 2px <code>--game-focus</code>, offset 2</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      <strong>Только существующий язык.</strong> Палитра, типографика, радиусы и цели взяты из §27/§27.1
+      и #363; новых цветов нет. Имена, роли и присутствие в кадре условны и подписаны как данные.
+    </div>
+  </section>
+
+  <section class="section" id="capabilities">
+    <div class="section-head">
+      <h2>Существующие возможности и границы</h2>
+      <p>Что уже есть как контекст, что предлагает макет и что он намеренно не делает.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Существует <span class="tag tag-ok">real</span></h3>
+        <ul>
+          <li>оболочка #364: девять пунктов навигации и общий контекст героя;</li>
+          <li>маршрут <code>#/people</code> и карточка жителя как место знакомства;</li>
+          <li>место и присутствие как подтверждённые данные или «не уточнено»;</li>
+          <li>переход к разговору из карточки («Начать разговор»);</li>
+          <li>возврат в исходный контекст без потери списка и выбора;</li>
+          <li>контракт личности #397 как design input, без переключателя режимов.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Предлагает макет <span class="tag tag-warn">design</span></h3>
+        <ul>
+          <li>один паттерн карточки для списка и детали: те же поля и порядок;</li>
+          <li>явное различие «выбран / доступен / не рядом / неизвестно»;</li>
+          <li>отключённая кнопка разговора с видимой причиной, когда он недоступен;</li>
+          <li>монограмму и честную подпись вместо чужого портрета;</li>
+          <li>«не уточнено» для отношения и репутации вместо догадок;</li>
+          <li>матрицу состояний и кликабельный фрагмент атласа.</li>
+          <li class="mini">Ничего из этого не заявлено как существующая функция.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не добавляется <span class="tag tag-bad">boundary</span></h3>
+        <ul>
+          <li>никакого переключателя режимов (#397);</li>
+          <li>никаких новых отношений, репутации, ролей или скрытых данных;</li>
+          <li>никакой отправки сообщения при переходе к разговору;</li>
+          <li>никакого перемещения героя (MOVE) из карточки;</li>
+          <li>никаких вымышленных портретов и чужих изображений;</li>
+          <li>никакого production-кода, тестов, specs и других бордов.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Приватность изображений <span class="tag">owner-only</span></h3>
+        <ul>
+          <li>портрет другого жителя не публикуется как общий ассет;</li>
+          <li>в макете всегда монограмма, а не выдуманное лицо;</li>
+          <li>подпись прямо говорит «портрет недоступен»;</li>
+          <li>отсутствие изображения не блокирует имя, роль и разговор;</li>
+          <li>владелец видит свои референсы в #357/#378, а не здесь;</li>
+          <li>чужие изображения не кэшируются и не подменяются иллюстрацией.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-success">
+      <strong>Пример приёмки (Gherkin).</strong> Дано: житель доступен и присутствие подтверждено.
+      Когда игрок нажимает «Начать разговор», тогда открывается контекст разговора и ни одно сообщение
+      не отправлено; когда игрок возвращается, тогда список и выбранный житель сохранены.
+      Дано: житель не рядом. Когда открыта его карточка, тогда кнопка разговора недоступна и причина
+      показана, а не спрятана. Дано: отношение не подтверждено. Когда открыта карточка, тогда видно
+      «не уточнено» и никакая связь не выдумана. Дано: портрет жителя недоступен зрителю. Когда открыта
+      карточка, тогда показана монограмма и честная подпись, а не вымышленное лицо. Дано: Flux недоступен.
+      Когда открыт список, тогда выбор, карточка и переход к разговору остаются доступными, а макет
+      не рисует LLM-ответ.
+    </div>
+  </section>
+
+  <section class="section" id="handoff">
+    <div class="section-head">
+      <h2>Design handoff: что фиксирует макет и что реализует production</h2>
+      <p>Утверждение дизайна не равно приёмке реализации и не закрывает issue.</p>
+    </div>
+    <div class="rule-grid">
+      <div class="rule-card">
+        <h3>Этот handoff фиксирует <span class="tag tag-ok">design</span></h3>
+        <ul>
+          <li>композицию desktop 1440×900 и mobile 390×844 в оболочке #364;</li>
+          <li>один паттерн карточки для списка и детали;</li>
+          <li>иерархию «имя и роль → присутствие → доступность → разговор»;</li>
+          <li>честные «не уточнено» и отключённый разговор с причиной;</li>
+          <li>приватность изображений: монограмма вместо чужого портрета;</li>
+          <li>границы: 44×44, видимый focus, 11px-пол, reduced motion.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Production реализует отдельно <span class="tag tag-warn">impl</span></h3>
+        <ul>
+          <li>загрузку подтверждённых данных жителей (имя, роль, место, отношение, репутация);</li>
+          <li>проверку присутствия и доступности на момент действия;</li>
+          <li>owner-only выдачу изображений и честный fallback без портрета;</li>
+          <li>маршрут в разговор с сохранением контекста возврата;</li>
+          <li>честные пустое / неизвестное / ошибочное состояния и retry;</li>
+          <li>тесты, keyboard/focus и a11y-проверку в браузере на реальных данных.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Не в этом артефакте <span class="tag tag-bad">scope</span></h3>
+        <ul>
+          <li>production-код, backend, тесты и specs;</li>
+          <li>изменение <code>374-people.svg</code>, <code>375-chat.svg</code> и других бордов;</li>
+          <li>README каталога вне строк #374/#375;</li>
+          <li>новые отношения, репутация, роли или изображения жителей;</li>
+          <li>переключатель режимов и любые его состояния;</li>
+          <li>визуальная приёмка владельцем и закрытие #374.</li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3>Доступность <span class="tag">a11y</span></h3>
+        <ul>
+          <li>карточки списка — кнопки, деталь — именованный регион;</li>
+          <li>все цели ≥ 44×44, включая карточки и отключённые действия;</li>
+          <li>видимый <code>:focus-visible</code> на кнопках и ссылках;</li>
+          <li>не меньше 11px для подписей, включая dock и чипы;</li>
+          <li>клавиатурный путь: список → карточка → проверка → разговор → возврат;</li>
+          <li>отключённая кнопка не ловушка: причина доступна текстом, Tab не застревает;</li>
+          <li><code>prefers-reduced-motion</code> отключает переходы; горизонтальной прокрутки нет.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="note note-warning">
+      <strong>Отношение к #390.</strong> Фрагмент атласа выше даёт узлы и переходы, но не является
+      полным атласом. #390 потребляет ветку «Люди → карточка → доступность → разговор → возврат»
+      как одну из ветвей и не переопределяет её.
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span><strong>#374 · Люди.</strong> Интерактивный design handoff, не production-ассет и не игровой факт. Приёмка владельцем и реализация — отдельные шаги.</span>
+    <span>Источники: docs/VISUAL-BIBLE.md §18, §27, §27.1; #363 токены и компоненты; #364 навигация; #375 чат; #390 атлас; issue #374; #397 семантика; 374-people.svg; README каталога.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  function slice(list) { return Array.prototype.slice.call(list); }
+
+  var stage = document.getElementById("viewport-stage");
+  var viewButtons = slice(document.querySelectorAll("button[data-view]"));
+  var stateButtons = slice(document.querySelectorAll("button[data-state]"));
+  var announcer = document.querySelector("[data-announcer]");
+  var focusAfter = null;
+
+  var NAV = [
+    ["Мир", "◎"], ["Чат", "✉"], ["Люди", "☺"], ["Инвентарь", "▣"], ["Рынок", "◇"],
+    ["Дела", "✎"], ["Цель", "⚑"], ["Профиль", "☰"], ["Образ", "◧"]
+  ];
+
+  /* Условные демонстрационные записи: не игровые факты. */
+  var RESIDENTS = [
+    { id: "mira", name: "Мира Соколова", role: "Пекарь", place: "Пекарня", presence: "available", relation: "знакомый", rep: "надёжная соседка" },
+    { id: "boris", name: "Борис Лебедев", role: "Плотник", place: "Причал", presence: "away", relation: "", rep: "" },
+    { id: "sonya", name: "Соня Ветрова", role: "Рыбачка", place: "", presence: "unknown", relation: "", rep: "" }
+  ];
+
+  var STATE_LABEL = {
+    empty: "нет знакомых",
+    selected: "житель выбран",
+    available: "доступен",
+    nearby: "не рядом",
+    unknown: "неизвестно",
+    error: "ошибка"
+  };
+
+  var S = {
+    view: "both",
+    state: "selected",
+    selected: "mira",
+    route: "list",
+    flowStep: "open",
+    flash: "",
+    flashKind: "status"
+  };
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function narrow() { return window.matchMedia("(max-width: 720px)").matches; }
+
+  function fitFrames() {
+    var view = stage.getAttribute("data-view") || "both";
+    var available = Math.max(240, stage.clientWidth - 4) - (view === "both" ? 20 : 0);
+    var total = view === "desktop" ? 1440 : view === "mobile" ? 390 : 1440 + 390;
+    stage.style.setProperty("--scale", String(Math.max(0.2, Math.min(1, available / total))));
+  }
+
+  function residentById(id) {
+    for (var i = 0; i < RESIDENTS.length; i++) if (RESIDENTS[i].id === id) return RESIDENTS[i];
+    return null;
+  }
+
+  function initials(name) {
+    return name.split(" ").map(function (p) { return p.charAt(0); }).join("").slice(0, 2).toUpperCase();
+  }
+
+  function effectivePresence(r) {
+    if (!r) return "unchecked";
+    if (S.state === "selected" || S.state === "empty" || S.state === "error") return "unchecked";
+    return r.presence;
+  }
+
+  function presenceChip(p) {
+    if (p === "available") return '<span class="presence ok"><span class="dot" aria-hidden="true"></span>На месте</span>';
+    if (p === "away") return '<span class="presence warn"><span class="dot" aria-hidden="true"></span>Не рядом</span>';
+    if (p === "unknown") return '<span class="presence warn"><span class="dot" aria-hidden="true"></span>Не подтверждено</span>';
+    return '<span class="presence"><span class="dot" aria-hidden="true"></span>Не проверено</span>';
+  }
+
+  function navHtml() {
+    return NAV.map(function (item) {
+      var current = item[0] === "Люди";
+      return '<button type="button" data-act="nav" data-nav="' + esc(item[0]) + '"' +
+        (current ? ' aria-current="page"' : "") + ">" +
+        '<span class="ico" aria-hidden="true">' + item[1] + "</span><span>" + esc(item[0]) + "</span></button>";
+    }).join("");
+  }
+
+  function ctxHtml() {
+    return '<div class="ctx">' +
+        '<span class="avatar" aria-hidden="true">АМ</span>' +
+        '<span class="who"><b>Алиса Морозова</b><span>Фермер · Дом · День 17 · 08:03</span></span>' +
+      "</div>" +
+      '<div class="meta">' +
+        '<span class="hud">+18°C · ясно</span><span>08:03</span><span>Люди · #/people</span><span>Рейнеке</span>' +
+      "</div>";
+  }
+
+  function headHtml(mobile) {
+    return '<header class="route-head"><div>' +
+        '<div class="eyebrow">Люди · #/people</div>' +
+        "<h2>Люди</h2>" +
+        "<p>Остров · знакомства · присутствие · доступность</p>" +
+      "</div>" +
+      '<span class="badge">' + (mobile ? "390×844" : "1440×900") + " · условный кадр</span></header>";
+  }
+
+  function hudRowHtml() {
+    var chips = '<span class="hchip">День 17 · 08:03</span>' +
+      '<span class="hchip">+18°C · ясно</span>' +
+      '<span class="hchip">Дом</span>' +
+      '<span class="hchip">Портреты: только владельцу</span>';
+    if (S.state === "unknown") chips += '<span class="hchip warn">Последнее подтверждение: 08:01</span>';
+    if (S.state === "error") chips += '<span class="hchip bad">Данные не загружены</span>';
+    return '<div class="hud-row" aria-label="HUD мира">' + chips + "</div>";
+  }
+
+  function facts(r) {
+    return '<dl class="rcard-facts">' +
+      "<dt>Место</dt><dd>" + esc(r.place || "не уточнено") + "</dd>" +
+      "<dt>Отношение</dt><dd>" + esc(r.relation || "не уточнено") + "</dd>" +
+      "<dt>Репутация</dt><dd>" + esc(r.rep || "не уточнено") + "</dd>" +
+      "<dt>Портрет</dt><dd>недоступен · монограмма</dd>" +
+      "</dl>";
+  }
+
+  function cardHtml(r, expanded) {
+    var p = effectivePresence(r);
+    var selected = S.selected === r.id;
+    var body = '<div class="rcard-head">' +
+        '<span class="mono" aria-hidden="true">' + esc(initials(r.name)) + "</span>" +
+        '<span class="rcard-name"><b>' + esc(r.name) + "</b><span>" + esc(r.role) + " · " + esc(r.place || "место не уточнено") + "</span></span>" +
+        presenceChip(p) +
+      "</div>" + facts(r);
+
+    if (expanded) {
+      return '<article class="rcard rcard-detail" aria-label="Карточка жителя: ' + esc(r.name) + '">' + body +
+        availabilityHtml(r) + actionsHtml(r) + privacyHtml() + "</article>";
+    }
+    return '<button type="button" class="rcard' + (selected ? " is-selected" : "") + '" ' +
+      'data-act="select-resident" data-id="' + esc(r.id) + '" aria-pressed="' + (selected ? "true" : "false") + '">' +
+      body + "</button>";
+  }
+
+  function availabilityHtml(r) {
+    var p = effectivePresence(r);
+    if (p === "available") return '<p class="state-line ok"><span class="dot" aria-hidden="true"></span>Доступен для разговора · на месте</p>';
+    if (p === "away") return '<p class="state-line warn"><span class="dot" aria-hidden="true"></span>Не рядом · разговор недоступен, пока присутствие не подтверждено</p>';
+    if (p === "unknown") return '<p class="state-line warn"><span class="dot" aria-hidden="true"></span>Присутствие не подтверждено · доступность неизвестна</p>';
+    return '<p class="state-line"><span class="dot" aria-hidden="true"></span>Доступность не проверена · разговор недоступен до подтверждения</p>';
+  }
+
+  function talkDisabled(r) {
+    /* Native disabled: not focusable, so it is not a keyboard trap; the reason is adjacent text. */
+    return '<button type="button" class="btn" data-act="start-chat" data-id="' + esc(r.id) + '" aria-disabled="true" disabled>Начать разговор</button>';
+  }
+
+  function actionsHtml(r) {
+    var p = effectivePresence(r);
+    if (p === "unchecked") {
+      return '<div class="rcard-actions">' +
+        '<button type="button" class="btn primary" data-act="check-availability" data-id="' + esc(r.id) + '">Проверить доступность</button>' +
+        talkDisabled(r) +
+        "</div>" +
+        '<p class="micro"><strong>Разговор недоступен:</strong> доступность не проверена. Проверка имитируется в макете: настоящий мир не вызывается.</p>';
+    }
+    if (p === "available") {
+      return '<div class="rcard-actions">' +
+        '<button type="button" class="btn primary" data-act="start-chat" data-id="' + esc(r.id) + '">Начать разговор</button>' +
+        '<button type="button" class="btn" data-act="check-availability" data-id="' + esc(r.id) + '">Проверить снова</button>' +
+        "</div>" +
+        '<p class="micro">Переход откроет контекст беседы и <strong>не отправит</strong> сообщение.</p>';
+    }
+    if (p === "away") {
+      return '<div class="rcard-actions">' +
+        '<button type="button" class="btn" data-act="check-availability" data-id="' + esc(r.id) + '">Проверить снова</button>' +
+        talkDisabled(r) +
+        "</div>" +
+        '<p class="micro"><strong>Разговор недоступен:</strong> житель не рядом. Кнопка не выглядит доступной.</p>';
+    }
+    return '<div class="rcard-actions">' +
+      '<button type="button" class="btn" data-act="check-availability" data-id="' + esc(r.id) + '">Проверить снова</button>' +
+      talkDisabled(r) +
+      "</div>" +
+      '<p class="micro"><strong>Разговор недоступен:</strong> присутствие не подтверждено. Макет не угадывает.</p>';
+  }
+
+  function privacyHtml() {
+    return '<div class="privacy-box"><b>Портрет и приватность.</b>' +
+      '<span>Изображения других жителей не показываются: монограмма вместо лица. Портрет доступен только владельцу из его референсов (#357/#378).</span></div>';
+  }
+
+  function listHtml() {
+    if (S.state === "empty") {
+      return '<div class="empty-line"><b>Вы ещё ни с кем не знакомы.</b> Скрытые жители не показываются, пока встреча не подтверждена.</div>';
+    }
+    if (S.state === "error") {
+      return '<div class="empty-line">Список жителей не загружен. Вымышленные карточки не подставляются.</div>' +
+        '<div class="rcard-actions"><button type="button" class="btn primary" data-act="retry">Повторить загрузку</button></div>';
+    }
+    return RESIDENTS.map(function (r) { return cardHtml(r, false); }).join("");
+  }
+
+  function detailHtml() {
+    if (S.state === "empty") {
+      return '<div class="empty-line">Карточки нет: нет знакомых. Появится после подтверждённой встречи.</div>';
+    }
+    if (S.state === "error") {
+      return '<div class="empty-line">Деталь недоступна: данные не загружены.</div>' +
+        '<div class="rcard-actions"><button type="button" class="btn primary" data-act="retry">Повторить загрузку</button></div>';
+    }
+    var r = residentById(S.selected) || RESIDENTS[0];
+    return cardHtml(r, true);
+  }
+
+  function chatPreviewHtml() {
+    var r = residentById(S.selected) || RESIDENTS[0];
+    return '<section class="panel" aria-label="Переход к разговору">' +
+      '<div class="panel-head"><h4>Переход к разговору · #375</h4><span class="presence ok"><span class="dot" aria-hidden="true"></span>Сообщение не отправлено</span></div>' +
+      cardHtml(r, true) +
+      '<p class="micro">Открывается контекст беседы с выбранным жителем. Ни одно сообщение не отправлено, герой не перемещён (без MOVE).</p>' +
+      '<div class="rcard-actions">' +
+        '<button type="button" class="btn" data-act="back-people">← Назад к людям</button>' +
+        '<a class="btn" href="375-chat.html">Открыть фрагмент #375 →</a>' +
+      "</div>" +
+      "</section>";
+  }
+
+  function defaultStatus() {
+    if (S.route === "chat") return "Переход к разговору: контекст открыт, сообщение не отправлено.";
+    switch (S.state) {
+      case "empty": return "Никого не знаю: список пуст, скрытые жители не показываются.";
+      case "selected": return "Житель выбран: доступность ещё не проверена.";
+      case "available": return "Доступен: присутствие подтверждено; разговор можно начать.";
+      case "nearby": return "Не рядом: разговор недоступен, причина видна.";
+      case "unknown": return "Присутствие не подтверждено: не выдаём за доступность.";
+      case "error": return "Ошибка загрузки: без вымышленных жителей.";
+      default: return "";
+    }
+  }
+
+  function statusHtml() {
+    var text = S.flash || defaultStatus();
+    var cls = S.flash ? (S.flashKind === "alert" ? "bad" : S.flashKind === "ok" ? "ok" : S.flashKind === "warn" ? "warn" : "") : "";
+    var role = S.flash && S.flashKind === "alert" ? "alert" : "status";
+    return '<p class="status-line ' + cls + '" role="' + role + '">' + esc(text) + "</p>";
+  }
+
+  function mainView(mobile) {
+    if (S.route === "chat") return chatPreviewHtml();
+    var list = '<section class="panel" aria-label="Жители"><div class="panel-head"><h4>Жители острова</h4><span class="presence">' + RESIDENTS.length + ' в примере</span></div>' +
+        '<div class="person-list">' + listHtml() + "</div></section>";
+    var detail = '<section class="panel" aria-label="Карточка выбранного жителя"><div class="panel-head"><h4>Карточка · один паттерн</h4><span class="presence">список = деталь</span></div>' +
+        detailHtml() + "</section>";
+    /* Narrow frame: the card goes first so the disabled conversation button and its reason
+       are visible without deep scroll; the list follows and every state stays switchable. */
+    return '<div class="people-grid">' + (mobile ? detail + list : list + detail) + "</div>";
+  }
+
+  function screenHtml(mobile) {
+    return headHtml(mobile) + hudRowHtml() + statusHtml() + mainView(mobile);
+  }
+
+  function shellHtml(mobile) {
+    return '<div class="app ' + (mobile ? "m" : "d") + '" role="group" aria-label="Макет экрана «Люди», ' + (mobile ? "mobile 390×844" : "desktop 1440×900") + '">' +
+      '<div class="brand"><b>ВЛ1: Рейнеке</b><span>Северный остров · Тёплый вечер</span></div>' +
+      '<header class="top">' + ctxHtml() + "</header>" +
+      '<nav class="rail" aria-label="Разделы">' + navHtml() + "</nav>" +
+      '<main class="main">' + screenHtml(mobile) + "</main>" +
+      '<nav class="dock" aria-label="Разделы">' + navHtml() + "</nav>" +
+      "</div>";
+  }
+
+  function render() {
+    var ae = document.activeElement;
+    var act = ae && ae.getAttribute ? ae.getAttribute("data-act") : null;
+    var key = "";
+    if (ae && ae.getAttribute) {
+      if (act === "select-resident") key = ae.getAttribute("data-id") || "";
+      else if (act === "nav") key = ae.getAttribute("data-nav") || "";
+    }
+    var frame = ae && ae.closest ? ae.closest("[data-frame]") : null;
+    var frameName = frame ? frame.getAttribute("data-frame") : null;
+
+    var d = document.querySelector('[data-frame="desktop"]');
+    var m = document.querySelector('[data-frame="mobile"]');
+    if (d) d.innerHTML = shellHtml(false);
+    if (m) m.innerHTML = shellHtml(true);
+
+    if (announcer) announcer.textContent = "Состояние: " + STATE_LABEL[S.state] + "; маршрут: " + S.route + ".";
+
+    if (focusAfter) {
+      var el = document.querySelector(focusAfter);
+      if (el && el.focus) el.focus({ preventScroll: true });
+      focusAfter = null;
+    } else if (frameName && act) {
+      var sel = '[data-frame="' + frameName + '"] [data-act="' + act + '"]' + (key ? '[data-id="' + key + '"]' : "");
+      var next = document.querySelector(sel);
+      if (next && next.focus) next.focus({ preventScroll: true });
+    }
+  }
+
+  function syncToolbar() {
+    viewButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-view") === S.view ? "true" : "false"); });
+    stateButtons.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-state") === S.state ? "true" : "false"); });
+    slice(document.querySelectorAll(".flow-step")).forEach(function (li) {
+      if (li.getAttribute("data-step") === S.flowStep) li.setAttribute("aria-current", "step");
+      else li.removeAttribute("aria-current");
+    });
+  }
+
+  function setView(view) {
+    S.view = view;
+    stage.setAttribute("data-view", view);
+    syncToolbar();
+    fitFrames();
+  }
+
+  function setState(name) {
+    S.state = name;
+    S.route = "list";
+    S.flash = "";
+    S.flashKind = "status";
+    if (name === "available") S.selected = "mira";
+    else if (name === "nearby") S.selected = "boris";
+    else if (name === "unknown") S.selected = "sonya";
+    else if (!residentById(S.selected)) S.selected = "mira";
+    S.flowStep = (name === "empty" || name === "error") ? "open" : "select";
+    syncToolbar();
+    render();
+  }
+
+  function selectResident(id) {
+    if (!residentById(id)) return;
+    S.selected = id;
+    S.state = "selected";
+    S.route = "list";
+    S.flowStep = "select";
+    S.flash = "Житель выбран: доступность проверяется отдельно.";
+    S.flashKind = "status";
+    syncToolbar();
+    render();
+  }
+
+  function checkAvailability(id) {
+    var r = residentById(id || S.selected);
+    if (!r) return;
+    S.selected = r.id;
+    S.route = "list";
+    S.flash = "";
+    S.flashKind = "status";
+    if (r.presence === "available") { S.state = "available"; S.flowStep = "check"; }
+    else if (r.presence === "away") { S.state = "nearby"; S.flowStep = "check"; }
+    else { S.state = "unknown"; S.flowStep = "check"; }
+    syncToolbar();
+    render();
+  }
+
+  function startChat() {
+    if (S.state !== "available") {
+      S.flash = "Разговор недоступен: сначала подтвердите присутствие.";
+      S.flashKind = "warn";
+      render();
+      return;
+    }
+    S.route = "chat";
+    S.flowStep = "talk";
+    S.flash = "Контекст разговора открыт. Сообщение не отправлено.";
+    S.flashKind = "ok";
+    syncToolbar();
+    render();
+  }
+
+  function backPeople() {
+    S.route = "list";
+    S.flowStep = "return";
+    S.flash = "Возврат к людям: список и выбранный житель сохранены; ничего не отправлено.";
+    S.flashKind = "ok";
+    syncToolbar();
+    render();
+  }
+
+  function retry() {
+    S.state = "selected";
+    S.flash = "Список жителей перезагружен (имитация).";
+    S.flashKind = "ok";
+    syncToolbar();
+    render();
+  }
+
+  function navClick(name) {
+    if (name === "Люди") {
+      S.flash = "Вы уже в разделе «Люди».";
+      S.flashKind = "status";
+    } else if (name === "Чат") {
+      S.flash = "Раздел «Чат» открывается отдельным фрагментом 375-chat.html.";
+      S.flashKind = "status";
+    } else {
+      S.flash = "Раздел «" + name + "» в этот фрагмент не входит; макет не меняет маршрут.";
+      S.flashKind = "status";
+    }
+    render();
+  }
+
+  function runFlow(step) {
+    if (step === "open") {
+      S.state = "selected"; S.route = "list"; S.selected = "mira"; S.flowStep = "open";
+      S.flash = "Экран «Люди» открыт: список и карточка.";
+      S.flashKind = "status";
+      syncToolbar(); render();
+    } else if (step === "select") {
+      selectResident("mira");
+    } else if (step === "check") {
+      checkAvailability(S.selected);
+    } else if (step === "talk") {
+      startChat();
+    } else if (step === "return") {
+      backPeople();
+    }
+  }
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-act]") : null;
+    if (!el) return;
+    var act = el.getAttribute("data-act");
+    if (act === "nav") navClick(el.getAttribute("data-nav"));
+    else if (act === "select-resident") selectResident(el.getAttribute("data-id"));
+    else if (act === "check-availability") checkAvailability(el.getAttribute("data-id"));
+    else if (act === "start-chat") startChat();
+    else if (act === "back-people") backPeople();
+    else if (act === "retry") retry();
+  });
+
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest ? ev.target.closest("[data-flow]") : null;
+    if (el) runFlow(el.getAttribute("data-flow"));
+  });
+
+  viewButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+  });
+  stateButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setState(b.getAttribute("data-state")); });
+  });
+
+  document.getElementById("people-reset").addEventListener("click", function () {
+    var mobile = narrow();
+    var view = mobile ? "mobile" : "both";
+    S.view = view;
+    S.state = mobile ? "nearby" : "selected";
+    S.selected = mobile ? "boris" : "mira";
+    S.route = "list";
+    S.flowStep = "open";
+    S.flash = "";
+    S.flashKind = "status";
+    stage.setAttribute("data-view", view);
+    syncToolbar();
+    fitFrames();
+    render();
+  });
+
+  /* On a narrow viewport "both" frames shrink to an unreadable scale; show the mobile frame
+     and open on the unavailable state so the disabled conversation and its reason are visible. */
+  if (narrow()) {
+    S.view = "mobile";
+    stage.setAttribute("data-view", "mobile");
+    S.state = "nearby";
+    S.selected = "boris";
+  }
+  fitFrames();
+  window.addEventListener("resize", fitFrames);
+  syncToolbar();
+  render();
+})();
+</script>
+</body>
+</html>

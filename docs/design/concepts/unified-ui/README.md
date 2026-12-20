@@ -9,8 +9,8 @@
 | #366 | [Инвентарь](366-items.svg) |
 | #372 | [Образ](372-appearance.svg) |
 | #373 | [Рынок](373-market.svg) |
-| #374 | [Люди](374-people.svg) |
-| #375 | [Чат](375-chat.svg) |
+| #374 | [Люди](374-people.svg) · [интерактивный handoff](374-people.html) |
+| #375 | [Чат](375-chat.svg) · [интерактивный handoff](375-chat.html) |
 | #376 | [Дела](376-tasks.svg) · [интерактивный handoff](376-tasks.html) |
 | #377 | [Цель](377-goal.svg) · [интерактивный handoff](377-goal.html) |
 | #378 | [Профиль](378-profile.svg) · [интерактивный handoff](378-profile.html) |
