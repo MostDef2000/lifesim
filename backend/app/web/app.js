@@ -2399,6 +2399,14 @@ async function submitSceneAct(refreshScene = true, textOverride = null, extras =
   const text = (textOverride == null
     ? (input ? input.value : "") : String(textOverride)).trim();
   if (!text) return;
+  // #370/#399: flag ON without a joined presence session and its live epoch
+  // has no authority to fence the /scene/act command (the backend answers
+  // 409 authority_required) — refuse before the latch and the POST, same
+  // contract as moveTo/doAction.
+  if (presenceFlagOn() && !presenceAuthorityLive()) {
+    toast(PRESENCE_HINT, true);
+    return;
+  }
   // #304: the shared submission latch — Enter + click double-fire is ONE
   // POST (the disabled button stays as today, but correctness no longer
   // depends on it).
@@ -2412,6 +2420,17 @@ async function submitSceneAct(refreshScene = true, textOverride = null, extras =
   // (textOverride) and hands the flag-ON authority extras. Flag OFF keeps
   // the exact legacy body {"text": ...} byte-for-byte.
   const body = { text };
+  // #370/#399: the plain Place submission is a mutating command too — under
+  // the flag it carries the live fencing epoch and a per-submission key
+  // (409 authority_required without them). The own-command caller below
+  // hands its own stable key via extras and overrides these. Flag OFF keeps
+  // the exact legacy body {"text": ...} byte-for-byte.
+  if (presenceAuthorityLive()) {
+    const seq = S.actionSeq;
+    S.actionSeq += 1;
+    body.expected_epoch = presenceClient.epoch;
+    body.idempotency_key = `scene-${S.character.id}-${presenceClient.epoch}-${seq}`;
+  }
   if (extras && presenceFlagOn()) {
     if (extras.expected_epoch != null) body.expected_epoch = extras.expected_epoch;
     if (extras.idempotency_key != null) body.idempotency_key = extras.idempotency_key;
@@ -5363,6 +5382,14 @@ async function submitTravel() {
   const input = document.getElementById("travel-input");
   const text = input ? input.value.trim() : "";
   if (!text) return;
+  // #370/#399: flag ON without a joined presence session and its live epoch
+  // has no authority to fence the travel-plan command (the backend answers
+  // 409 authority_required) — refuse before the latch and the POST, same
+  // contract as moveTo/doAction.
+  if (presenceFlagOn() && !presenceAuthorityLive()) {
+    toast(PRESENCE_HINT, true);
+    return;
+  }
   // #304: the travel plan reuses the ONE submission latch (no fourth
   // /actions call site — the plan's task_id joins the registry at this
   // existing call site).
@@ -5372,7 +5399,16 @@ async function submitTravel() {
   const status = document.getElementById("travel-status");
   if (status) status.textContent = travelStatusLabel();
   try {
-    const plan = await api("/travel/plan", { method: "POST", body: { text } });
+    const body = { text };
+    // #370/#399: same authority contract as moveTo/doAction. Flag OFF keeps
+    // the legacy body {"text": ...} byte-for-byte.
+    if (presenceAuthorityLive()) {
+      const seq = S.actionSeq;
+      S.actionSeq += 1;
+      body.expected_epoch = presenceClient.epoch;
+      body.idempotency_key = `travel-${S.character.id}-${presenceClient.epoch}-${seq}`;
+    }
+    const plan = await api("/travel/plan", { method: "POST", body });
     // #304: guard (a) — a session change must not accept the plan's task.
     // The acceptance runs while the token still owns the latch.
     if (!taskContinuationCurrent(token)) return;
@@ -6661,6 +6697,14 @@ function renderExternal(catalog) {
               }
               items = { [svc.itemType]: qty };
             }
+            // #370/#399: flag ON without a joined presence session and its
+            // live epoch has no authority to fence the /actions command (the
+            // backend answers 409 authority_required) — refuse before the
+            // latch and the POST, same contract as moveTo/doAction.
+            if (presenceFlagOn() && !presenceAuthorityLive()) {
+              toast(PRESENCE_HINT, true);
+              return;
+            }
             submitting = true;
             btn.disabled = true;
             const submittedHash = location.hash;
@@ -6672,10 +6716,20 @@ function renderExternal(catalog) {
             // the originating render closes that hole.
             const screenNode = ev.currentTarget.closest("main");
             try {
-              await api("/actions", { method: "POST", body: {
+              const body = {
                 character_id: S.character.id, action_type: "TRAVEL_EXTERNAL",
                 params: { service_id: Number(svcSel.value),
-                  purpose: purpose.value, items } } });
+                  purpose: purpose.value, items } };
+              // #370/#399: the same authority contract as doAction/moveTo —
+              // the live fencing epoch plus one key per SUBMISSION. Flag OFF
+              // keeps the legacy body byte-for-byte.
+              if (presenceAuthorityLive()) {
+                const seq = S.actionSeq;
+                S.actionSeq += 1;
+                body.expected_epoch = presenceClient.epoch;
+                body.idempotency_key = `travel-external-${S.character.id}-${presenceClient.epoch}-${seq}`;
+              }
+              await api("/actions", { method: "POST", body });
               toast("Поездка запланирована (транзит через порт)");
               // #77: no yank after navigation away — the task exists
               // server-side either way; only a still-current screen
@@ -9049,6 +9103,13 @@ function renderChat(session, locName) {
     if (!content) return;
     const sentNpc = npcSel.value;  // #88: guard against NPC switch mid-flight
     if (!sentNpc) return;  // #305: the empty option is "no target"
+    // #370/#399: flag ON without a joined presence session and its live epoch
+    // has no authority to fence the message POST (the backend answers 409
+    // authority_required) — refuse before the latch and every POST.
+    if (presenceFlagOn() && !presenceAuthorityLive()) {
+      toast(PRESENCE_HINT, true);
+      return;
+    }
     rt.sendBusy = true;
     // #63: a stale inline error row must not survive a new attempt. All
     // rows go — a double-send race must not leave orphaned error rows
@@ -9081,6 +9142,28 @@ function renderChat(session, locName) {
         ? "valid" : "departed";
       if (chatOpCurrent(rt, valSeq)) chatPaintPresence(rt, verdict);
       if (verdict !== "valid") return;  // zero dialogue POSTs
+      // #370/#399: the reads above awaited — authority may be gone now.
+      // Refuse before /dialogue/start and the message POST (the backend
+      // answers 409 authority_required to an unfenced command).
+      if (presenceFlagOn() && !presenceAuthorityLive()) {
+        toast(PRESENCE_HINT, true);
+        return;
+      }
+      const sid = curSession ? curSession.session_id
+        : (await api("/dialogue/start",
+          { method: "POST", body: { npc_id: sentNpc } })).session_id;
+      // #305: identity check AFTER /dialogue/start, BEFORE the message
+      // POST — an NPC switch (a fresh render) discards the stale start:
+      // no message POST on the stale session, the fresh render's shared
+      // state is never hijacked.
+      if (!chatOpCurrent(rt)) return;
+      // #370/#399: recheck at the POST — /dialogue/start awaited above, so
+      // authority can be lost in between; refuse before the typing surface
+      // instead of sending an unfenced message.
+      if (presenceFlagOn() && !presenceAuthorityLive()) {
+        toast(PRESENCE_HINT, true);
+        return;
+      }
       // #88: LLM latency is 14-45s — visibly non-frozen wait with a ticking
       // elapsed-seconds counter. #63: the wait is ALSO shown as a typing
       // bubble inside the chatlog (name + three animated dots, reduced-motion
@@ -9099,16 +9182,18 @@ function renderChat(session, locName) {
       }, 1000);
       rt.typingTimer = tick;
       typingStarted = true;
-      const sid = curSession ? curSession.session_id
-        : (await api("/dialogue/start",
-          { method: "POST", body: { npc_id: sentNpc } })).session_id;
-      // #305: identity check AFTER /dialogue/start, BEFORE the message
-      // POST — an NPC switch (a fresh render) discards the stale start:
-      // no message POST on the stale session, the fresh render's shared
-      // state is never hijacked.
-      if (!chatOpCurrent(rt)) return;
+      // #370/#399: the fenced message route requires expected_epoch and a
+      // per-submission idempotency key under the flag. Flag OFF keeps the
+      // legacy body {"content": ...} byte-for-byte.
+      const msgBody = { content };
+      if (presenceAuthorityLive()) {
+        const seq = S.actionSeq;
+        S.actionSeq += 1;
+        msgBody.expected_epoch = presenceClient.epoch;
+        msgBody.idempotency_key = `dialogue-${S.character.id}-${sid}-${presenceClient.epoch}-${seq}`;
+      }
       const r = await api(`/dialogue/${sid}/message`,
-        { method: "POST", body: { content } });
+        { method: "POST", body: msgBody });
       acknowledged = true;
       clearInterval(tick);
       typingBubble.remove();
@@ -9491,6 +9576,18 @@ async function viewInventory() {
 }
 
 async function wearToggle(objectId) {
+  // #370/#399: flag-ON authority fields, same contract as moveTo/doAction.
+  // The world snapshot is the only presence state this region may assume: it
+  // gates the shared predicate, so flag OFF (or no snapshot yet) keeps the
+  // legacy body byte-identical, and flag ON without a joined live epoch gets
+  // the honest refusal before the busy latch and the POST (the backend
+  // answers 409 authority_required).
+  const authorityLive = !!(S.world && S.world.presence_authority_enabled)
+    && presenceAuthorityLive();
+  if (S.world && S.world.presence_authority_enabled && !authorityLive) {
+    toast(PRESENCE_HINT, true);
+    return;
+  }
   // #368: no double submit; a late answer from a superseded view is dropped.
   if (invActionBusy.has(objectId)) return;
   invActionBusy.add(objectId);
@@ -9498,7 +9595,17 @@ async function wearToggle(objectId) {
   const epoch = navEpoch;
   if (location.hash === "#/inventory") renderInventory(invCache.items, invCache.listed);
   try {
-    await api("/wear", { method: "POST", body: { object_id: objectId } });
+    const body = { object_id: objectId };
+    // #370/#399: the backend's flag-ON /wear is a fenced adapter and reads
+    // expected_epoch/idempotency_key from the payload dict. Flag OFF keeps
+    // the legacy body byte-for-byte.
+    if (authorityLive) {
+      const seq = S.actionSeq;
+      S.actionSeq += 1;
+      body.expected_epoch = presenceClient.epoch;
+      body.idempotency_key = `wear-${S.character.id}-${objectId}-${presenceClient.epoch}-${seq}`;
+    }
+    await api("/wear", { method: "POST", body });
     invActionBusy.delete(objectId);
     if (gen !== invActionGen || epoch !== navEpoch) return;
     // #65: re-render the ACTIVE screen after the authoritative toggle —
@@ -10193,9 +10300,28 @@ function renderShop(offers, me, items) {
     const buyBtn = el("button", { class: "primary", type: "button",
       onclick: async () => {
         if (buyBtn.disabled) return;  // no double-submit while in flight
+        // #370/#399: flag ON without a joined presence session and its live
+        // epoch has no authority to fence the buy (the backend answers 409
+        // authority_required) — refuse before disabling the button and POSTing.
+        if (presenceFlagOn() && !presenceAuthorityLive()) {
+          toast(PRESENCE_HINT, true);
+          return;
+        }
         buyBtn.disabled = true;
         try {
-          await api(`/market/offers/${buy.id}/buy`, { method: "POST" });
+          // #370/#399: the fenced /buy reads expected_epoch/idempotency_key
+          // from the payload dict. Flag OFF keeps the exact legacy request
+          // (method only, no body) byte-for-byte.
+          let opts = { method: "POST" };
+          if (presenceAuthorityLive()) {
+            const seq = S.actionSeq;
+            S.actionSeq += 1;
+            opts = { method: "POST", body: {
+              expected_epoch: presenceClient.epoch,
+              idempotency_key: `market-buy-${S.character.id}-${buy.id}-${presenceClient.epoch}-${seq}`,
+            } };
+          }
+          await api(`/market/offers/${buy.id}/buy`, opts);
           S.shopConfirm = null;
           toast(`Покупка состоялась: ${buy.item_name} за ${buy.price} ₽`);
           await refreshShop();  // balance refresh comes from the read model
