@@ -14,10 +14,10 @@
 | #376 | [Дела](376-tasks.svg) · [интерактивный handoff](376-tasks.html) |
 | #377 | [Цель](377-goal.svg) · [интерактивный handoff](377-goal.html) |
 | #378 | [Профиль](378-profile.svg) · [интерактивный handoff](378-profile.html) |
-| #379 | [Дом](379-home.svg) |
-| #380 | [Карьера](380-career.svg) |
+| #379 | [Дом](379-home.svg) · [интерактивный handoff](379-home.html) |
+| #380 | [Карьера](380-career.svg) · [интерактивный handoff](380-career.html) |
 | #381 | [События](381-events.svg) |
-| #382 | [Внешний мир](382-external.svg) |
+| #382 | [Внешний мир](382-external.svg) · [интерактивный handoff](382-external.html) |
 | #383 | [Настройки](383-settings.svg) |
 | #384 | [Вход](384-login.svg) · [интерактивный handoff](384-login.html) |
 | #385 | [Создание персонажа](385-create.svg) · [интерактивный handoff](385-create.html) |
