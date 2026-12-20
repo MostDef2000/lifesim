@@ -11,7 +11,7 @@
 | W6A-01 | `spec.md`: матрица интересов/пресетов, правила R1–R12, шесть направлений, два пилота, Gherkin | `done` | Файл создан; ни одно будущее действие не помечено доступным |
 | W6A-02 | `plan.md`: текущее поведение, дизайн, risk profile, validation plan | `done` | Файл создан; каждый факт §1 подтверждён кодом/конфигом |
 | W6A-03 | `tasks.md`: этот ledger | `done` | Файл создан; нет production-задач |
-| W6A-04 | Статические проверки артефакта | `done` | `git diff --check` exit 0; HEAD `422823a` неизменен; в `git status --short` только `?? specs/044-activity-catalog/` (+ чужие untracked-файлы других воркеров); Markdown-проверка: 0 ошибок |
+| W6A-04 | Статические проверки артефакта | `done` | `git diff --check` exit 0; HEAD `f310296` неизменен; в `git status --short` только изменения `specs/044-activity-catalog/` (+ чужие untracked-файлы других воркеров); Markdown-проверка: 0 ошибок |
 
 ## W6-B — будущие пилоты (вне этой работы)
 
@@ -34,15 +34,15 @@
 ```bash
 cd lifesim
 git diff --check        # ожидается exit 0, без вывода
-git status --short      # ожидается только ?? specs/044-activity-catalog/ (+ чужой atlas-артефакт)
-git rev-parse --short HEAD  # ожидается 422823a (неизменен)
+git status --short      # ожидается только M specs/044-activity-catalog/{spec,plan,tasks}.md (+ чужие untracked-файлы)
+git rev-parse --short HEAD  # ожидается f310296 (неизменен)
 ```
 
-Observed (2026-12-20):
+Observed (2026-12-21, `spec/wave6-catalog`, родитель `cd7e48a` — merge PR #455):
 
 - `git diff --check` → без вывода, exit 0.
-- `git status --short` → `?? specs/044-activity-catalog/`, `?? tests/m370/test_pilot_browser.py`, `?? tests/m370/test_pilot_frame_browser.py`; последние два — untracked-файлы другого воркера, не создавались и не изменялись этой работой.
-- `git rev-parse --short HEAD` → `422823a` (до и после записи, неизменен).
+- `git status --short` → ` M specs/044-activity-catalog/plan.md`, ` M specs/044-activity-catalog/spec.md`, ` M specs/044-activity-catalog/tasks.md`, `?? tests/m370/test_pilot_browser.py`, `?? tests/m370/test_pilot_frame_browser.py`; последние два — untracked-файлы другого воркера, не создавались и не изменялись этой работой.
+- `git rev-parse --short HEAD` → `f310296` (до и после записи, неизменен).
 - Markdown-check (fence balance, один H1 на файл, относительные ссылки, ширина таблиц): `ERRORS: none`, exit 0.
 - Сверка §4.1 с registry: множество действий совпадает (`MATCH: True`).
 

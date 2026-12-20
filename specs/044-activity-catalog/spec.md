@@ -1,6 +1,6 @@
 # 044 — Activity catalog: реальные занятия для интересов (#404)
 
-**Статус:** SDD-спека post-MVP волны 6 (docs-only). Нормативные источники: [026 Living Personality](../026-living-personality/spec.md) §2/§6/§8, [030 Delivery roadmap](../030-delivery-roadmap/spec.md) (волна 6), [031 Personality](../031-personality/spec.md), [033 Motivation](../033-motivation/spec.md), Конституция `.specify/memory/constitution.md`. База: `08c4010` (origin/main). Этот документ не реализует ни одного нового действия и не объявляет каталог расширенным; каждый пилот требует собственного bounded implementation issue.
+**Статус:** SDD-спека post-MVP волны 6 (docs-only). Нормативные источники: [026 Living Personality](../026-living-personality/spec.md) §2/§6/§8, [030 Delivery roadmap](../030-delivery-roadmap/spec.md) (волна 6), [031 Personality](../031-personality/spec.md), [033 Motivation](../033-motivation/spec.md), Конституция `.specify/memory/constitution.md`. База: `f310296` (`spec/wave6-catalog`; родитель `cd7e48a` — merge PR #455). Этот документ не реализует ни одного нового действия и не объявляет каталог расширенным; каждый пилот требует собственного bounded implementation issue.
 
 ## 1. Outcome
 
@@ -61,21 +61,25 @@
 
 `SOCIALIZE` в `config/default.yaml` и `config/production.yaml` выключен (`social.enabled: false`) → уровень `gated`, а не `available`.
 
+Колонка «Интересы» — смысловое соответствие для этого каталога, а не реализованный маппинг: ranker даёт лишь малый keyword-nudge по подстрокам (`backend/app/actions/ranker.py:66-72`), интерес без совпадения ключевого слова score не меняет (`ranker.py:108-123`).
+
 ### 4.2 Явные операции и маршруты (не registry)
 
 | Операция | Точка | Условия | Эффект | События | Интересы |
 |---|---|---|---|---|---|
-| CONSTRUCT | `POST /build` | чертёж из `construction.costs`; материалы (`wood_pile`); физическая задача | расход материалов; новый объект | CONSTRUCTED | craft, home |
-| TRAVEL_EXTERNAL | `POST /actions` (params) / `POST /travel/plan` | `service_id`; purpose 1..64; у пирса; деньги на дорогу и корзину; NPC только при `external.npc_utility` (false) | деньги бизнес-организации; предметы; лечение | TRAVEL_EXTERNAL_DEPARTED/RETURNED | travel |
+| CONSTRUCT | `POST /build` | чертёж из `construction.costs`; маршрут ставит задачу без проверки материалов и активной задачи; наличие `required_items` (напр. `wood_pile`) проверяется при завершении задачи | расход материалов при завершении; новый объект | CONSTRUCTED | craft, home |
+| TRAVEL_EXTERNAL | `POST /actions` (params) | `service_id`; purpose 1..64; у пирса; деньги на дорогу и корзину; NPC только при `external.npc_utility` (false) | деньги бизнес-организации; предметы; лечение | TRAVEL_EXTERNAL_DEPARTED/RETURNED | travel |
 | Рынок: offer/list/buy/cancel | `/market/offers*` | свой объект, цена; атомарная операция | ledger + передача объекта | MARKET_LISTED, MARKET_SOLD | business |
 | Wear / take_off | `/wear`, `/scene/act` | свой wearable | мгновенно; worn state | — | — |
-| Диалог с NPC | `/dialogue/start`, `/dialogue/{id}/message` | player ↔ NPC (не player ↔ player); LLM опционален, есть fallback | эффект встречи на relationship | dialogue-события | communication, relationships |
+| Диалог с NPC | `/dialogue/start`, `/dialogue/{id}/message` | player ↔ NPC (не player ↔ player); LLM опционален, есть fallback | эффект встречи на relationship | RELATIONSHIP_FORMED, RELATIONSHIP_CHANGED | communication, relationships |
 | Письма | `/messages` | контакт или co-location | MESSAGE_SENT; детерминированный автоответ NPC | MESSAGE_SENT | communication |
 | Романтика | `/interactions/romantic` | `romance.enabled`; consent; детерминированное решение NPC | InteractionPermission | — | relationships |
 | Партнёрство | `/characters/{id}/partnership` | affection ≥ порог; 18+; NPC; один партнёр | Partnership + роли | PARTNERSHIP_DECLARED | relationships |
-| Цели/желание игрока | `/characters/{cid}/goals`, `/desire` | явный ввод игрока | само действие не создаёт | GOAL_QUEUED | — |
-| Wishes | `/characters/{cid}/wishes*` | только при `world.presence_authority_enabled` | proposal → accept/defer; задача только по accept | wish-статусы | все (видимое намерение) |
-| Праздник/выборы/законы | tick | `org.enabled` | мировые процессы, не выбор игрока | ORG_FEAST, ELECTION, LAW_ENACTED | business, relationships (частично) |
+| Цели/желание игрока | `/characters/{cid}/goals`; `/desire` | явный ввод игрока | само действие не создаёт | GOAL_QUEUED (только goals; `/desire` пишет CharacterDesire без WorldEvent) | — |
+| Wishes | `/characters/{cid}/wishes*` | только при `world.presence_authority_enabled` | proposal → accept/defer; задача только по accept | — / status only (`wish.status`) | все (видимое намерение) |
+| Праздник/выборы/законы | tick | `org.enabled` + `social.enabled` (законы: ещё `org.laws.enabled`) | мировые процессы, не выбор игрока | ORG_FEAST, ELECTION, LAW_ENACTED | business, relationships (частично) |
+
+`POST /travel/plan` не является внешней поездкой: он граундит пункт назначения и создаёт обычный MOVE (`backend/app/api/app.py:1798-2007`).
 
 ### 4.3 Интерес → реально поддержанное занятие
 
@@ -215,7 +219,7 @@
 | Memory | возможна, но не заменяет эффект |
 | Visible intentions | **не предлагать** до выбора эффекта |
 | Autonomy criterion | нет, пока эффект не определён |
-| Grounding | home; покупка книги — существующий external purchase |
+| Grounding | home; внешняя покупка существует как механика, но книги в сервисном каталоге нет (`config/default.yaml:281-291`) — нужен отдельный предмет/сервис |
 | Не обещать | навыки, IQ, профессии, прокачку |
 
 ## 7. Pilot candidates (ровно два)
@@ -238,7 +242,7 @@
 
 ## 8. Acceptance evidence (план)
 
-Для этого артефакта: Markdown-разбор трёх файлов, валидность относительных ссылок, `git diff --check` (exit 0), `git status --short` (только три новых файла + чужой atlas-артефакт), неизменный HEAD. Для будущих пилотов: evidence в их собственных `tasks.md` форматом «команда → observed output → SHA». Сейчас ни одна строка evidence для пилотов не заявляется.
+Для этого артефакта: Markdown-разбор трёх файлов, валидность относительных ссылок, `git diff --check` (exit 0), `git status --short` (изменения только в этой папке; чужие untracked-файлы других воркеров не трогаются), неизменный HEAD `f310296`. Для будущих пилотов: evidence в их собственных `tasks.md` форматом «команда → observed output → SHA». Сейчас ни одна строка evidence для пилотов не заявляется.
 
 ## 9. Отношение к будущим спекам
 
@@ -261,7 +265,7 @@ Feature: Каталог занятий (#404)
       And в registry нет действий с этими интересами
       When герой открывает профиль или список предложений
       Then ни один из этих интересов не предлагает кнопку действия
-      And wish с action_type вне registry/маршрутов не создаётся
+      And wish с action_type вне registry/маршрутов при accept получает `unavailable`/`unknown_action`, а не задачу
       And «возможно» без bounded issue не показывается
 
     Scenario: communication имеет реальные действия
