@@ -807,3 +807,166 @@ def test_legacy_receipt_replay_without_interrupt_field(tick_env):
         }
         assert len(_tasks(env)) == 1
         assert _receipt_count(env) == 1
+
+
+def _seed_reachable_drink_well(env):
+    """Seed DRINK prerequisites and a route from the fixture origin."""
+    well_id = _seed_drink_prerequisites(env)
+    with env.factory() as session:
+        session.add(LocationLink(
+            world_id=env.world_id,
+            from_location_id=1,
+            to_location_id=well_id,
+            travel_minutes=10,
+        ))
+        session.commit()
+    return well_id
+
+
+def test_interrupt_unreachable_drink_prerequisite_refuses_without_cancellation(tick_env):
+    env = tick_env
+    # Deliberately add no LocationLink: DRINK validates, but its well is
+    # disconnected from the character's current location.
+    _seed_drink_prerequisites(env)
+    old_id = _seed_active(env, "WORK")
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        before = _facts(env)
+        response = joined.client.post(
+            "/actions",
+            json=_command(
+                joined.epoch,
+                "interrupt-unreachable-drink",
+                action_type="DRINK",
+            ),
+        )
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"].startswith("action not possible")
+        # _facts includes WORK's parameters, including restored_until.
+        assert _facts(env) == before
+        assert len(_tasks(env)) == 1
+
+    assert _task(env, old_id).status == "active"
+
+
+def test_interrupt_cancelled_move_cancels_linked_drink(tick_env):
+    env = tick_env
+    _seed_reachable_drink_well(env)
+    old_id = _seed_active(env, "WORK")
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        response = joined.client.post(
+            "/actions",
+            json=_command(
+                joined.epoch,
+                "interrupt-cancelled-move-drink",
+                action_type="DRINK",
+            ),
+        )
+        assert response.status_code == 201, response.text
+        drink_id = response.json()["task_id"]
+
+    tasks = _tasks(env)
+    move = next((task for task in tasks if task.task_type == "MOVE"), None)
+    assert move is not None
+    drink = _task(env, drink_id)
+    assert move.status == "active"
+    assert drink.status == "planned"
+    assert drink.started_at is None
+    assert _task(env, old_id).status == "cancelled"
+
+    # Cancel only the prerequisite root.  The next lifecycle pass must settle
+    # its dependent rather than activating DRINK from the old location.
+    with env.factory() as session:
+        move = session.get(CharacterTask, move.id)
+        move.status = "cancelled"
+        move.ends_at = INTERRUPT_AT
+        session.commit()
+
+    assert _task(env, drink_id).status == "planned"
+    _progress(env, INTERRUPT_AT)
+    drink = _task(env, drink_id)
+    assert drink.status == "cancelled"
+    assert drink.started_at is None
+    assert _reason(drink) == "prerequisite_cancelled"
+
+
+def test_interrupt_completed_move_prioritizes_drink_over_older_eat(tick_env):
+    env = tick_env
+    well_id = _seed_reachable_drink_well(env)
+    old_id = _seed_active(env, "WORK")
+    with env.factory() as session:
+        food = WorldObject(
+            world_id=env.world_id,
+            object_type="food_bread",
+            owner_character_id=CHARACTER,
+            location_id=well_id,
+            quantity=2,
+            object_metadata="{}",
+        )
+        session.add(food)
+        session.flush()
+        food_id = food.id
+        session.commit()
+    eat_id = _seed_task(
+        env, task_type="EAT", status="planned", source="player",
+    )
+    with env.factory() as session:
+        eat = session.get(CharacterTask, eat_id)
+        eat.parameters = json.dumps({"object_id": food_id})
+        session.commit()
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        response = joined.client.post(
+            "/actions",
+            json=_command(
+                joined.epoch,
+                "interrupt-completed-move-drink",
+                action_type="DRINK",
+            ),
+        )
+        assert response.status_code == 201, response.text
+        drink_id = response.json()["task_id"]
+
+    tasks = _tasks(env)
+    move = next((task for task in tasks if task.task_type == "MOVE"), None)
+    assert move is not None
+    assert eat_id < move.id
+    assert move.status == "active"
+    assert _task(env, drink_id).status == "planned"
+    assert _task(env, eat_id).status == "planned"
+
+    _progress(env, INTERRUPT_AT + 10)
+    assert _task(env, move.id).status == "completed"
+    assert _task(env, drink_id).status == "active"
+    assert _task(env, eat_id).status == "planned"
+    assert _location(env) == well_id
+    assert _task(env, old_id).status == "cancelled"
+
+
+@pytest.mark.parametrize("interrupt", ["false", 1], ids=["string-false", "integer-one"])
+def test_interrupt_requires_json_true(tick_env, interrupt):
+    env = tick_env
+    old_id = _seed_active(env, "WORK")
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        before = _facts(env)
+        response = joined.client.post(
+            "/actions",
+            json=_command(
+                joined.epoch,
+                "non-boolean-interrupt",
+                interrupt=interrupt,
+            ),
+        )
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == "BUSY"
+        assert _facts(env) == before
+        assert len(_tasks(env)) == 1
+
+    # Successful interrupt tests above use JSON true; these values do not consent.
+    assert _task(env, old_id).status == "active"

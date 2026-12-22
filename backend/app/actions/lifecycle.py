@@ -211,16 +211,23 @@ def activate(
         next_task_query = next_task_query.filter(
             ~CharacterTask.id.in_(exclude_task_ids)
         )
+    # #461 review: ONE ordered candidate list, built once. A ready chain
+    # dependent (its chain root already completed) sorts before unrelated
+    # planned tasks, then by id -- after a replacement MOVE completes, its
+    # queued action starts before older FIFO work. Unrelated tasks keep FIFO
+    # by id. Keys are O(1) per task (authority row by pk, root by id), never
+    # a scan of completed history, and the planned queue is small.
+    candidates = list(next_task_query.order_by(CharacterTask.id))
+    candidates.sort(key=lambda task: _continuation_sort_key(session, task))
     # #461 (A04): the replacement command is the first candidate. If it is
-    # not planned (already advanced, fenced or foreign) the query below keeps
-    # the legacy FIFO order byte-for-byte.
-    next_task = None
+    # not planned (already advanced, fenced or foreign) the ordered list is
+    # used unchanged.
     if prefer_task_id is not None:
-        next_task = next_task_query.filter(
-            CharacterTask.id == prefer_task_id
-        ).first()
-    if next_task is None:
-        next_task = next_task_query.order_by(CharacterTask.id).first()
+        for index, task in enumerate(candidates):
+            if task.id == prefer_task_id:
+                candidates.insert(0, candidates.pop(index))
+                break
+    next_task = candidates[0] if candidates else None
 
     # M2 (#441): the wish checks apply per candidate inside the loop below.
     # Autonomous activation inherits no authority from an earlier presence:
@@ -269,6 +276,7 @@ def activate(
     # ``started_at`` stays untouched in every advancing case -- the task
     # never ran.
     params: Any = None
+    candidate_index = 0
     while next_task is not None:
         try:
             params = json.loads(next_task.parameters)
@@ -335,11 +343,10 @@ def activate(
                     session, next_task, WISH_STATUS_CANCELLED, timestamp,
                     terminal_reason="prerequisite_cancelled",
                 )
+        candidate_index += 1
         next_task = (
-            next_task_query
-            .filter(CharacterTask.id > next_task.id)
-            .order_by(CharacterTask.id)
-            .first()
+            candidates[candidate_index]
+            if candidate_index < len(candidates) else None
         )
 
     if not next_task:
@@ -1003,6 +1010,25 @@ def _chain_root(
         if member.id < task.id
     ]
     return earlier[0] if earlier else None
+
+
+def _continuation_sort_key(
+    session: Session, task: CharacterTask,
+) -> tuple[int, int]:
+    """Activation order key: ready chain dependents first, then FIFO by id.
+
+    A dependent is ready when its chain root has completed (the prerequisite
+    MOVE is done), so the rest of that chain starts before unrelated planned
+    work. Everything else -- chain roots, unstarted chains, tasks without a
+    chain -- keeps the legacy FIFO-by-id order.
+    """
+    chain_id = _task_chain_id(session, task)
+    root = (
+        _chain_root(session, task, chain_id)
+        if chain_id is not None else None
+    )
+    ready = 0 if root is not None and root.status == "completed" else 1
+    return (ready, task.id)
 
 
 def _cancel_planned_task(

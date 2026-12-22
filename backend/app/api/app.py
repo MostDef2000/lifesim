@@ -1365,7 +1365,7 @@ def create_app(
         # retry with a flipped flag is COMMAND_CONFLICT. Flag OFF ignores it.
         # Typed ``Any`` so arbitrary JSON (object/list/null) parses instead of
         # 422-ing on the flag-off path, which never reads it; the flag-on
-        # branch coerces with ``bool(...)``.
+        # branch treats only the JSON boolean ``true`` as consent.
         interrupt: Any = False
 
     def _validated_enqueue(
@@ -1482,7 +1482,11 @@ def create_app(
             # client-supplied — they are derived from the authenticated user
             # under the write lock.
             from app.actions import arbiter
-            from app.db.models import CharacterPresence, CharacterTask
+            from app.db.models import (
+                CharacterPresence,
+                CharacterTask,
+                CharacterTaskAuthority,
+            )
             from app.presence import lease as _lease
 
             if body.expected_epoch is None or body.idempotency_key is None:
@@ -1495,7 +1499,10 @@ def create_app(
             char_id = body.character_id
             action_type = body.action_type
             raw_params = body.params
-            interrupt = bool(body.interrupt)
+            # #461 review: consent is the JSON boolean ``true`` only --
+            # ``"false"``, ``1``, ``{}`` and ``null`` are not consent (BUSY
+            # path). Flag OFF never reads the field.
+            interrupt = body.interrupt is True
             expected_epoch = body.expected_epoch
             idempotency_key = body.idempotency_key
             session.rollback()
@@ -1602,6 +1609,7 @@ def create_app(
                     )
                     pre_validated_params = None
                     needs_move = None
+                    move_task = None
                     if active is not None:
                         # #461 (A04): an active task is preempted only by an
                         # explicit interrupt of an interruptible type, and the
@@ -1648,6 +1656,28 @@ def create_app(
                                 status_code=422,
                                 detail=f"action not possible: {reason}",
                             )
+                        # #461 review: resolve the prerequisite route BEFORE
+                        # cancelling anything. An impossible route rejects the
+                        # whole command with zero writes (the running task is
+                        # untouched); only a resolved path proceeds to
+                        # cancel + enqueue MOVE + action.
+                        move_path = None
+                        move_minutes = None
+                        if (
+                            needs_move is not None
+                            and live_char.location_id != needs_move
+                        ):
+                            from app.world.seed_world import find_path
+
+                            move_path, move_minutes = find_path(
+                                session, live_char.world_id,
+                                live_char.location_id, needs_move,
+                            )
+                            if not move_path:
+                                raise HTTPException(
+                                    status_code=422,
+                                    detail="action not possible: impossible route",
+                                )
                         # Everything below shares this serialized transaction:
                         # an exception rolls the restore, the cancellation and
                         # the receipt back together.
@@ -1667,29 +1697,19 @@ def create_app(
                                 session, member, WISH_STATUS_CANCELLED,
                                 now_ts, terminal_reason="player_interrupt",
                             )
-                    # #461 review: honor the prerequisite MOVE the validator
-                    # reported. The replacement action must not run from the
-                    # wrong location: enqueue the MOVE first and let the
-                    # action stay planned behind it (FIFO after completion).
-                    move_task = None
-                    if (
-                        needs_move is not None
-                        and live_char.location_id != needs_move
-                    ):
-                        from app.actions.lifecycle import enqueue_task
-                        from app.world.seed_world import find_path
+                        # #461 review: honor the prerequisite MOVE the
+                        # validator reported. The replacement action must not
+                        # run from the wrong location: enqueue the MOVE first
+                        # and let the action stay planned behind it.
+                        if move_path:
+                            from app.actions.lifecycle import enqueue_task
 
-                        path, total_minutes = find_path(
-                            session, live_char.world_id,
-                            live_char.location_id, needs_move,
-                        )
-                        if path:
                             move_task = enqueue_task(
                                 session, live_char.world_id, live_char,
                                 "MOVE", "player",
                                 {
-                                    "path": path,
-                                    "total_minutes": total_minutes,
+                                    "path": move_path,
+                                    "total_minutes": move_minutes,
                                     "from": live_char.location_id,
                                 },
                                 now_ts, state["settings"],
@@ -1720,6 +1740,19 @@ def create_app(
                         # still applies the full candidate check loop. With a
                         # prerequisite MOVE queued, the MOVE is the one that
                         # starts now; the action follows it on completion.
+                        # #461 review: MOVE -> action is one dependency chain
+                        # rooted at the MOVE. enqueue_task() stamped both
+                        # authority rows (authority_epoch above), so the link
+                        # is a server-side write in this same transaction; the
+                        # reader honors authority chain_id for any source.
+                        if move_task is not None and task is not None:
+                            chain_id = str(move_task.id)
+                            for member_id in (move_task.id, task.id):
+                                authority_row = session.get(
+                                    CharacterTaskAuthority, member_id
+                                )
+                                if authority_row is not None:
+                                    authority_row.chain_id = chain_id
                         activate(
                             session, live_char, now_ts, state["settings"],
                             authority_epoch=expected_epoch,
