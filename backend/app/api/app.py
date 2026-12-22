@@ -1363,8 +1363,10 @@ def create_app(
         # #461 (A04): explicit player interrupt of the active task. Part of
         # the command intent -- the receipt payload hashes it, so a same-key
         # retry with a flipped flag is COMMAND_CONFLICT. Flag OFF ignores it.
-        # ``None`` is accepted as False (a JSON ``null`` must not 422).
-        interrupt: bool | None = False
+        # Typed ``Any`` so arbitrary JSON (object/list/null) parses instead of
+        # 422-ing on the flag-off path, which never reads it; the flag-on
+        # branch coerces with ``bool(...)``.
+        interrupt: Any = False
 
     def _validated_enqueue(
         session: Session, character: Character, action_type: str,
@@ -1545,9 +1547,22 @@ def create_app(
                     raise HTTPException(status_code=exc.status, detail=exc.code)
                 if receipt is not None:
                     if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
-                        raise HTTPException(
-                            status_code=409, detail=_lease.COMMAND_CONFLICT
-                        )
+                        # #461 review: receipts written before ``interrupt``
+                        # joined the command intent hashed the legacy payload.
+                        # A flag-off retry of such a command is a replay, not
+                        # a conflict; new receipts keep the inclusive hash.
+                        legacy_payload = {
+                            "route": receipt_payload["route"],
+                            "character_id": receipt_payload["character_id"],
+                            "action_type": receipt_payload["action_type"],
+                            "params": receipt_payload["params"],
+                        }
+                        if interrupt or _lease._payload_hash(
+                            legacy_payload
+                        ) != receipt["payload_hash"]:
+                            raise HTTPException(
+                                status_code=409, detail=_lease.COMMAND_CONFLICT
+                            )
                     outcome = receipt.get("outcome") or {}
                     if (
                         outcome.get("task_type") is not None
@@ -1586,6 +1601,7 @@ def create_app(
                         .first()
                     )
                     pre_validated_params = None
+                    needs_move = None
                     if active is not None:
                         # #461 (A04): an active task is preempted only by an
                         # explicit interrupt of an interruptible type, and the
@@ -1604,6 +1620,15 @@ def create_app(
 
                         if not interrupt:
                             raise HTTPException(status_code=409, detail="BUSY")
+                        # #461 review: prisoners make no decisions
+                        # (progress_tick skips them) -- an interrupt must not
+                        # preempt their work either. Same restriction as the
+                        # lifecycle guard, checked before any mutation.
+                        if (
+                            live_char.prison_until_day is not None
+                            and live_char.prison_until_day > now_ts // 1440
+                        ):
+                            raise HTTPException(status_code=409, detail="BUSY")
                         if active.ends_at is not None and now_ts >= active.ends_at:
                             # #461: an already-due task is the lifecycle's to
                             # settle -- an interrupt must not cancel it (and
@@ -1613,7 +1638,7 @@ def create_app(
                             raise HTTPException(
                                 status_code=409, detail="NOT_INTERRUPTIBLE"
                             )
-                        ok, reason, _needs_move, pre_validated_params = validate(
+                        ok, reason, needs_move, pre_validated_params = validate(
                             session, live_char.world_id, live_char,
                             action_type, now_ts, state["settings"],
                             params=raw_params or {},
@@ -1642,6 +1667,36 @@ def create_app(
                                 session, member, WISH_STATUS_CANCELLED,
                                 now_ts, terminal_reason="player_interrupt",
                             )
+                    # #461 review: honor the prerequisite MOVE the validator
+                    # reported. The replacement action must not run from the
+                    # wrong location: enqueue the MOVE first and let the
+                    # action stay planned behind it (FIFO after completion).
+                    move_task = None
+                    if (
+                        needs_move is not None
+                        and live_char.location_id != needs_move
+                    ):
+                        from app.actions.lifecycle import enqueue_task
+                        from app.world.seed_world import find_path
+
+                        path, total_minutes = find_path(
+                            session, live_char.world_id,
+                            live_char.location_id, needs_move,
+                        )
+                        if path:
+                            move_task = enqueue_task(
+                                session, live_char.world_id, live_char,
+                                "MOVE", "player",
+                                {
+                                    "path": path,
+                                    "total_minutes": total_minutes,
+                                    "from": live_char.location_id,
+                                },
+                                now_ts, state["settings"],
+                                authority_epoch=expected_epoch,
+                                session_generation=session_generation,
+                                now_utc=authority_now,
+                            )
                     task, reject_reason = _validated_enqueue(
                         session, live_char, action_type, raw_params, now_ts,
                         authority_epoch=expected_epoch,
@@ -1662,13 +1717,18 @@ def create_app(
                     if active is not None:
                         # #461 (A04): the replacement command runs NEXT -- an
                         # older planned task must not start first. activate()
-                        # still applies the full candidate check loop.
+                        # still applies the full candidate check loop. With a
+                        # prerequisite MOVE queued, the MOVE is the one that
+                        # starts now; the action follows it on completion.
                         activate(
                             session, live_char, now_ts, state["settings"],
                             authority_epoch=expected_epoch,
                             session_generation=session_generation,
                             now_utc=authority_now,
-                            prefer_task_id=task.id,
+                            prefer_task_id=(
+                                move_task.id if move_task is not None
+                                else task.id
+                            ),
                         )
                     try:
                         _lease.put_receipt(

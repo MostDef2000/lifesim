@@ -36,7 +36,7 @@ from app.db.models import (
     WorldEvent,
     WorldObject,
 )
-from app.presence.lease import serialized
+from app.presence.lease import _payload_hash, serialized
 
 __all__ = ["arbiter_env", "tick_env"]
 
@@ -123,6 +123,7 @@ def _seed_drink_prerequisites(env):
             quantity=10.0,
         ))
         session.commit()
+        return well.id
 
 
 def _progress(env, timestamp):
@@ -137,6 +138,11 @@ def _needs(env):
     with env.factory() as session:
         needs = session.get(CharacterNeeds, CHARACTER)
         return tuple(getattr(needs, name) for name in NEED_NAMES)
+
+
+def _location(env):
+    with env.factory() as session:
+        return session.get(Character, CHARACTER).location_id
 
 
 def _task_snapshot(env, task_id):
@@ -553,14 +559,17 @@ def test_interrupt_replay_returns_original_snapshot_after_completion(tick_env):
 
 def test_interrupt_replacement_precedes_existing_planned_command(tick_env):
     env = tick_env
-    _seed_drink_prerequisites(env)
+    well_id = _seed_drink_prerequisites(env)
     old_id = _seed_active(env, "WORK")
     with env.factory() as session:
+        # Both the replacement and the older planned EAT are valid at the
+        # well; precedence must not depend on an invalid remote activation.
+        session.get(Character, CHARACTER).location_id = well_id
         food = WorldObject(
             world_id=env.world_id,
             object_type="food_bread",
             owner_character_id=CHARACTER,
-            location_id=1,
+            location_id=well_id,
             quantity=2,
             object_metadata="{}",
         )
@@ -671,3 +680,130 @@ def test_interrupt_idle_is_allowed(tick_env):
     _assert_player_interrupt(old)
     _progress(env, INTERRUPT_AT)
     assert _task(env, new_id).status == "active"
+
+
+def test_interrupt_replacement_move_prerequisite_precedes_drink(tick_env):
+    env = tick_env
+    well_id = _seed_drink_prerequisites(env)
+    with env.factory() as session:
+        session.add(LocationLink(
+            world_id=env.world_id,
+            from_location_id=1,
+            to_location_id=well_id,
+            travel_minutes=10,
+        ))
+        session.commit()
+    old_id = _seed_active(env, "WORK")
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        response = joined.client.post(
+            "/actions",
+            json=_command(
+                joined.epoch,
+                "interrupt-drink-with-move",
+                action_type="DRINK",
+            ),
+        )
+        assert response.status_code == 201, response.text
+
+    tasks = _tasks(env)
+    move = next((task for task in tasks if task.task_type == "MOVE"), None)
+    drink = next((task for task in tasks if task.task_type == "DRINK"), None)
+    assert move is not None
+    assert drink is not None
+    assert move.status == "active"
+    assert drink.status == "planned"
+    assert drink.id > move.id
+    assert _task(env, old_id).status == "cancelled"
+    assert _location(env) == 1
+
+    # The interrupt and an ordinary lifecycle pass do not move the character;
+    # only completion of the prerequisite MOVE changes the location.
+    _progress(env, INTERRUPT_AT)
+    assert _task(env, move.id).status == "active"
+    assert _task(env, drink.id).status == "planned"
+    assert _location(env) == 1
+
+    _progress(env, INTERRUPT_AT + 10)
+    assert _task(env, move.id).status == "completed"
+    assert _task(env, drink.id).status == "active"
+    assert _location(env) == well_id
+
+
+def test_interrupt_prisoned_character_is_busy_and_untouched(tick_env):
+    env = tick_env
+    old_id = _seed_active(
+        env, "WORK", parameters={"restored_until": 100},
+    )
+    _set_game_time(env, INTERRUPT_AT)
+    with env.factory() as session:
+        character = session.get(Character, CHARACTER)
+        character.prison_until_day = INTERRUPT_AT // 1440 + 1
+        session.commit()
+
+    with _joined(env) as joined:
+        before = _facts(env)
+        response = joined.client.post(
+            "/actions",
+            json=_command(
+                joined.epoch,
+                "interrupt-while-prisoned",
+                action_type="SLEEP",
+            ),
+        )
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == "BUSY"
+        assert _facts(env) == before
+
+    assert _task(env, old_id).status == "active"
+    assert len(_tasks(env)) == 1
+    assert json.loads(_task(env, old_id).parameters)["restored_until"] == 100
+
+
+def test_legacy_receipt_replay_without_interrupt_field(tick_env):
+    env = tick_env
+    existing_id = _seed_task(
+        env,
+        task_type="WORK",
+        status="completed",
+        source="player",
+        started_at=100,
+        ends_at=110,
+        completed_at=110,
+    )
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        payload = _command(
+            joined.epoch, "legacy-replay", action_type="SLEEP",
+        )
+        del payload["interrupt"]
+        legacy_payload = {
+            "route": "actions",
+            "character_id": CHARACTER,
+            "action_type": payload["action_type"],
+            "params": payload["params"],
+        }
+        with env.factory() as session:
+            session.add(CharacterCommandReceipt(
+                character_id=CHARACTER,
+                owner_id=env.owner_id,
+                session_generation=env.owner.session_generation,
+                authority_epoch=joined.epoch,
+                idempotency_key=payload["idempotency_key"],
+                payload_hash=_payload_hash(legacy_payload),
+                outcome_json=json.dumps({"task_id": existing_id}),
+                created_at=env.clock.utc,
+            ))
+            session.commit()
+
+        replay = joined.client.post("/actions", json=payload)
+        assert replay.status_code == 201, replay.text
+        assert replay.json() == {
+            "task_id": existing_id,
+            "task_type": "WORK",
+            "status": "completed",
+        }
+        assert len(_tasks(env)) == 1
+        assert _receipt_count(env) == 1
