@@ -27,6 +27,7 @@ from tests.m400.test_wish_activation import (
 )
 
 from app.actions.lifecycle import (
+    WISH_STATUS_CANCELLED,
     _advance_character,
     _convert_queued_goal,
     _enqueue_decision,
@@ -725,3 +726,53 @@ def test_corrupt_player_task_does_not_bypass_wish_revalidation(wish_env):
         assert character.location_id == location_id
         needs = session.get(CharacterNeeds, env.character_id)
         assert tuple(getattr(needs, name) for name in need_names) == needs_before
+
+
+def test_corrupt_accepted_wish_task_settles_wish_and_frees_dedup_key(wish_env):
+    """A corrupt accepted task must not leave its wish blocking proposals."""
+    env = wish_env
+    epoch = _join(env)
+    wish_id = _propose(
+        env, epoch=epoch, action_type="IDLE", key="corrupt-wish",
+    )
+    task_id = _accept(
+        env, wish_id, epoch=epoch, key="accept-corrupt-wish",
+    )["task_id"]
+
+    with env.factory() as session:
+        task = session.get(CharacterTask, task_id)
+        assert (task.source, task.status, task.started_at) == (
+            "player", "planned", None,
+        )
+        first_planned = (
+            session.query(CharacterTask)
+            .filter_by(character_id=env.character_id, status="planned")
+            .order_by(CharacterTask.id)
+            .first()
+        )
+        assert first_planned.id == task_id
+        task.parameters = "not json{{{"
+        session.commit()
+
+    # Use the same character-tick seam as the wish activation regressions.
+    with env.factory() as session:
+        character = session.get(Character, env.character_id)
+        _advance_character(session, env.world_id, character, 101, env.settings)
+        session.commit()
+
+    corrupt = _task(env, task_id)
+    assert (corrupt.status, corrupt.started_at, _reason(corrupt)) == (
+        "cancelled", None, "corrupt_parameters",
+    )
+    with env.factory() as session:
+        wish = session.get(CharacterWish, wish_id)
+        assert (wish.status, wish.terminal_reason) == (
+            WISH_STATUS_CANCELLED, "corrupt_parameters",
+        )
+
+    # The dead wish must no longer suppress a same-key proposal.
+    replacement_id = _propose(
+        env, epoch=epoch, action_type="IDLE", key="corrupt-wish", game=101,
+    )
+    assert replacement_id is not None
+    assert replacement_id != wish_id

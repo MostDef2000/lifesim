@@ -263,6 +263,13 @@ def activate(
             _settle_goal_for_task(
                 session, next_task, "queued", timestamp, requeue=True
             )
+            # A cancelled task must not leave its accepted wish live forever
+            # (it would keep blocking same-key proposals): reconcile the ONE
+            # wish owner; terminal/missing wishes are no-ops.
+            settle_wish_for_task(
+                session, next_task, WISH_STATUS_CANCELLED, timestamp,
+                terminal_reason="corrupt_parameters",
+            )
         else:
             chain_id = _task_chain_id(session, next_task)
             root = (
@@ -305,6 +312,12 @@ def activate(
                 )
                 _settle_goal_for_task(
                     session, next_task, "queued", timestamp, requeue=True
+                )
+                # Same reconciliation as the corrupt branch: the cancelled
+                # dependent's linked wish is settled, never left accepted.
+                settle_wish_for_task(
+                    session, next_task, WISH_STATUS_CANCELLED, timestamp,
+                    terminal_reason="prerequisite_cancelled",
                 )
         next_task = (
             next_task_query
@@ -1535,6 +1548,12 @@ def _settle_taken_over_ai_work(
         ):
             _settle_goal_for_task(
                 session, member, "queued", game_timestamp, requeue=True
+            )
+            # Per cancelled member: a linked wish settles with its task
+            # instead of staying accepted behind a cancelled step.
+            settle_wish_for_task(
+                session, member, WISH_STATUS_CANCELLED, game_timestamp,
+                terminal_reason="takeover",
             )
 
 
