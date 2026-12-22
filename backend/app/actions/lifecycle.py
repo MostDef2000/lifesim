@@ -163,6 +163,7 @@ def activate(
     now_utc: Optional[float] = None,
     sources: Optional[tuple[str, ...]] = None,
     exclude_task_ids: Optional[tuple[int, ...]] = None,
+    prefer_task_id: Optional[int] = None,
 ):
     """
     Activates the next planned task for a character.
@@ -177,6 +178,12 @@ def activate(
     unfiltered query byte-for-byte. ``exclude_task_ids`` removes specific
     planned tasks from consideration (the tick fences player wish work while
     the owner is ABSENT); ``None`` keeps the query unchanged.
+
+    #461 (A04): ``prefer_task_id`` makes one planned task the first
+    candidate -- the interrupt route passes the replacement command so it
+    starts immediately instead of an older planned task. The candidate is
+    still subject to the full check loop below; when the id is absent (or
+    not planned for this character) the legacy FIFO order applies.
     """
     # #399 PR3 step 3: a caller that supplies authority kwargs is a
     # player-sourced activation and must hold the live PRESENT lease. System
@@ -204,7 +211,16 @@ def activate(
         next_task_query = next_task_query.filter(
             ~CharacterTask.id.in_(exclude_task_ids)
         )
-    next_task = next_task_query.order_by(CharacterTask.id).first()
+    # #461 (A04): the replacement command is the first candidate. If it is
+    # not planned (already advanced, fenced or foreign) the query below keeps
+    # the legacy FIFO order byte-for-byte.
+    next_task = None
+    if prefer_task_id is not None:
+        next_task = next_task_query.filter(
+            CharacterTask.id == prefer_task_id
+        ).first()
+    if next_task is None:
+        next_task = next_task_query.order_by(CharacterTask.id).first()
 
     # M2 (#441): the wish checks apply per candidate inside the loop below.
     # Autonomous activation inherits no authority from an earlier presence:
@@ -1260,8 +1276,9 @@ def _apply_gradual_restore(
 
 # A04 (#461): an explicit player interrupt may only preempt these active
 # task types. Every other active type (MOVE, BUY_ITEM, TRAVEL_EXTERNAL,
-# CONSTRUCT, ...) refuses with NOT_INTERRUPTIBLE and zero mutation.
-INTERRUPTIBLE_TASK_TYPES = frozenset({"WORK", "SLEEP", "EAT", "DRINK", "SOCIALIZE"})
+# CONSTRUCT, ...) refuses with NOT_INTERRUPTIBLE and zero mutation. IDLE is
+# immediately interruptible (spec 026 §59).
+INTERRUPTIBLE_TASK_TYPES = frozenset({"IDLE", "WORK", "SLEEP", "EAT", "DRINK", "SOCIALIZE"})
 
 
 def interrupt_active_task(
@@ -1281,9 +1298,16 @@ def interrupt_active_task(
     any other cancellation (``_cancel_planned_task`` semantics).
     ``started_at`` stays untouched; completion-only effects (EAT consume,
     MOVE location change, ...) are never applied here.
+
+    #461 review: the restore window never crosses the task's own end -- a
+    task already due at ``game_timestamp`` restores only up to ``ends_at``
+    (the remaining window is the lifecycle's completion, not an interrupt).
     """
+    restore_until = game_timestamp
+    if task.ends_at is not None:
+        restore_until = min(game_timestamp, task.ends_at)
     _apply_gradual_restore(
-        session, character, task, task.started_at, game_timestamp, settings
+        session, character, task, task.started_at, restore_until, settings
     )
     task.status = "cancelled"
     _merge_task_parameters(task, reason=reason)

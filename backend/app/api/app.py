@@ -1363,7 +1363,8 @@ def create_app(
         # #461 (A04): explicit player interrupt of the active task. Part of
         # the command intent -- the receipt payload hashes it, so a same-key
         # retry with a flipped flag is COMMAND_CONFLICT. Flag OFF ignores it.
-        interrupt: bool = False
+        # ``None`` is accepted as False (a JSON ``null`` must not 422).
+        interrupt: bool | None = False
 
     def _validated_enqueue(
         session: Session, character: Character, action_type: str,
@@ -1371,6 +1372,7 @@ def create_app(
         *, authority_epoch: int | None = None,
         session_generation: str | None = None,
         now_utc: float | None = None,
+        validated_params: dict | None = None,
     ):
         """Authoritative player-action path shared by POST /actions and
         POST /scene/act (#87 A5): the SAME validate() → enqueue_task()
@@ -1385,7 +1387,12 @@ def create_app(
         CharacterTaskAuthority row. idempotency_key is deliberately NOT
         forwarded: the /actions route owns the command receipt (keyed on the
         stable command intent), so enqueue_task()'s internal receipt stays
-        disabled and it only validates + stamps authority."""
+        disabled and it only validates + stamps authority.
+
+        #461 (A04): ``validated_params`` lets a caller that already ran
+        validate() (the interrupt branch) hand the validator's output back;
+        when given, the task is enqueued with exactly those params instead of
+        the legacy ``{**vparams, **request_params}`` merge."""
         from app.actions.lifecycle import enqueue_task
         from app.actions.validators import validate
 
@@ -1396,9 +1403,13 @@ def create_app(
         )
         if not ok:
             return None, reason
+        enqueue_params = (
+            validated_params if validated_params is not None
+            else {**vparams, **params}
+        )
         task = enqueue_task(
             session, character.world_id, character, action_type,
-            "player", {**vparams, **params}, now_ts, state["settings"],
+            "player", enqueue_params, now_ts, state["settings"],
             authority_epoch=authority_epoch,
             session_generation=session_generation,
             now_utc=now_utc,
@@ -1537,21 +1548,36 @@ def create_app(
                         raise HTTPException(
                             status_code=409, detail=_lease.COMMAND_CONFLICT
                         )
-                    replayed_id = receipt.get("outcome", {}).get("task_id")
-                    replayed = (
-                        session.get(CharacterTask, replayed_id)
-                        if replayed_id is not None else None
-                    )
-                    if replayed is None:
-                        # A recorded rejection (e.g. an active task existed).
-                        raise HTTPException(
-                            status_code=409, detail="command_rejected"
+                    outcome = receipt.get("outcome") or {}
+                    if (
+                        outcome.get("task_type") is not None
+                        and outcome.get("status") is not None
+                    ):
+                        # #461 (A04): the receipt stores the full response
+                        # snapshot; replay returns it verbatim -- never the
+                        # live row, which ticks may have moved on.
+                        result = {
+                            "task_id": outcome.get("task_id"),
+                            "task_type": outcome["task_type"],
+                            "status": outcome["status"],
+                        }
+                    else:
+                        # Legacy receipts stored only task_id: live-read.
+                        replayed_id = outcome.get("task_id")
+                        replayed = (
+                            session.get(CharacterTask, replayed_id)
+                            if replayed_id is not None else None
                         )
-                    result = {
-                        "task_id": replayed.id,
-                        "task_type": replayed.task_type,
-                        "status": replayed.status,
-                    }
+                        if replayed is None:
+                            # A recorded rejection (e.g. an active task existed).
+                            raise HTTPException(
+                                status_code=409, detail="command_rejected"
+                            )
+                        result = {
+                            "task_id": replayed.id,
+                            "task_type": replayed.task_type,
+                            "status": replayed.status,
+                        }
                 else:
                     now_ts = _world_now(session)
                     active = (
@@ -1559,6 +1585,7 @@ def create_app(
                         .filter_by(character_id=char_id, status="active")
                         .first()
                     )
+                    pre_validated_params = None
                     if active is not None:
                         # #461 (A04): an active task is preempted only by an
                         # explicit interrupt of an interruptible type, and the
@@ -1568,6 +1595,7 @@ def create_app(
                             INTERRUPTIBLE_TASK_TYPES,
                             WISH_STATUS_CANCELLED,
                             _settle_goal_for_task,
+                            activate,
                             cancel_chain_for_task,
                             interrupt_active_task,
                             settle_wish_for_task,
@@ -1576,11 +1604,16 @@ def create_app(
 
                         if not interrupt:
                             raise HTTPException(status_code=409, detail="BUSY")
+                        if active.ends_at is not None and now_ts >= active.ends_at:
+                            # #461: an already-due task is the lifecycle's to
+                            # settle -- an interrupt must not cancel it (and
+                            # withhold its completion effects).
+                            raise HTTPException(status_code=409, detail="BUSY")
                         if active.task_type not in INTERRUPTIBLE_TASK_TYPES:
                             raise HTTPException(
                                 status_code=409, detail="NOT_INTERRUPTIBLE"
                             )
-                        ok, reason, _needs_move, _validated_params = validate(
+                        ok, reason, _needs_move, pre_validated_params = validate(
                             session, live_char.world_id, live_char,
                             action_type, now_ts, state["settings"],
                             params=raw_params or {},
@@ -1614,6 +1647,7 @@ def create_app(
                         authority_epoch=expected_epoch,
                         session_generation=session_generation,
                         now_utc=authority_now,
+                        validated_params=pre_validated_params,
                     )
                     if reject_reason is not None:
                         raise HTTPException(
@@ -1625,6 +1659,17 @@ def create_app(
                             status_code=409,
                             detail="character already has an active task",
                         )
+                    if active is not None:
+                        # #461 (A04): the replacement command runs NEXT -- an
+                        # older planned task must not start first. activate()
+                        # still applies the full candidate check loop.
+                        activate(
+                            session, live_char, now_ts, state["settings"],
+                            authority_epoch=expected_epoch,
+                            session_generation=session_generation,
+                            now_utc=authority_now,
+                            prefer_task_id=task.id,
+                        )
                     try:
                         _lease.put_receipt(
                             session,
@@ -1634,7 +1679,11 @@ def create_app(
                             authority_epoch=expected_epoch,
                             idempotency_key=idempotency_key,
                             payload=receipt_payload,
-                            outcome={"task_id": task.id},
+                            outcome={
+                                "task_id": task.id,
+                                "task_type": task.task_type,
+                                "status": task.status,
+                            },
                             now_utc=authority_now,
                         )
                     except _lease.PresenceError as exc:

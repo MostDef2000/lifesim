@@ -30,6 +30,8 @@ from app.db.models import (
     CharacterTaskAuthority,
     Location,
     LocationLink,
+    Organization,
+    ResourceBalance,
     WorldClock,
     WorldEvent,
     WorldObject,
@@ -92,6 +94,33 @@ def _seed_destination(env):
             from_location_id=1,
             to_location_id=2,
             travel_minutes=10,
+        ))
+        session.commit()
+
+
+def _seed_drink_prerequisites(env):
+    """Provide the community water and well required by DRINK validation."""
+    with env.factory() as session:
+        well = Location(
+            world_id=env.world_id,
+            type="well",
+            name="Interrupt well",
+            capacity=10,
+        )
+        community = Organization(
+            world_id=env.world_id,
+            name="Interrupt community",
+            type="community",
+            location_id=1,
+        )
+        session.add_all([well, community])
+        session.flush()
+        session.add(ResourceBalance(
+            world_id=env.world_id,
+            resource_key="water",
+            owner_type="organization",
+            owner_id=str(community.id),
+            quantity=10.0,
         ))
         session.commit()
 
@@ -449,3 +478,196 @@ def test_interrupt_eat_withholds_completion_only_effects(tick_env):
         assert needs.hunger == pytest.approx(50 + 10 * rate)
     assert _event_count(env, "ITEM_CONSUMED") == before_consumed
     assert _event_count(env, "TASK_COMPLETED") == before_completed
+
+
+def test_invalid_replacement_params_cannot_commit_cancellation(tick_env):
+    env = tick_env
+    _seed_destination(env)
+    old_id = _seed_active(env, "SLEEP")
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        before = _facts(env)
+        response = joined.client.post(
+            "/actions",
+            json=_command(
+                joined.epoch,
+                "invalid-replacement-params",
+                action_type="MOVE",
+                params={"location_id": 2, "total_minutes": "not-a-number"},
+            ),
+        )
+        assert response.status_code in (201, 422), response.text
+        if response.status_code == 422:
+            # A refused replacement must leave the running task and all
+            # observable state untouched, including its restore marker.
+            assert _facts(env) == before
+            assert len(_tasks(env)) == 1
+            return
+
+        new_id = response.json()["task_id"]
+        persisted_params = json.loads(_task(env, new_id).parameters)
+        # On the unfixed tree this tick raises while adding the poisoned
+        # string duration to the timestamp, after SLEEP was cancelled.
+        _progress(env, INTERRUPT_AT)
+        assert _task(env, new_id).status == "active"
+        assert persisted_params["path"] == [1, 2]
+        assert persisted_params["from"] == 1
+        assert persisted_params["total_minutes"] == 10
+        assert isinstance(persisted_params["total_minutes"], int)
+        old = _task(env, old_id)
+        assert old.status == "cancelled"
+        _assert_player_interrupt(old)
+
+
+def test_interrupt_replay_returns_original_snapshot_after_completion(tick_env):
+    env = tick_env
+    _seed_destination(env)
+    _seed_active(env, "WORK")
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        payload = _command(
+            joined.epoch,
+            "replay-original-snapshot",
+            action_type="MOVE",
+            params={"location_id": 2},
+        )
+        first = joined.client.post("/actions", json=payload)
+        assert first.status_code == 201, first.text
+        first_body = first.json()
+        new_id = first_body["task_id"]
+
+        _progress(env, INTERRUPT_AT)
+        assert _task(env, new_id).status == "active"
+        _progress(env, INTERRUPT_AT + 10)
+        assert _task(env, new_id).status == "completed"
+
+        replay = joined.client.post("/actions", json=payload)
+        assert replay.status_code in (200, 201), replay.text
+        # The receipt stores the original response snapshot, not the task's
+        # current (now completed) status.
+        assert replay.json() == first_body
+        assert _task(env, new_id).status == "completed"
+
+
+def test_interrupt_replacement_precedes_existing_planned_command(tick_env):
+    env = tick_env
+    _seed_drink_prerequisites(env)
+    old_id = _seed_active(env, "WORK")
+    with env.factory() as session:
+        food = WorldObject(
+            world_id=env.world_id,
+            object_type="food_bread",
+            owner_character_id=CHARACTER,
+            location_id=1,
+            quantity=2,
+            object_metadata="{}",
+        )
+        session.add(food)
+        session.flush()
+        food_id = food.id
+        session.commit()
+    eat_id = _seed_task(
+        env, task_type="EAT", status="planned", source="player",
+    )
+    with env.factory() as session:
+        eat = session.get(CharacterTask, eat_id)
+        eat.parameters = json.dumps({"object_id": food_id})
+        session.commit()
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        response = joined.client.post(
+            "/actions",
+            json=_command(
+                joined.epoch,
+                "replacement-drink",
+                action_type="DRINK",
+            ),
+        )
+        assert response.status_code == 201, response.text
+        drink_id = response.json()["task_id"]
+
+    _progress(env, INTERRUPT_AT)
+    drink = _task(env, drink_id)
+    assert drink.task_type == "DRINK"
+    assert drink.status == "active"
+    assert _task(env, eat_id).status == "planned"
+    assert _task(env, old_id).status == "cancelled"
+
+
+def test_interrupt_due_sleep_is_busy_and_untouched(tick_env):
+    env = tick_env
+    old_id = _seed_active(env, "SLEEP", ends_at=INTERRUPT_AT)
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        before = _facts(env)
+        response = joined.client.post(
+            "/actions",
+            json=_command(joined.epoch, "interrupt-due-sleep"),
+        )
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == "BUSY"
+        assert _facts(env) == before
+
+    assert _task(env, old_id).status == "active"
+
+
+def test_interrupt_sleep_restores_only_to_interrupt_time(tick_env):
+    env = tick_env
+    _seed_destination(env)
+    old_id = _seed_active(env, "SLEEP", ends_at=INTERRUPT_AT + 1)
+    _set_game_time(env, INTERRUPT_AT)
+    before_needs = _needs(env)
+
+    with _joined(env) as joined:
+        response = joined.client.post(
+            "/actions",
+            json=_command(
+                joined.epoch,
+                "interrupt-sleep-before-due",
+                action_type="MOVE",
+                params={"location_id": 2},
+            ),
+        )
+        assert response.status_code == 201, response.text
+
+    old = _task(env, old_id)
+    assert old.status == "cancelled"
+    _assert_player_interrupt(old)
+    params = json.loads(old.parameters)
+    assert params["restored_until"] == INTERRUPT_AT
+    assert old.ends_at == INTERRUPT_AT
+    rate = env.settings.needs.recovery_rates.SLEEP["energy"]
+    energy_index = NEED_NAMES.index("energy")
+    assert _needs(env)[energy_index] == pytest.approx(
+        before_needs[energy_index] + 10 * rate
+    )
+
+
+def test_interrupt_idle_is_allowed(tick_env):
+    env = tick_env
+    _seed_destination(env)
+    old_id = _seed_active(env, "IDLE")
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        response = joined.client.post(
+            "/actions",
+            json=_command(
+                joined.epoch,
+                "interrupt-idle",
+                action_type="MOVE",
+                params={"location_id": 2},
+            ),
+        )
+        assert response.status_code == 201, response.text
+        new_id = response.json()["task_id"]
+
+    old = _task(env, old_id)
+    assert old.status == "cancelled"
+    _assert_player_interrupt(old)
+    _progress(env, INTERRUPT_AT)
+    assert _task(env, new_id).status == "active"
