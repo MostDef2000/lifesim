@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from tests.m399.test_takeover_b4 import (
     _authority_body,
     _joined,
@@ -87,9 +88,9 @@ def _seed_shop(env):
         return shop.id, stock.id, origin_id
 
 
-def _assert_writer_linked(tasks):
+def _assert_writer_linked(tasks, action_type="BUY_ITEM"):
     """The real enqueue/conversion writers must link both steps by parameters."""
-    assert [task.task_type for task in tasks] == ["MOVE", "BUY_ITEM"]
+    assert [task.task_type for task in tasks] == ["MOVE", action_type]
     chain_id = str(tasks[0].id)
     for task in tasks:
         assert json.loads(task.parameters).get("chain_id") == chain_id, (
@@ -129,8 +130,12 @@ def _make_goal_chain(env, *, control_mode="GUIDED"):
         return goal.id, tasks[0].id, action.id
 
 
-def _make_decision_chain(env, *, cancel_root=False):
+def _make_decision_chain(
+    env, *, cancel_root=False, action_type="BUY_ITEM", params=None,
+):
     shop_id, object_id, origin_id = _seed_shop(env)
+    if params is None:
+        params = {"object_id": object_id, "price": 2}
     with env.factory() as session:
         character = session.get(Character, env.character_id)
         # DIRECT prevents an unrelated autonomous decision after the dependent
@@ -140,8 +145,8 @@ def _make_decision_chain(env, *, cancel_root=False):
             session,
             env.world_id,
             character,
-            "BUY_ITEM",
-            {"object_id": object_id, "price": 2},
+            action_type,
+            params,
             shop_id,
             0,
             env.settings,
@@ -152,7 +157,7 @@ def _make_decision_chain(env, *, cancel_root=False):
             .order_by(CharacterTask.id)
             .all()
         )
-        _assert_writer_linked(tasks)
+        _assert_writer_linked(tasks, action_type)
         root = tasks[0]
         if cancel_root:
             root.status = "cancelled"
@@ -372,3 +377,78 @@ def test_activation_completed_prerequisite_allows_dependent(tick_env):
     dependent = _task(env, action_id)
     assert dependent.status == "active"
     assert dependent.started_at == 10
+
+
+def test_takeover_settles_move_work_chain(tick_env):
+    env = tick_env
+    move_id, work_id, _ = _make_decision_chain(
+        env, action_type="WORK", params={},
+    )
+    assert _task(env, move_id).status == "planned"
+    assert _task(env, work_id).status == "planned"
+
+    with _joined(env):
+        _tick(env)
+        # WORK is not independently takeover-cancelled: it must be settled
+        # through the writer-stamped MOVE -> WORK chain linkage.
+        _assert_takeover_cancelled(env, move_id, work_id)
+
+
+@pytest.mark.parametrize("case", ["forged", "dict", "list", "bool"])
+def test_player_params_chain_id_is_ignored(tick_env, case):
+    env = tick_env
+    object_id = _seed_shop(env)[1]
+    with env.factory() as session:
+        character = session.get(Character, env.character_id)
+        # Keep an incorrectly cancelled dependent from being replaced by an
+        # unrelated autonomous decision during the ABSENT tick.
+        character.control_mode = "DIRECT"
+        root = CharacterTask(
+            character_id=env.character_id,
+            priority=0,
+            task_type="MOVE",
+            status="cancelled",
+            source="need",
+            parameters=json.dumps({}),
+            created_at=0,
+            ends_at=0,
+            completed_at=0,
+        )
+        session.add(root)
+        session.flush()
+        if case == "forged":
+            chain_id = str(root.id)
+        elif case == "dict":
+            chain_id = {"root": str(root.id)}
+        elif case == "list":
+            chain_id = [str(root.id)]
+        else:
+            chain_id = True
+        dependent = CharacterTask(
+            character_id=env.character_id,
+            priority=0,
+            task_type="BUY_ITEM",
+            status="planned",
+            source="player",
+            parameters=json.dumps({
+                "chain_id": chain_id,
+                "object_id": object_id,
+                "price": 2,
+            }),
+            created_at=0,
+        )
+        session.add(dependent)
+        session.commit()
+        root_id = root.id
+        dependent_id = dependent.id
+
+    # No join: the owner remains ABSENT for this tick.
+    _tick(env)
+
+    assert _task(env, root_id).status == "cancelled"
+    dependent = _task(env, dependent_id)
+    assert dependent.status == "active", (
+        f"player chain metadata was honored ({case}): "
+        f"{dependent.status}, {dependent.parameters}"
+    )
+    assert dependent.started_at is not None

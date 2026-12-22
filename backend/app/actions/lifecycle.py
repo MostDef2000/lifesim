@@ -836,14 +836,49 @@ def _merge_task_parameters(task: CharacterTask, **updates: Any) -> None:
     task.parameters = json.dumps(params)
 
 
+# #460 review: the parameters mirror is caller-supplied for player tasks
+# (POST /actions persists the request params verbatim through
+# ``_validated_enqueue``), so only these server-written sources may
+# contribute a chain id from parameters. The authority row is server-stamped
+# and stays trusted for every source.
+_CHAIN_PARAM_SOURCES = frozenset({"need", "goal", "ai", "utility"})
+
+
+def _chain_id_scalar(value: Any) -> Optional[str]:
+    """A usable chain id scalar, else None.
+
+    Chain ids are opaque text: only str or int (never bool -- an int subclass
+    -- nor float/containers) can be one. Malformed persisted values read as
+    "no chain"; they never raise.
+    """
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    try:
+        return str(value) or None
+    except Exception:  # defensive: no scalar conversion may break the tick
+        return None
+
+
 def _task_chain_id(session: Session, task: CharacterTask) -> Optional[str]:
-    """Chain id from the authority row first, then the parameters mirror."""
-    if task.id is not None:
-        authority = session.get(CharacterTaskAuthority, task.id)
-        if authority is not None and authority.chain_id:
-            return str(authority.chain_id)
-    chain_id = _task_parameters(task).get("chain_id")
-    return str(chain_id) if chain_id else None
+    """Chain id from the authority row first, then the parameters mirror.
+
+    The authority row is server-stamped, so it is trusted for any source.
+    The parameters mirror is honored only for server-written sources: player
+    params are caller-controlled and must never link or unlink tasks. Every
+    lookup is guarded -- malformed persisted metadata (bool/dict/list/float/
+    huge int, corrupt JSON) reads as "no chain" instead of raising inside
+    activation or the tick, including on pre-existing rows.
+    """
+    try:
+        if task.id is not None:
+            authority = session.get(CharacterTaskAuthority, task.id)
+            if authority is not None and authority.chain_id:
+                return str(authority.chain_id)
+        if task.source in _CHAIN_PARAM_SOURCES:
+            return _chain_id_scalar(_task_parameters(task).get("chain_id"))
+    except Exception:
+        return None
+    return None
 
 
 def _stamp_chain_id(task: Optional[CharacterTask], chain_id: str) -> None:
@@ -877,7 +912,16 @@ def _chain_root(
     ``goal-chain-1``) keep the full scan -- takeover-only and rare.
     """
     if chain_id.isdigit():
-        root = session.get(CharacterTask, int(chain_id))
+        try:
+            root_id = int(chain_id)
+        except (TypeError, ValueError):
+            # Digit-limit / non-ASCII digits: not a task id.
+            return None
+        try:
+            root = session.get(CharacterTask, root_id)
+        except Exception:
+            # A huge int overflows the DB integer binding -- no prerequisite.
+            return None
         if (
             root is not None
             and root.character_id == task.character_id

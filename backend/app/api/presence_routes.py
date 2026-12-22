@@ -170,6 +170,12 @@ def register_presence_routes(app, settings: Settings, session_factory: sessionma
                 if body.return_summary
                 else 0
             )
+            # Prior authority epoch before this join: settlement below runs
+            # only on an ACQUIRING transition (ABSENT->PRESENT or a
+            # session-fenced bump), never on a same-lease reconnect/extension.
+            prior_epoch = int(
+                lease.get_state(session, body.character_id).get("epoch") or 0
+            )
             result = lease.join(
                 session,
                 world_id=settings.world.world_id,
@@ -184,9 +190,12 @@ def register_presence_routes(app, settings: Settings, session_factory: sessionma
             # #460: an owner who joins (and may leave again before any tick)
             # settles the unstarted AI plan right here, inside the same
             # serialized transaction as the lease write (single commit below).
-            from app.actions.lifecycle import _settle_taken_over_ai_work
+            # Gated on acquisition: an epoch bump is the only acquiring
+            # signal, so reconnects/extensions do not re-settle.
+            if int(result["epoch"]) != prior_epoch:
+                from app.actions.lifecycle import _settle_taken_over_ai_work
 
-            _settle_taken_over_ai_work(session, character, game_timestamp)
+                _settle_taken_over_ai_work(session, character, game_timestamp)
             summary = None
             if body.return_summary:
                 join_event, loss_event = return_summary.acquiring_events(
