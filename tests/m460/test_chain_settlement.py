@@ -1,9 +1,8 @@
-"""RED acceptance tests for #460 (A06) dependency-chain settlement.
+"""Acceptance tests for #460 (A06) dependency-chain settlement.
 
-The base schema stores ``chain_id`` on ``CharacterTaskAuthority`` and has no
-writer for it.  The fixtures below therefore persist the same chain id on the
-two real tasks produced by the existing lifecycle enqueue paths; this keeps the
-scenarios about settlement/revalidation rather than about adjacent queue rows.
+The lifecycle writers stamp ``chain_id`` into task parameters.  The main
+scenarios use those real writer-produced links; authority rows are used only
+in the dedicated precedence test below.
 """
 
 from __future__ import annotations
@@ -11,6 +10,7 @@ from __future__ import annotations
 import json
 
 from tests.m399.test_takeover_b4 import (
+    _authority_body,
     _joined,
     _task,
     _tasks,
@@ -19,7 +19,13 @@ from tests.m399.test_takeover_b4 import (
     tick_env,
 )
 
-from app.actions.lifecycle import _convert_queued_goal, _enqueue_decision
+from app.actions.lifecycle import (
+    _convert_queued_goal,
+    _enqueue_decision,
+    activate,
+    cancel_chain_for_task,
+    enqueue_task,
+)
 from app.db.models import (
     Character,
     CharacterGoal,
@@ -81,26 +87,21 @@ def _seed_shop(env):
         return shop.id, stock.id, origin_id
 
 
-def _link_chain(session, env, tasks, chain_id):
-    """Persist the chain metadata that the base production code does not write."""
+def _assert_writer_linked(tasks):
+    """The real enqueue/conversion writers must link both steps by parameters."""
+    assert [task.task_type for task in tasks] == ["MOVE", "BUY_ITEM"]
+    chain_id = str(tasks[0].id)
     for task in tasks:
-        session.add(CharacterTaskAuthority(
-            task_id=task.id,
-            character_id=env.character_id,
-            # The first real join in this fixture has epoch 1.  These rows are
-            # fixture metadata, not a claim that the base wrote the chain.
-            authority_epoch=1,
-            chain_id=chain_id,
-            source=task.source,
-            created_at=0.0,
-        ))
+        assert json.loads(task.parameters).get("chain_id") == chain_id, (
+            f"task {task.id} has no writer-stamped chain id: {task.parameters}"
+        )
 
 
-def _make_goal_chain(env):
+def _make_goal_chain(env, *, control_mode="GUIDED"):
     _seed_shop(env)
     with env.factory() as session:
         character = session.get(Character, env.character_id)
-        character.control_mode = "GUIDED"
+        character.control_mode = control_mode
         goal = CharacterGoal(
             world_id=env.world_id,
             character_id=env.character_id,
@@ -123,13 +124,12 @@ def _make_goal_chain(env):
             .order_by(CharacterTask.id)
             .all()
         )
-        assert [task.task_type for task in tasks] == ["MOVE", "BUY_ITEM"]
-        _link_chain(session, env, tasks, f"goal-chain-{goal.id}")
+        _assert_writer_linked(tasks)
         session.commit()
         return goal.id, tasks[0].id, action.id
 
 
-def _make_decision_chain(env):
+def _make_decision_chain(env, *, cancel_root=False):
     shop_id, object_id, origin_id = _seed_shop(env)
     with env.factory() as session:
         character = session.get(Character, env.character_id)
@@ -152,18 +152,42 @@ def _make_decision_chain(env):
             .order_by(CharacterTask.id)
             .all()
         )
-        assert [task.task_type for task in tasks] == ["MOVE", "BUY_ITEM"]
-        _link_chain(session, env, tasks, "decision-chain")
+        _assert_writer_linked(tasks)
         root = tasks[0]
-        root.status = "cancelled"
-        root.ends_at = 0
-        root.completed_at = 0
+        if cancel_root:
+            root.status = "cancelled"
+            root.ends_at = 0
+            root.completed_at = 0
         session.commit()
         return root.id, tasks[1].id, origin_id
 
 
 def _reason(task):
     return json.loads(task.parameters).get("reason")
+
+
+def _assert_takeover_cancelled(env, move_id, action_id):
+    """Both unstarted steps must have the exact takeover terminal outcome."""
+    rows = {row.id: row for row in _tasks(env)}
+    for task_id in (move_id, action_id):
+        row = rows[task_id]
+        assert row.status == "cancelled", (
+            f"task {task_id} was not settled on takeover: {row.status}"
+        )
+        assert _reason(row) == "takeover", (
+            f"task {task_id} has no takeover reason: {row.parameters}"
+        )
+        assert row.started_at is None, f"task {task_id} was started"
+    return rows
+
+
+def _assert_goal_queued(env, goal_id):
+    with env.factory() as session:
+        goal = session.get(CharacterGoal, goal_id)
+        assert (goal.status, goal.task_id) == ("queued", None), (
+            f"goal was left falsely active with a dead task: "
+            f"{(goal.status, goal.task_id)}"
+        )
 
 
 def test_takeover_settles_linked_goal_chain(tick_env):
@@ -180,25 +204,12 @@ def test_takeover_settles_linked_goal_chain(tick_env):
 
     with _joined(env):
         _tick(env)
-        rows = {row.id: row for row in _tasks(env)}
+        rows = _assert_takeover_cancelled(env, move_id, action_id)
         assert not [
             row for row in rows.values()
             if row.source in {"ai", "goal"} and row.status == "active"
         ], "a planned AI/goal step activated while the owner is PRESENT"
-        assert rows[action_id].status == "cancelled", (
-            f"dependent goal step was not settled on takeover: "
-            f"{rows[action_id].status}"
-        )
-        assert _reason(rows[action_id]) == "takeover", (
-            f"dependent goal step has no takeover reason: "
-            f"{rows[action_id].parameters}"
-        )
-        with env.factory() as session:
-            goal = session.get(CharacterGoal, goal_id)
-            assert (goal.status, goal.task_id) == ("queued", None), (
-                f"goal was left falsely active with a dead task: "
-                f"{(goal.status, goal.task_id)}"
-            )
+        _assert_goal_queued(env, goal_id)
 
         before_second_tick = set(rows)
         _tick(env)
@@ -213,16 +224,94 @@ def test_takeover_settles_linked_goal_chain(tick_env):
         )
 
 
+def test_takeover_settles_linked_decision_chain(tick_env):
+    env = tick_env
+    move_id, action_id, _ = _make_decision_chain(env)
+
+    with _joined(env):
+        _tick(env)
+        _assert_takeover_cancelled(env, move_id, action_id)
+
+
+def test_authority_chain_id_precedes_parameter_chain_id(tick_env):
+    """An authority row's chain id wins over the parameters mirror."""
+    env = tick_env
+    move_id, action_id, _ = _make_decision_chain(env)
+    authority_chain_id = "authority-chain"
+
+    with env.factory() as session:
+        move = session.get(CharacterTask, move_id)
+        action = session.get(CharacterTask, action_id)
+        parameter_chain_id = json.loads(move.parameters)["chain_id"]
+        assert parameter_chain_id != authority_chain_id
+        for task in (move, action):
+            session.add(CharacterTaskAuthority(
+                task_id=task.id,
+                character_id=env.character_id,
+                authority_epoch=1,
+                chain_id=authority_chain_id,
+                source=task.source,
+                created_at=0.0,
+            ))
+
+        # This row belongs to the authority chain only through its parameters.
+        # If parameters incorrectly override authority, it will not be cancelled.
+        decoy = CharacterTask(
+            character_id=env.character_id,
+            priority=0,
+            task_type="IDLE",
+            status="planned",
+            source="need",
+            parameters=json.dumps({"chain_id": authority_chain_id}),
+            created_at=0,
+        )
+        session.add(decoy)
+        session.flush()
+        decoy_id = decoy.id
+        cancel_chain_for_task(session, move, "takeover", 0)
+        session.commit()
+
+    rows = {row.id: row for row in _tasks(env)}
+    assert rows[move_id].status == "cancelled"
+    assert rows[action_id].status == "cancelled"
+    assert rows[decoy_id].status == "cancelled", (
+        "parameter chain id overrode the authority chain id"
+    )
+
+
+def test_join_leave_without_tick_settles_goal_chain(tick_env):
+    env = tick_env
+    # DIRECT keeps the ABSENT tick from converting the requeued goal into a
+    # new chain; the original chain's settlement is the behavior under test.
+    goal_id, move_id, action_id = _make_goal_chain(env, control_mode="DIRECT")
+
+    with _joined(env) as joined:
+        # Join itself, not a subsequent tick, must perform settlement.
+        _assert_takeover_cancelled(env, move_id, action_id)
+        _assert_goal_queued(env, goal_id)
+        response = joined.client.post(
+            "/presence/leave", json=_authority_body(joined.epoch),
+        )
+        assert response.status_code == 200, response.text
+
+    # No tick occurred between join and leave.  The ABSENT tick must not
+    # resurrect or activate the dependent step.
+    _tick(env)
+    rows = _assert_takeover_cancelled(env, move_id, action_id)
+    assert rows[action_id].started_at is None
+    _assert_goal_queued(env, goal_id)
+
+
 def test_activation_revalidates_cancelled_prerequisite(tick_env):
     env = tick_env
-    move_id, action_id, origin_id = _make_decision_chain(env)
+    move_id, action_id, origin_id = _make_decision_chain(env, cancel_root=True)
 
     # No join in this scenario: the owner remains ABSENT.
     _tick(env)
     rows = {row.id: row for row in _tasks(env)}
     assert rows[move_id].status == "cancelled", "the root MOVE was resurrected"
     dependent = rows[action_id]
-    assert dependent.status not in {"active", "STARTED"}, (
+    assert dependent.status == "cancelled", (
         f"dependent action activated without its prerequisite: "
         f"{dependent.status}, {dependent.parameters}"
     )
@@ -233,3 +322,53 @@ def test_activation_revalidates_cancelled_prerequisite(tick_env):
     )
     with env.factory() as session:
         assert session.get(Character, env.character_id).location_id == origin_id
+
+
+def test_activation_failed_prerequisite_cancels_dependent_and_advances(tick_env):
+    env = tick_env
+    move_id, action_id, _ = _make_decision_chain(env)
+
+    with env.factory() as session:
+        character = session.get(Character, env.character_id)
+        root = session.get(CharacterTask, move_id)
+        root.status = "failed"
+        next_task = enqueue_task(
+            session, env.world_id, character, "WORK", "need", {}, 0, env.settings,
+        )
+        assert next_task is not None
+        next_id = next_task.id
+        activated = activate(session, character, 10, env.settings)
+        session.commit()
+
+    assert activated is not None
+    assert activated.id == next_id, "activation did not advance past the dependent"
+    rows = {row.id: row for row in _tasks(env)}
+    dependent = rows[action_id]
+    assert dependent.status == "cancelled"
+    assert _reason(dependent), (
+        f"dependent action was skipped without a recorded reason: "
+        f"{dependent.parameters}"
+    )
+    assert dependent.started_at is None
+    assert rows[next_id].status == "active"
+    assert rows[next_id].started_at == 10
+
+
+def test_activation_completed_prerequisite_allows_dependent(tick_env):
+    env = tick_env
+    move_id, action_id, _ = _make_decision_chain(env)
+
+    with env.factory() as session:
+        character = session.get(Character, env.character_id)
+        root = session.get(CharacterTask, move_id)
+        root.status = "completed"
+        root.ends_at = 0
+        root.completed_at = 0
+        activated = activate(session, character, 10, env.settings)
+        session.commit()
+
+    assert activated is not None
+    assert activated.id == action_id
+    dependent = _task(env, action_id)
+    assert dependent.status == "active"
+    assert dependent.started_at == 10

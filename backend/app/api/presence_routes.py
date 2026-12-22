@@ -181,6 +181,12 @@ def register_presence_routes(app, settings: Settings, session_factory: sessionma
                 game_timestamp=game_timestamp,
                 event_cursor=event_cursor,
             )
+            # #460: an owner who joins (and may leave again before any tick)
+            # settles the unstarted AI plan right here, inside the same
+            # serialized transaction as the lease write (single commit below).
+            from app.actions.lifecycle import _settle_taken_over_ai_work
+
+            _settle_taken_over_ai_work(session, character, game_timestamp)
             summary = None
             if body.return_summary:
                 join_event, loss_event = return_summary.acquiring_events(

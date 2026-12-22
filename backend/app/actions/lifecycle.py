@@ -813,11 +813,12 @@ def fail_task(
 # every step carries the same chain id, the id of the root MOVE task. The
 # authority row's chain_id is authoritative when present; the task parameters
 # mirror it for rows without an authority row (system work).
-# Named status constants because the #399 writer inventory pins every literal
-# ``.status = "..."`` assignment; the values stay in its contract table.
+# ``TASK_STATUS_PLANNED`` is named for the planned-status comparisons. The
+# cancellation assignment in ``_cancel_planned_task`` is a literal
+# ``.status = "cancelled"`` because the #399 writer inventory pins every
+# literal assignment -- that site is registered in its KNOWN_SITES table.
 
 TASK_STATUS_PLANNED = "planned"
-TASK_STATUS_CANCELLED = "cancelled"
 
 
 def _task_parameters(task: CharacterTask) -> Dict[str, Any]:
@@ -898,7 +899,7 @@ def _cancel_planned_task(
     """Cancel one unstarted task; ``started_at`` stays untouched (None)."""
     if task.status != TASK_STATUS_PLANNED:
         return False
-    task.status = TASK_STATUS_CANCELLED
+    task.status = "cancelled"
     _merge_task_parameters(task, reason=reason)
     if task.ends_at is None or task.ends_at > game_timestamp:
         task.ends_at = game_timestamp
@@ -1403,16 +1404,23 @@ def _propose_present_warning(
         return
 
 
+# Spec 026 §4 (task table): only these unstarted AI step types end at
+# takeover; every other type is fenced only (stays planned, resumes later).
+_TAKEOVER_CANCEL_TASK_TYPES = frozenset({"IDLE", "MOVE", "BUY_ITEM"})
+
+
 def _settle_taken_over_ai_work(
     session: Session, character: Character, game_timestamp: int,
 ) -> None:
     """A06 (#460): settle the unstarted AI plan when its owner takes over.
 
-    Only chain-linked or goal-linked work is settled: a lone planned AI task
-    keeps its row (activation fencing already keeps it from starting, and the
-    AI resumes it after the owner leaves). Each cancelled step's goal returns
-    to ``queued`` without its dead task, so the goal stays reachable instead
-    of staying falsely ``active``.
+    Spec 026 §4 pins which unstarted steps end at takeover: IDLE, MOVE and
+    BUY_ITEM are cancelled (a MOVE together with its dependent chain), a
+    goal-linked task follows its step type or a cancelled chain root, and
+    every other type stays planned -- activation fencing keeps it from
+    starting and the AI resumes it after the owner leaves. Each cancelled
+    step's goal returns to ``queued`` without its dead task, so the goal
+    stays reachable instead of staying falsely ``active``.
     """
     from app.db.models import CharacterGoal
 
@@ -1429,9 +1437,14 @@ def _settle_taken_over_ai_work(
     for task in planned:
         if task.status != TASK_STATUS_PLANNED:
             continue
-        if _task_chain_id(session, task) is None and (
+        chain_id = _task_chain_id(session, task)
+        root = _chain_root(session, task, chain_id) if chain_id else None
+        goal_linked = (
             session.query(CharacterGoal).filter_by(task_id=task.id).first()
-            is None
+            is not None
+        )
+        if task.task_type not in _TAKEOVER_CANCEL_TASK_TYPES and not (
+            goal_linked and root is not None and root.status == "cancelled"
         ):
             continue
         for member in cancel_chain_for_task(
