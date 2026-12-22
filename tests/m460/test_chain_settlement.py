@@ -561,3 +561,83 @@ def test_need_oversized_chain_id_is_not_a_dependency(tick_env, chain_id):
         f"{bystander.status}, {bystander.parameters}"
     )
     assert bystander.started_at is None
+
+
+def test_corrupt_root_cancels_dependent_instead_of_activating(tick_env):
+    env = tick_env
+    move_id, work_id, origin_id = _make_decision_chain(
+        env, action_type="WORK", params={},
+    )
+
+    with env.factory() as session:
+        move = session.get(CharacterTask, move_id)
+        move.parameters = "not json{{{"
+        session.commit()
+
+    # No join: the owner remains ABSENT for this tick.
+    _tick(env)
+
+    rows = {row.id: row for row in _tasks(env)}
+    move = rows[move_id]
+    assert move.status == "cancelled"
+    assert move.started_at is None
+    assert _reason(move) == "corrupt_parameters"
+
+    work = rows[work_id]
+    assert work.status == "cancelled", (
+        f"dependent activated after its corrupt prerequisite: "
+        f"{work.status}, {work.parameters}"
+    )
+    assert work.started_at is None
+    assert _reason(work), (
+        f"dependent was cancelled without a recorded reason: {work.parameters}"
+    )
+    with env.factory() as session:
+        assert session.get(Character, env.character_id).location_id == origin_id
+
+
+def test_takeover_ignores_oversized_numeric_chain_id_for_dependent(tick_env):
+    env = tick_env
+    # INT64_MAX + 1: a 19-digit numeric string that cannot name a task row.
+    chain_id = "9223372036854775808"
+    with env.factory() as session:
+        character = session.get(Character, env.character_id)
+        character.control_mode = "DIRECT"
+        move = CharacterTask(
+            character_id=env.character_id,
+            priority=0,
+            task_type="MOVE",
+            status="planned",
+            source="need",
+            parameters=json.dumps({"chain_id": chain_id}),
+            created_at=0,
+        )
+        work = CharacterTask(
+            character_id=env.character_id,
+            priority=0,
+            task_type="WORK",
+            status="planned",
+            source="need",
+            parameters=json.dumps({"chain_id": chain_id}),
+            created_at=0,
+        )
+        session.add_all([move, work])
+        session.commit()
+        move_id, work_id = move.id, work.id
+
+    with _joined(env):
+        _tick(env)
+
+    rows = {row.id: row for row in _tasks(env)}
+    move = rows[move_id]
+    assert move.status == "cancelled"
+    assert _reason(move) == "takeover"
+    assert move.started_at is None
+
+    work = rows[work_id]
+    assert work.status == "planned", (
+        f"oversized chain id grouped WORK into takeover cancellation: "
+        f"{work.status}, {work.parameters}"
+    )
+    assert work.started_at is None
+    assert _reason(work) is None

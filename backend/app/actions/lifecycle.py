@@ -272,45 +272,45 @@ def activate(
                 .first()
             )
 
-    # A06 (#460): a dependent step never starts once its prerequisite is
-    # terminal without completing. The dependent is settled with an explicit
-    # reason (its parameters, incl. gradual-restore markers, are preserved)
-    # and activation moves on to the next planned task.
-    while next_task is not None:
-        chain_id = _task_chain_id(session, next_task)
-        if chain_id is None:
-            break
-        root = _chain_root(session, next_task, chain_id)
-        if root is None or root.status not in ("cancelled", "failed"):
-            break
-        _cancel_planned_task(next_task, "prerequisite_cancelled", timestamp)
-        _settle_goal_for_task(
-            session, next_task, "queued", timestamp, requeue=True
-        )
-        next_task = (
-            next_task_query
-            .filter(CharacterTask.id > next_task.id)
-            .order_by(CharacterTask.id)
-            .first()
-        )
-
-    # Malformed persisted parameters must never abort the tick: the task is
-    # settled terminally and activation advances to the next planned task.
-    # The inventoried cancellation writer performs the literal status
-    # assignment and merges the reason (unparseable parameters are replaced
-    # with a fresh object carrying only the reason); ``started_at`` stays
-    # untouched -- the task never ran.
+    # A06 (#460): ONE candidate loop -- every check applies to a candidate
+    # BEFORE it may start, and advancing for any reason re-runs the full
+    # sequence on the next candidate (a corrupt step's cancelled root is
+    # rechecked for its dependent):
+    #  * malformed persisted parameters must never abort the tick: the task
+    #    is settled terminally (corrupt_parameters) and activation moves on.
+    #    The inventoried cancellation writer performs the literal status
+    #    assignment and merges the reason (unparseable parameters are
+    #    replaced with a fresh object carrying only the reason);
+    #  * a dependent step never starts once its prerequisite is terminal
+    #    without completing: it is settled with an explicit reason
+    #    (prerequisite_cancelled; its parameters, incl. gradual-restore
+    #    markers, are preserved) and activation moves on.
+    # ``started_at`` stays untouched in both cases -- the task never ran.
+    params: Any = None
     while next_task is not None:
         try:
             params = json.loads(next_task.parameters)
         except (TypeError, ValueError):
             params = None
-        if isinstance(params, dict):
-            break
-        _cancel_planned_task(next_task, "corrupt_parameters", timestamp)
-        _settle_goal_for_task(
-            session, next_task, "queued", timestamp, requeue=True
-        )
+        if not isinstance(params, dict):
+            _cancel_planned_task(next_task, "corrupt_parameters", timestamp)
+            _settle_goal_for_task(
+                session, next_task, "queued", timestamp, requeue=True
+            )
+        else:
+            chain_id = _task_chain_id(session, next_task)
+            root = (
+                _chain_root(session, next_task, chain_id)
+                if chain_id is not None else None
+            )
+            if root is None or root.status not in ("cancelled", "failed"):
+                break
+            _cancel_planned_task(
+                next_task, "prerequisite_cancelled", timestamp
+            )
+            _settle_goal_for_task(
+                session, next_task, "queued", timestamp, requeue=True
+            )
         next_task = (
             next_task_query
             .filter(CharacterTask.id > next_task.id)
@@ -867,9 +867,9 @@ def _merge_task_parameters(task: CharacterTask, **updates: Any) -> None:
 _CHAIN_PARAM_SOURCES = frozenset({"need", "goal", "ai", "utility"})
 
 
-# A chain id that can name a task row fits the id column: at most 19 digits
-# and the signed int64 range. Anything wider is rejected before grouping.
-_CHAIN_ID_MAX_DIGITS = 19
+# A chain id that can name a task row fits the id column: the signed int64
+# range (root task ids are positive). Anything wider is rejected before
+# grouping.
 _INT64_MIN = -(2 ** 63)
 _INT64_MAX = 2 ** 63 - 1
 
@@ -880,21 +880,24 @@ def _chain_id_scalar(value: Any) -> Optional[str]:
     Chain ids are opaque text: only str or int (never bool -- an int subclass
     -- nor float/containers) can be one. Malformed persisted values read as
     "no chain"; they never raise. Numeric values that cannot be a task id --
-    digit strings longer than 19 chars, ints outside the signed int64 range
-    -- are rejected here, BEFORE any chain grouping, so an oversized key
-    never groups tasks behind a root lookup that can only fail.
+    ints outside the signed int64 range, all-digit strings outside
+    1..INT64_MAX -- are rejected here, BEFORE any chain grouping, so an
+    oversized key never groups tasks behind a root lookup that can only fail.
     """
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
     try:
-        if isinstance(value, int) and not (_INT64_MIN <= value <= _INT64_MAX):
-            return None
-        if (
-            isinstance(value, str)
-            and value.isdigit()
-            and len(value) > _CHAIN_ID_MAX_DIGITS
-        ):
-            return None
+        if isinstance(value, int):
+            if not (_INT64_MIN <= value <= _INT64_MAX):
+                return None
+        elif value.isdigit():
+            try:
+                numeric = int(value)
+            except (TypeError, ValueError):
+                # Non-ASCII digits: not a task id.
+                return None
+            if not (1 <= numeric <= _INT64_MAX):
+                return None
         return str(value) or None
     except Exception:  # defensive: no scalar conversion may break the tick
         return None
