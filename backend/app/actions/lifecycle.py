@@ -12,6 +12,7 @@ from app.db.models import (
     Character,
     CharacterPresenceEvent,
     CharacterTask,
+    CharacterTaskAuthority,
     CharacterWish,
     Organization,
     WorldObject,
@@ -270,6 +271,28 @@ def activate(
                 .order_by(CharacterTask.id)
                 .first()
             )
+
+    # A06 (#460): a dependent step never starts once its prerequisite is
+    # terminal without completing. The dependent is settled with an explicit
+    # reason (its parameters, incl. gradual-restore markers, are preserved)
+    # and activation moves on to the next planned task.
+    while next_task is not None:
+        chain_id = _task_chain_id(session, next_task)
+        if chain_id is None:
+            break
+        root = _chain_root(session, next_task, chain_id)
+        if root is None or root.status not in ("cancelled", "failed"):
+            break
+        _cancel_planned_task(next_task, "prerequisite_cancelled", timestamp)
+        _settle_goal_for_task(
+            session, next_task, "queued", timestamp, requeue=True
+        )
+        next_task = (
+            next_task_query
+            .filter(CharacterTask.id > next_task.id)
+            .order_by(CharacterTask.id)
+            .first()
+        )
 
     if not next_task:
         return None
@@ -784,6 +807,118 @@ def fail_task(
     )
     session.flush()
 
+# ---------- dependency chains (#460/A06) ----------
+#
+# A multi-step decision (MOVE precondition + action) is one dependency chain:
+# every step carries the same chain id, the id of the root MOVE task. The
+# authority row's chain_id is authoritative when present; the task parameters
+# mirror it for rows without an authority row (system work).
+# Named status constants because the #399 writer inventory pins every literal
+# ``.status = "..."`` assignment; the values stay in its contract table.
+
+TASK_STATUS_PLANNED = "planned"
+TASK_STATUS_CANCELLED = "cancelled"
+
+
+def _task_parameters(task: CharacterTask) -> Dict[str, Any]:
+    try:
+        params = json.loads(task.parameters or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return params if isinstance(params, dict) else {}
+
+
+def _merge_task_parameters(task: CharacterTask, **updates: Any) -> None:
+    """Update selected parameter keys, preserving every other key."""
+    params = _task_parameters(task)
+    params.update(updates)
+    task.parameters = json.dumps(params)
+
+
+def _task_chain_id(session: Session, task: CharacterTask) -> Optional[str]:
+    """Chain id from the authority row first, then the parameters mirror."""
+    if task.id is not None:
+        authority = session.get(CharacterTaskAuthority, task.id)
+        if authority is not None and authority.chain_id:
+            return str(authority.chain_id)
+    chain_id = _task_parameters(task).get("chain_id")
+    return str(chain_id) if chain_id else None
+
+
+def _stamp_chain_id(task: Optional[CharacterTask], chain_id: str) -> None:
+    if task is not None:
+        _merge_task_parameters(task, chain_id=str(chain_id))
+
+
+def _chain_tasks(
+    session: Session, character_id: str, chain_id: str,
+) -> list[CharacterTask]:
+    """All of the character's tasks that resolve to ``chain_id``."""
+    if not chain_id:
+        return []
+    tasks = (
+        session.query(CharacterTask)
+        .filter_by(character_id=character_id)
+        .order_by(CharacterTask.id)
+        .all()
+    )
+    return [task for task in tasks if _task_chain_id(session, task) == chain_id]
+
+
+def _chain_root(
+    session: Session, task: CharacterTask, chain_id: str,
+) -> Optional[CharacterTask]:
+    """The earliest chain member before ``task`` (its prerequisite).
+
+    The writers stamp the root task id as the chain id, so a numeric chain id
+    is loaded directly (O(1)) instead of scanning the whole task history.
+    Non-numeric ids (fixture/authority-linked chains such as
+    ``goal-chain-1``) keep the full scan -- takeover-only and rare.
+    """
+    if chain_id.isdigit():
+        root = session.get(CharacterTask, int(chain_id))
+        if (
+            root is not None
+            and root.character_id == task.character_id
+            and root.id != task.id
+        ):
+            return root
+        return None
+    earlier = [
+        member
+        for member in _chain_tasks(session, task.character_id, chain_id)
+        if member.id < task.id
+    ]
+    return earlier[0] if earlier else None
+
+
+def _cancel_planned_task(
+    task: CharacterTask, reason: str, game_timestamp: int,
+) -> bool:
+    """Cancel one unstarted task; ``started_at`` stays untouched (None)."""
+    if task.status != TASK_STATUS_PLANNED:
+        return False
+    task.status = TASK_STATUS_CANCELLED
+    _merge_task_parameters(task, reason=reason)
+    if task.ends_at is None or task.ends_at > game_timestamp:
+        task.ends_at = game_timestamp
+    return True
+
+
+def cancel_chain_for_task(
+    session: Session, task: CharacterTask, reason: str, game_timestamp: int,
+) -> list[CharacterTask]:
+    """Cancel every planned step of ``task``'s chain (the task alone if none)."""
+    chain_id = _task_chain_id(session, task)
+    members = (
+        _chain_tasks(session, task.character_id, chain_id)
+        if chain_id else [task]
+    )
+    return [
+        member for member in members
+        if _cancel_planned_task(member, reason, game_timestamp)
+    ]
+
 def _enqueue_decision(
     session: Session, world_id: str, char: Character,
     action_type: str, params: dict, needs_move_id, game_timestamp: int,
@@ -795,7 +930,7 @@ def _enqueue_decision(
             session, world_id, char.location_id, needs_move_id
         )
         if path:
-            enqueue_task(
+            move_task = enqueue_task(
                 session, world_id, char, "MOVE", "need",
                 {
                     "path": path, "total_minutes": total_min,
@@ -805,10 +940,16 @@ def _enqueue_decision(
             )
             # The target action is enqueued after the MOVE and activates
             # only once the MOVE completes.
-            enqueue_task(
+            action_task = enqueue_task(
                 session, world_id, char, action_type,
                 "need", params, game_timestamp, settings
             )
+            # A06 (#460): both steps form one dependency chain rooted at the
+            # MOVE, so a takeover or a dead prerequisite settles them together.
+            if move_task is not None and action_task is not None:
+                chain_id = str(move_task.id)
+                _stamp_chain_id(move_task, chain_id)
+                _stamp_chain_id(action_task, chain_id)
             return
         # Path not found, fallback to IDLE
         enqueue_task(
@@ -947,7 +1088,7 @@ def _convert_queued_goal(
             return None
         path, total_min = find_path(session, world_id, char.location_id, shop_loc.id)
         if path:
-            enqueue_task(
+            move_task = enqueue_task(
                 session, world_id, char, "MOVE", "goal",
                 {"path": path, "total_minutes": total_min, "from": char.location_id},
                 game_timestamp, settings,
@@ -961,6 +1102,11 @@ def _convert_queued_goal(
             {"object_id": stock_obj.id, "price": price},
             game_timestamp, settings,
         )
+        # A06 (#460): MOVE + BUY_ITEM are one dependency chain.
+        if move_task is not None and action_task is not None:
+            chain_id = str(move_task.id)
+            _stamp_chain_id(move_task, chain_id)
+            _stamp_chain_id(action_task, chain_id)
 
     goal.status = "active"
     goal.task_id = action_task.id if action_task is not None else None
@@ -969,14 +1115,21 @@ def _convert_queued_goal(
 
 
 def _settle_goal_for_task(
-    session: Session, task: CharacterTask, status: str, game_timestamp: int
+    session: Session, task: CharacterTask, status: str, game_timestamp: int,
+    *, requeue: bool = False,
 ) -> None:
-    """On task completion/failure, settle the owning player goal (R6)."""
+    """On task completion/failure, settle the owning player goal (R6).
+
+    ``requeue`` puts a goal whose task was cancelled back to the queue
+    without the dead task, so it stays reachable for a later retry.
+    """
     from app.db.models import CharacterGoal
 
     goal = session.query(CharacterGoal).filter_by(task_id=task.id).first()
     if goal is not None:
         goal.status = status
+        if requeue:
+            goal.task_id = None
         goal.updated_at = game_timestamp
 
 
@@ -1250,6 +1403,45 @@ def _propose_present_warning(
         return
 
 
+def _settle_taken_over_ai_work(
+    session: Session, character: Character, game_timestamp: int,
+) -> None:
+    """A06 (#460): settle the unstarted AI plan when its owner takes over.
+
+    Only chain-linked or goal-linked work is settled: a lone planned AI task
+    keeps its row (activation fencing already keeps it from starting, and the
+    AI resumes it after the owner leaves). Each cancelled step's goal returns
+    to ``queued`` without its dead task, so the goal stays reachable instead
+    of staying falsely ``active``.
+    """
+    from app.db.models import CharacterGoal
+
+    planned = (
+        session.query(CharacterTask)
+        .filter(
+            CharacterTask.character_id == character.id,
+            CharacterTask.status == TASK_STATUS_PLANNED,
+            CharacterTask.source.in_(("ai", "need", "goal")),
+        )
+        .order_by(CharacterTask.id)
+        .all()
+    )
+    for task in planned:
+        if task.status != TASK_STATUS_PLANNED:
+            continue
+        if _task_chain_id(session, task) is None and (
+            session.query(CharacterGoal).filter_by(task_id=task.id).first()
+            is None
+        ):
+            continue
+        for member in cancel_chain_for_task(
+            session, task, "takeover", game_timestamp
+        ):
+            _settle_goal_for_task(
+                session, member, "queued", game_timestamp, requeue=True
+            )
+
+
 def _advance_character(
     session: Session, world_id: str, char: Character,
     now: int, settings: Settings
@@ -1281,6 +1473,10 @@ def _advance_character(
     # unstarted AI work is fenced, player work activates at the current
     # game clock (no backdating) and no new AI decision starts.
     present = _owner_present(session, char, settings)
+    if present:
+        # A06 (#460): the owner's return settles the unstarted AI plan before
+        # any activation; active work is preserved and player work untouched.
+        _settle_taken_over_ai_work(session, char, now)
 
     # C2b (#441): while the owner is ABSENT under the flag, autonomous
     # catch-up must not replay the earlier PRESENT interval. The latest
