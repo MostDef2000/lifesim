@@ -19,8 +19,15 @@ from tests.m399.test_takeover_b4 import (
     arbiter_env,
     tick_env,
 )
+from tests.m400.test_wish_activation import (
+    _accept,
+    _join,
+    _propose,
+    wish_env,
+)
 
 from app.actions.lifecycle import (
+    _advance_character,
     _convert_queued_goal,
     _enqueue_decision,
     activate,
@@ -30,8 +37,10 @@ from app.actions.lifecycle import (
 from app.db.models import (
     Character,
     CharacterGoal,
+    CharacterNeeds,
     CharacterTask,
     CharacterTaskAuthority,
+    CharacterWish,
     Location,
     LocationLink,
     Organization,
@@ -39,7 +48,7 @@ from app.db.models import (
 )
 from app.economy import open_account
 
-__all__ = ["arbiter_env", "tick_env"]
+__all__ = ["arbiter_env", "tick_env", "wish_env"]
 
 
 def _seed_shop(env):
@@ -641,3 +650,78 @@ def test_takeover_ignores_oversized_numeric_chain_id_for_dependent(tick_env):
     )
     assert work.started_at is None
     assert _reason(work) is None
+
+
+def test_corrupt_player_task_does_not_bypass_wish_revalidation(wish_env):
+    """A corrupt queue head must not skip the next wish's activation checks."""
+    env = wish_env
+    epoch = _join(env)
+
+    # The malformed player task is deliberately inserted first.  The accepted
+    # EAT task is created through the real wish path immediately afterwards.
+    with env.factory() as session:
+        corrupt = CharacterTask(
+            character_id=env.character_id,
+            priority=0,
+            task_type="WORK",
+            status="planned",
+            source="player",
+            parameters="not json{{{",
+            created_at=0,
+        )
+        session.add(corrupt)
+        session.flush()
+        food = WorldObject(
+            world_id=env.world_id, location_id=1, object_type="food_bread",
+            quantity=1, object_metadata="{}",
+        )
+        session.add(food)
+        session.commit()
+        corrupt_id = corrupt.id
+        food_id = food.id
+
+    eat_id = _propose(env, epoch=epoch, params={"object_id": food_id})
+    eat_task_id = _accept(env, eat_id, epoch=epoch)["task_id"]
+    assert corrupt_id < eat_task_id
+
+    need_names = (
+        "hunger", "thirst", "energy", "hygiene", "comfort", "social",
+        "safety", "entertainment", "privacy",
+    )
+    with env.factory() as session:
+        wish = session.get(CharacterWish, eat_id)
+        assert (wish.status, wish.task_id, wish.terminal_reason) == (
+            "accepted", eat_task_id, None,
+        )
+        session.get(WorldObject, food_id).quantity = 0
+        character = session.get(Character, env.character_id)
+        location_id = character.location_id
+        needs = session.get(CharacterNeeds, env.character_id)
+        needs_before = tuple(getattr(needs, name) for name in need_names)
+        session.commit()
+
+    # This is the same character-tick seam used by the depleted-food contract.
+    with env.factory() as session:
+        character = session.get(Character, env.character_id)
+        _advance_character(session, env.world_id, character, 101, env.settings)
+        session.commit()
+
+    corrupt = _task(env, corrupt_id)
+    assert (corrupt.status, corrupt.started_at, _reason(corrupt)) == (
+        "cancelled", None, "corrupt_parameters",
+    )
+    eat_task = _task(env, eat_task_id)
+    assert (eat_task.status, eat_task.started_at) == ("planned", None)
+
+    with env.factory() as session:
+        wish = session.get(CharacterWish, eat_id)
+        assert wish.status == "accepted"
+        assert wish.terminal_reason == "unavailable_at_activation"
+        active = session.query(CharacterTask).filter_by(
+            character_id=env.character_id, status="active",
+        ).all()
+        assert not active, "another task activated after the corrupt queue head"
+        character = session.get(Character, env.character_id)
+        assert character.location_id == location_id
+        needs = session.get(CharacterNeeds, env.character_id)
+        assert tuple(getattr(needs, name) for name in need_names) == needs_before

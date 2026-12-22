@@ -206,76 +206,38 @@ def activate(
         )
     next_task = next_task_query.order_by(CharacterTask.id).first()
 
-    if (
-        next_task is not None
-        and arbiter.flag_enabled(settings)
+    # M2 (#441): the wish checks apply per candidate inside the loop below.
+    # Autonomous activation inherits no authority from an earlier presence:
+    # a planned task linked to an accepted wish may start only under the live
+    # PRESENT lease's CURRENT epoch (checked when the caller presents no
+    # authority). Factual revalidation runs for every ownerful activation:
+    # acceptance proved the facts of that moment, activation must prove them
+    # again (the action may have left the configuration, the character may be
+    # unavailable, another task may hold it busy, or an explicit target may
+    # be depleted). Both record only terminal_reason -- status, task_id and
+    # history stay untouched, historical authority is never rebound -- and
+    # the activation moves on without cancelling the task.
+    check_stale_authority = (
+        arbiter.flag_enabled(settings)
         and authority_epoch is None
         and session_generation is None
         and getattr(character, "user_id", None) is not None
-    ):
-        # M2 (#441): autonomous activation inherits no authority from an
-        # earlier presence. A planned task linked to an accepted wish may
-        # start only under the live PRESENT lease's CURRENT epoch; otherwise
-        # the wish records an explicit non-running outcome (its status,
-        # task_id and history stay untouched -- historical authority is
-        # never rebound to the new epoch) and this activation moves on to
-        # the next planned task. Active work is not touched here.
-        live_epoch = _live_presence_epoch(session, character, settings)
-        while next_task is not None:
-            wish = (
-                session.query(CharacterWish)
-                .filter_by(task_id=next_task.id, status=WISH_STATUS_ACCEPTED)
-                .first()
-            )
-            if wish is not None and (
-                live_epoch is None or int(wish.authority_epoch) != live_epoch
-            ):
-                wish.terminal_reason = "stale_authority"
-                next_task = (
-                    next_task_query
-                    .filter(CharacterTask.id > next_task.id)
-                    .order_by(CharacterTask.id)
-                    .first()
-                )
-                continue
-            break
-
-    if (
-        next_task is not None
-        and arbiter.flag_enabled(settings)
+    )
+    check_availability = (
+        arbiter.flag_enabled(settings)
         and getattr(character, "user_id", None) is not None
-    ):
-        # M2 (#441): factual revalidation. Acceptance proved the facts of
-        # that moment; activation must prove them again (the action may have
-        # left the configuration, the character may be unavailable or another
-        # task may hold it busy). The same pure availability check the offers
-        # projection uses decides -- no new domain logic, no side effects.
-        # Ownerless characters (NPCs) keep the legacy path byte-equivalent.
-        # An unavailable wish never starts its task: only terminal_reason is
-        # recorded (status/task_id/history stay untouched), active work keeps
-        # running and this activation moves on to the next planned task.
-        while next_task is not None:
-            wish = (
-                session.query(CharacterWish)
-                .filter_by(task_id=next_task.id, status=WISH_STATUS_ACCEPTED)
-                .first()
-            )
-            if wish is None or not _wish_unavailable_at_activation(
-                session, character, wish, settings
-            ):
-                break
-            wish.terminal_reason = "unavailable_at_activation"
-            next_task = (
-                next_task_query
-                .filter(CharacterTask.id > next_task.id)
-                .order_by(CharacterTask.id)
-                .first()
-            )
+    )
+    live_epoch = (
+        _live_presence_epoch(session, character, settings)
+        if check_stale_authority and next_task is not None
+        else None
+    )
 
     # A06 (#460): ONE candidate loop -- every check applies to a candidate
     # BEFORE it may start, and advancing for any reason re-runs the full
     # sequence on the next candidate (a corrupt step's cancelled root is
-    # rechecked for its dependent):
+    # rechecked for its dependent, and the wish checks are rerun after any
+    # advance):
     #  * malformed persisted parameters must never abort the tick: the task
     #    is settled terminally (corrupt_parameters) and activation moves on.
     #    The inventoried cancellation writer performs the literal status
@@ -284,8 +246,12 @@ def activate(
     #  * a dependent step never starts once its prerequisite is terminal
     #    without completing: it is settled with an explicit reason
     #    (prerequisite_cancelled; its parameters, incl. gradual-restore
-    #    markers, are preserved) and activation moves on.
-    # ``started_at`` stays untouched in both cases -- the task never ran.
+    #    markers, are preserved) and activation moves on;
+    #  * an accepted wish under stale authority or with invalid facts records
+    #    its non-running outcome (terminal_reason only) and activation moves
+    #    on without touching the task.
+    # ``started_at`` stays untouched in every advancing case -- the task
+    # never ran.
     params: Any = None
     while next_task is not None:
         try:
@@ -304,13 +270,42 @@ def activate(
                 if chain_id is not None else None
             )
             if root is None or root.status not in ("cancelled", "failed"):
-                break
-            _cancel_planned_task(
-                next_task, "prerequisite_cancelled", timestamp
-            )
-            _settle_goal_for_task(
-                session, next_task, "queued", timestamp, requeue=True
-            )
+                wish = None
+                if check_stale_authority or check_availability:
+                    wish = (
+                        session.query(CharacterWish)
+                        .filter_by(
+                            task_id=next_task.id,
+                            status=WISH_STATUS_ACCEPTED,
+                        )
+                        .first()
+                    )
+                if (
+                    wish is not None
+                    and check_stale_authority
+                    and (
+                        live_epoch is None
+                        or int(wish.authority_epoch) != live_epoch
+                    )
+                ):
+                    wish.terminal_reason = "stale_authority"
+                elif (
+                    wish is not None
+                    and check_availability
+                    and _wish_unavailable_at_activation(
+                        session, character, wish, settings
+                    )
+                ):
+                    wish.terminal_reason = "unavailable_at_activation"
+                else:
+                    break
+            else:
+                _cancel_planned_task(
+                    next_task, "prerequisite_cancelled", timestamp
+                )
+                _settle_goal_for_task(
+                    session, next_task, "queued", timestamp, requeue=True
+                )
         next_task = (
             next_task_query
             .filter(CharacterTask.id > next_task.id)
