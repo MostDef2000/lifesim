@@ -130,7 +130,8 @@ def test_e01_joined_shop_buy_retry_posts_one_ledger_debit(purchase_world, monkey
         }
         busy = client.post("/actions", json=next_command)
         assert busy.status_code == 409, busy.text
-        assert busy.json()["detail"] == "character already has an active task"
+        # #461/specs/032: active + interrupt:false on flag-on /actions returns BUSY.
+        assert busy.json()["detail"] == "BUSY"
         with factory() as session:
             assert session.get(Character, cid).location_id == shop_id
             assert session.get(Account, account_id).balance == initial_balance
@@ -525,8 +526,9 @@ def test_a05_active_physical_task_blocks_new_move_until_completion(
             "expected_epoch": epoch, "idempotency_key": "move-while-busy",
         }
         rejected = client.post("/actions", json=move)
+        # #461/specs/032: active + interrupt:false on flag-on /actions returns BUSY.
         assert (rejected.status_code, rejected.json()["detail"]) == (
-            409, "character already has an active task",
+            409, "BUSY",
         )
         with factory() as session:
             assert facts(session) == before

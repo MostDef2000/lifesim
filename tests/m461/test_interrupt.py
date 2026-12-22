@@ -1,0 +1,451 @@
+"""RED acceptance tests for #461: explicit player interruption (A04).
+
+The scenarios use the real flag-on ``POST /actions`` route, the real lifecycle
+and file-backed SQLite fixtures.  They intentionally fail on the base tree,
+where ``interrupt`` is not yet part of the command contract.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from tests.m399.test_takeover_b4 import (
+    _joined,
+    _seed_task,
+    _task,
+    _tasks,
+    _tick,
+    arbiter_env,
+    tick_env,
+)
+from tests.m460.test_chain_settlement import _reason
+
+from app.actions.lifecycle import progress_tick
+from app.db.models import (
+    Character,
+    CharacterCommandReceipt,
+    CharacterNeeds,
+    CharacterTask,
+    CharacterTaskAuthority,
+    Location,
+    LocationLink,
+    WorldClock,
+    WorldEvent,
+    WorldObject,
+)
+from app.presence.lease import serialized
+
+__all__ = ["arbiter_env", "tick_env"]
+
+CHARACTER = "owner-a"
+INTERRUPT_AT = 110
+NEED_NAMES = (
+    "hunger",
+    "thirst",
+    "energy",
+    "hygiene",
+    "comfort",
+    "social",
+    "safety",
+    "entertainment",
+    "privacy",
+)
+
+
+def _set_game_time(env, timestamp):
+    with env.factory() as session:
+        session.get(WorldClock, env.world_id).game_timestamp = timestamp
+        session.commit()
+
+
+def _seed_active(env, task_type, *, parameters=None, started_at=100, ends_at=580):
+    task_id = _seed_task(
+        env,
+        task_type=task_type,
+        status="active",
+        source="ai",
+        started_at=started_at,
+        ends_at=ends_at,
+    )
+    if parameters is not None:
+        with env.factory() as session:
+            task = session.get(CharacterTask, task_id)
+            task.parameters = json.dumps(parameters)
+            session.commit()
+    return task_id
+
+
+def _seed_destination(env):
+    """Make a real, reachable MOVE command available to the API validator."""
+    with env.factory() as session:
+        session.add(Location(
+            id=2,
+            world_id=env.world_id,
+            type="pier",
+            name="Interrupt pier",
+            capacity=10,
+            access_level="public",
+        ))
+        session.add(LocationLink(
+            world_id=env.world_id,
+            from_location_id=1,
+            to_location_id=2,
+            travel_minutes=10,
+        ))
+        session.commit()
+
+
+def _progress(env, timestamp):
+    """Run the real action-progress seam at an exact game timestamp."""
+    with env.factory() as session:
+        with serialized(session):
+            progress_tick(session, env.world_id, timestamp, env.settings)
+        session.commit()
+
+
+def _needs(env):
+    with env.factory() as session:
+        needs = session.get(CharacterNeeds, CHARACTER)
+        return tuple(getattr(needs, name) for name in NEED_NAMES)
+
+
+def _task_snapshot(env, task_id):
+    task = _task(env, task_id)
+    return (
+        task.status,
+        task.started_at,
+        task.ends_at,
+        task.completed_at,
+        task.parameters,
+    )
+
+
+def _receipt_count(env):
+    with env.factory() as session:
+        return session.query(CharacterCommandReceipt).filter_by(
+            character_id=CHARACTER,
+        ).count()
+
+
+def _event_count(env, event_type):
+    with env.factory() as session:
+        return session.query(WorldEvent).filter_by(
+            actor_id=CHARACTER,
+            event_type=event_type,
+        ).count()
+
+
+def _facts(env):
+    """Observable owner state used for zero-mutation assertions."""
+    with env.factory() as session:
+        character = session.get(Character, CHARACTER)
+        needs = session.get(CharacterNeeds, CHARACTER)
+        tasks = (
+            session.query(CharacterTask)
+            .filter_by(character_id=CHARACTER)
+            .order_by(CharacterTask.id)
+            .all()
+        )
+        return (
+            character.location_id,
+            tuple(getattr(needs, name) for name in NEED_NAMES),
+            tuple(
+                (
+                    task.id,
+                    task.status,
+                    task.started_at,
+                    task.ends_at,
+                    task.completed_at,
+                    task.parameters,
+                )
+                for task in tasks
+            ),
+            session.query(CharacterCommandReceipt).filter_by(
+                character_id=CHARACTER,
+            ).count(),
+            session.query(CharacterTaskAuthority).count(),
+            session.query(WorldEvent).filter_by(actor_id=CHARACTER).count(),
+        )
+
+
+def _assert_player_interrupt(task):
+    # #460 stores cancellation reasons in task parameters.  Accept the
+    # terminal_reason spelling too if the implementation exposes it there or
+    # as a task attribute; the required reason itself remains exact.
+    params = json.loads(task.parameters)
+    reason = _reason(task)
+    if reason is None:
+        reason = params.get("terminal_reason")
+    if reason is None:
+        reason = getattr(task, "terminal_reason", None)
+    assert reason == "player_interrupt"
+
+
+def _command(epoch, key, *, action_type="SLEEP", params=None, interrupt=True):
+    return {
+        "character_id": CHARACTER,
+        "action_type": action_type,
+        "params": {} if params is None else params,
+        "expected_epoch": epoch,
+        "idempotency_key": key,
+        "interrupt": interrupt,
+    }
+
+
+@pytest.mark.parametrize("task_type", ["WORK", "SLEEP"])
+def test_interrupt_cancels_active_work_and_restores_exactly_once(tick_env, task_type):
+    env = tick_env
+    _seed_destination(env)
+    old_id = _seed_active(env, task_type)
+    _set_game_time(env, INTERRUPT_AT)
+    with env.factory() as session:
+        needs = session.get(CharacterNeeds, CHARACTER)
+        needs.energy = 50.0
+        needs.hunger = 50.0
+        session.commit()
+    before_needs = _needs(env)
+    before_completed = _event_count(env, "TASK_COMPLETED")
+
+    with _joined(env) as joined:
+        response = joined.client.post(
+            "/actions",
+            json=_command(
+                joined.epoch,
+                f"interrupt-{task_type}",
+                action_type="MOVE",
+                params={"location_id": 2},
+            ),
+        )
+
+    assert response.status_code == 201, response.text
+    new_id = response.json()["task_id"]
+    old = _task(env, old_id)
+    assert old.status == "cancelled"
+    _assert_player_interrupt(old)
+    assert json.loads(old.parameters)["restored_until"] == INTERRUPT_AT
+    assert _event_count(env, "TASK_COMPLETED") == before_completed
+
+    # WORK has no recovery rate in this fixture; SLEEP restores energy for
+    # exactly the ten elapsed game minutes, never for the whole task.
+    rate = (
+        env.settings.needs.recovery_rates.SLEEP["energy"]
+        if task_type == "SLEEP" else 0.0
+    )
+    after_needs = _needs(env)
+    assert after_needs[NEED_NAMES.index("energy")] == pytest.approx(
+        before_needs[NEED_NAMES.index("energy")] + 10 * rate
+    )
+
+    # Activation of the replacement is allowed to happen on the next real
+    # lifecycle pass.  MOVE has no recovery rate, so this also isolates the
+    # interrupted task's exactly-once restore from the replacement's effects.
+    _progress(env, INTERRUPT_AT)
+    assert _task(env, new_id).status == "active"
+    old_after_activation = _task_snapshot(env, old_id)
+    needs_after_activation = _needs(env)
+    _progress(env, INTERRUPT_AT + 1)
+    assert _task_snapshot(env, old_id) == old_after_activation
+    assert _needs(env) == needs_after_activation
+    assert _task(env, old_id).status == "cancelled"
+    assert _event_count(env, "TASK_COMPLETED") == before_completed
+
+
+def test_interrupt_move_is_not_interruptible_and_false_is_busy(tick_env):
+    env = tick_env
+    old_id = _seed_active(env, "MOVE", ends_at=200)
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        before = _facts(env)
+        not_interruptible = joined.client.post(
+            "/actions",
+            json=_command(joined.epoch, "move-interrupt"),
+        )
+        assert not_interruptible.status_code == 409, not_interruptible.text
+        assert not_interruptible.json()["detail"] == "NOT_INTERRUPTIBLE"
+        assert _facts(env) == before
+
+        busy = joined.client.post(
+            "/actions",
+            json=_command(joined.epoch, "move-busy", interrupt=False),
+        )
+        assert busy.status_code == 409, busy.text
+        assert busy.json()["detail"] == "BUSY"
+        assert _facts(env) == before
+
+        # Omitting the new field has the same default-false behavior.
+        default_payload = _command(joined.epoch, "move-default-busy")
+        del default_payload["interrupt"]
+        default_busy = joined.client.post("/actions", json=default_payload)
+        assert default_busy.status_code == 409, default_busy.text
+        assert default_busy.json()["detail"] == "BUSY"
+        assert _facts(env) == before
+
+    assert _task(env, old_id).status == "active"
+
+
+def test_invalid_interrupt_command_refuses_before_cancellation(tick_env):
+    env = tick_env
+    old_id = _seed_active(env, "WORK")
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        before = _task_snapshot(env, old_id)
+        invalid = joined.client.post(
+            "/actions",
+            json=_command(
+                joined.epoch,
+                "invalid-interrupt",
+                action_type="MOVE",
+                params={},
+            ),
+        )
+        assert invalid.status_code == 422, invalid.text
+        assert _task_snapshot(env, old_id) == before
+        assert len(_tasks(env)) == 1
+
+        # A valid command after the refusal must still be able to interrupt;
+        # this also keeps the RED test from passing on the base's busy path.
+        valid = joined.client.post(
+            "/actions",
+            json=_command(joined.epoch, "valid-after-invalid"),
+        )
+        assert valid.status_code == 201, valid.text
+        assert _task(env, old_id).status == "cancelled"
+        _assert_player_interrupt(_task(env, old_id))
+        assert len(_tasks(env)) == 2
+
+
+def test_interrupt_replay_is_idempotent_and_flag_flip_conflicts(tick_env):
+    env = tick_env
+    _seed_destination(env)
+    old_id = _seed_active(env, "SLEEP")
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        payload = _command(
+            joined.epoch,
+            "replay-interrupt",
+            action_type="MOVE",
+            params={"location_id": 2},
+        )
+        first = joined.client.post("/actions", json=payload)
+        assert first.status_code == 201, first.text
+        new_id = first.json()["task_id"]
+        old_after_first = _task_snapshot(env, old_id)
+        needs_after_first = _needs(env)
+        task_count = len(_tasks(env))
+        receipt_count = _receipt_count(env)
+
+        replay = joined.client.post("/actions", json=payload)
+        assert replay.status_code in (200, 201), replay.text
+        assert replay.json() == first.json()
+        assert _task_snapshot(env, old_id) == old_after_first
+        assert _needs(env) == needs_after_first
+        assert len(_tasks(env)) == task_count
+        assert _receipt_count(env) == receipt_count
+
+        # The replacement may activate, but the cancelled old task must not
+        # be resurrected or restored a second time by later ticks/replays.
+        _progress(env, INTERRUPT_AT + 1)
+        assert _task(env, new_id).status == "active"
+        old_after_tick = _task_snapshot(env, old_id)
+        needs_after_tick = _needs(env)
+        replay_after_tick = joined.client.post("/actions", json=payload)
+        assert replay_after_tick.status_code in (200, 201), replay_after_tick.text
+        assert replay_after_tick.json()["task_id"] == new_id
+        assert _task_snapshot(env, old_id) == old_after_tick
+        assert _needs(env) == needs_after_tick
+        _progress(env, INTERRUPT_AT + 2)
+        assert _task(env, old_id).status == "cancelled"
+        assert _task_snapshot(env, old_id) == old_after_tick
+        assert _needs(env) == needs_after_tick
+
+        conflict = joined.client.post(
+            "/actions",
+            json={**payload, "interrupt": False},
+        )
+        assert conflict.status_code == 409, conflict.text
+        assert conflict.json()["detail"] == "COMMAND_CONFLICT"
+        assert _task_snapshot(env, old_id) == old_after_tick
+        assert _needs(env) == needs_after_tick
+        assert len(_tasks(env)) == task_count
+        assert _receipt_count(env) == receipt_count
+
+
+def test_interrupt_without_active_task_is_normal_and_hashed(tick_env):
+    env = tick_env
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        assert not [task for task in _tasks(env) if task.status == "active"]
+        payload = _command(joined.epoch, "idle-interrupt")
+        first = joined.client.post("/actions", json=payload)
+        assert first.status_code == 201, first.text
+        task_id = first.json()["task_id"]
+
+        # A normal command still goes through the ordinary tick activation.
+        _tick(env)
+        assert _task(env, task_id).status == "active"
+        replay = joined.client.post("/actions", json=payload)
+        assert replay.status_code in (200, 201), replay.text
+        assert replay.json()["task_id"] == task_id
+
+        # interrupt is part of the stable receipt payload, not an ignored
+        # extra field: flipping only this bit must conflict with the receipt.
+        conflict = joined.client.post(
+            "/actions",
+            json={**payload, "interrupt": False},
+        )
+        assert conflict.status_code == 409, conflict.text
+        assert conflict.json()["detail"] == "COMMAND_CONFLICT"
+        assert len(_tasks(env)) == 1
+        assert _receipt_count(env) == 1
+
+
+def test_interrupt_eat_withholds_completion_only_effects(tick_env):
+    env = tick_env
+    with env.factory() as session:
+        food = WorldObject(
+            world_id=env.world_id,
+            object_type="food_bread",
+            owner_character_id=CHARACTER,
+            location_id=1,
+            quantity=2,
+            object_metadata="{}",
+        )
+        session.add(food)
+        session.flush()
+        food_id = food.id
+        needs = session.get(CharacterNeeds, CHARACTER)
+        needs.hunger = 50.0
+        needs.energy = 50.0
+        session.commit()
+    old_id = _seed_active(
+        env,
+        "EAT",
+        parameters={"object_id": food_id},
+        ends_at=115,
+    )
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        before_consumed = _event_count(env, "ITEM_CONSUMED")
+        before_completed = _event_count(env, "TASK_COMPLETED")
+        response = joined.client.post(
+            "/actions",
+            json=_command(joined.epoch, "interrupt-eat"),
+        )
+        assert response.status_code == 201, response.text
+
+    old = _task(env, old_id)
+    assert old.status == "cancelled"
+    _assert_player_interrupt(old)
+    with env.factory() as session:
+        assert session.get(WorldObject, food_id).quantity == 2
+        needs = session.get(CharacterNeeds, CHARACTER)
+        rate = env.settings.needs.recovery_rates.EAT["hunger"]
+        assert needs.hunger == pytest.approx(50 + 10 * rate)
+    assert _event_count(env, "ITEM_CONSUMED") == before_consumed
+    assert _event_count(env, "TASK_COMPLETED") == before_completed

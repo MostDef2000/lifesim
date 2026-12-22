@@ -1258,6 +1258,39 @@ def _apply_gradual_restore(
     task.parameters = json.dumps(params)
 
 
+# A04 (#461): an explicit player interrupt may only preempt these active
+# task types. Every other active type (MOVE, BUY_ITEM, TRAVEL_EXTERNAL,
+# CONSTRUCT, ...) refuses with NOT_INTERRUPTIBLE and zero mutation.
+INTERRUPTIBLE_TASK_TYPES = frozenset({"WORK", "SLEEP", "EAT", "DRINK", "SOCIALIZE"})
+
+
+def interrupt_active_task(
+    session: Session,
+    character: Character,
+    task: CharacterTask,
+    game_timestamp: int,
+    settings: Settings,
+    reason: str = "player_interrupt",
+) -> None:
+    """A04 (#461): cancel an active task for an explicit player interrupt.
+
+    The interrupted task never completes: the elapsed restore window is
+    applied exactly once (the ``restored_until`` marker advances to the
+    interrupt time, never to ``ends_at``), the task is cancelled with
+    ``reason`` merged into its parameters and its schedule is clamped like
+    any other cancellation (``_cancel_planned_task`` semantics).
+    ``started_at`` stays untouched; completion-only effects (EAT consume,
+    MOVE location change, ...) are never applied here.
+    """
+    _apply_gradual_restore(
+        session, character, task, task.started_at, game_timestamp, settings
+    )
+    task.status = "cancelled"
+    _merge_task_parameters(task, reason=reason)
+    if task.ends_at is None or task.ends_at > game_timestamp:
+        task.ends_at = game_timestamp
+
+
 def _presence_now(session: Session, now_utc: Optional[float] = None) -> float:
     """The tick transaction's single UTC authority instant, else real now.
 

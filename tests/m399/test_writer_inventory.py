@@ -9,7 +9,7 @@ deliberate inventory update and a review of the authority contract.
 What this proves (and only this):
 
 * the four frozen line patterns plus the AST-recognized bulk ORM delete find
-  exactly the thirteen known sites;
+  exactly the fourteen known sites;
 * every direct constructor declares ``status=`` and ``source=`` explicitly;
 * the observed status literals match the contract table, including the legacy
   ``STARTED`` wrote by ``ai/worker.py`` (normalization gap recorded in the
@@ -75,6 +75,8 @@ KNOWN_SITES: tuple[tuple[str, str, str, str], ...] = (
      "active -> failed (also reached by IDLE preemption)"),
     ("ASSIGN", "actions/lifecycle.py", "_cancel_planned_task",
      "planned -> cancelled for dependency-chain settlement"),
+    ("ASSIGN", "actions/lifecycle.py", "interrupt_active_task",
+     "player interrupt cancels active task with prorated restore"),
     ("ASSIGN", "api/app.py", "set_control",
      "legacy POST /characters/{cid}/control DIRECT cancellation"),
     ("ASSIGN", "api/app.py", "admin_cancel_task",

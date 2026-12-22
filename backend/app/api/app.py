@@ -1360,6 +1360,10 @@ def create_app(
         # the flag ON both are required (409 authority_required when absent).
         expected_epoch: int | None = None
         idempotency_key: str | None = None
+        # #461 (A04): explicit player interrupt of the active task. Part of
+        # the command intent -- the receipt payload hashes it, so a same-key
+        # retry with a flipped flag is COMMAND_CONFLICT. Flag OFF ignores it.
+        interrupt: bool = False
 
     def _validated_enqueue(
         session: Session, character: Character, action_type: str,
@@ -1478,6 +1482,7 @@ def create_app(
             char_id = body.character_id
             action_type = body.action_type
             raw_params = body.params
+            interrupt = bool(body.interrupt)
             expected_epoch = body.expected_epoch
             idempotency_key = body.idempotency_key
             session.rollback()
@@ -1513,6 +1518,7 @@ def create_app(
                     "character_id": char_id,
                     "action_type": action_type,
                     "params": raw_params,
+                    "interrupt": interrupt,
                 }
                 try:
                     receipt = _lease.get_receipt(
@@ -1548,6 +1554,61 @@ def create_app(
                     }
                 else:
                     now_ts = _world_now(session)
+                    active = (
+                        session.query(CharacterTask)
+                        .filter_by(character_id=char_id, status="active")
+                        .first()
+                    )
+                    if active is not None:
+                        # #461 (A04): an active task is preempted only by an
+                        # explicit interrupt of an interruptible type, and the
+                        # NEW command must validate first -- a refused command
+                        # never cancels the running one.
+                        from app.actions.lifecycle import (
+                            INTERRUPTIBLE_TASK_TYPES,
+                            WISH_STATUS_CANCELLED,
+                            _settle_goal_for_task,
+                            cancel_chain_for_task,
+                            interrupt_active_task,
+                            settle_wish_for_task,
+                        )
+                        from app.actions.validators import validate
+
+                        if not interrupt:
+                            raise HTTPException(status_code=409, detail="BUSY")
+                        if active.task_type not in INTERRUPTIBLE_TASK_TYPES:
+                            raise HTTPException(
+                                status_code=409, detail="NOT_INTERRUPTIBLE"
+                            )
+                        ok, reason, _needs_move, _validated_params = validate(
+                            session, live_char.world_id, live_char,
+                            action_type, now_ts, state["settings"],
+                            params=raw_params or {},
+                        )
+                        if not ok:
+                            raise HTTPException(
+                                status_code=422,
+                                detail=f"action not possible: {reason}",
+                            )
+                        # Everything below shares this serialized transaction:
+                        # an exception rolls the restore, the cancellation and
+                        # the receipt back together.
+                        interrupt_active_task(
+                            session, live_char, active, now_ts,
+                            state["settings"],
+                        )
+                        cancelled = cancel_chain_for_task(
+                            session, active, "player_interrupt", now_ts
+                        )
+                        for member in (active, *cancelled):
+                            _settle_goal_for_task(
+                                session, member, "queued", now_ts,
+                                requeue=True,
+                            )
+                            settle_wish_for_task(
+                                session, member, WISH_STATUS_CANCELLED,
+                                now_ts, terminal_reason="player_interrupt",
+                            )
                     task, reject_reason = _validated_enqueue(
                         session, live_char, action_type, raw_params, now_ts,
                         authority_epoch=expected_epoch,
