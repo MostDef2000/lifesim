@@ -650,3 +650,92 @@ def test_e02_join_does_not_grant_foreign_dialogue_consent_or_admin_rights(arbite
         assert session.query(Partnership).count() == 0
         assert [p.permission for p in session.query(InteractionPermission)] == ["declined"]
         assert not session.get(User, other.id).disabled
+
+
+@pytest.mark.parametrize("authority_on", [False, True], ids=["flag-off", "flag-on"])
+def test_a05_a07_build_refuses_active_move_without_writes(
+    purchase_world, monkeypatch, authority_on,
+):
+    from app.db.models import CharacterCommandReceipt, CharacterTaskAuthority, WorldObject
+
+    legacy, legacy_client, factory, cid, origin = purchase_world
+    settings = legacy.model_copy(update={
+        "world": legacy.world.model_copy(update={"presence_authority_enabled": authority_on}),
+    })
+    world = settings.world.world_id
+    with factory.begin() as session:
+        char = session.get(Character, cid)
+        owner = session.get(User, char.user_id)
+        destination = session.query(Location).filter_by(type="kitchen").one().id
+        materials = settings.construction.costs["shed"]["required_items"]
+        for name, quantity in materials.items():
+            create_object(session, world, name, origin, quantity, owner_character_id=cid)
+
+    monkeypatch.setattr(lease, "_DEFAULT_CLOCK", _Clock())
+    if authority_on:
+        ticker._publish_runtime_generation(settings, factory)
+    app = create_app(settings, factory)
+
+    def facts():
+        with factory() as session:
+            tasks = session.query(CharacterTask).filter_by(character_id=cid)
+            items = session.query(
+                WorldObject.id, WorldObject.object_type,
+                WorldObject.location_id, WorldObject.quantity,
+            )
+            balances = session.query(Account.id, Account.balance)
+            return (
+                session.get(Character, cid).location_id,
+                [(t.id, t.status) for t in tasks.order_by(CharacterTask.id)],
+                session.query(CharacterCommandReceipt).count(),
+                session.query(CharacterTaskAuthority).count(),
+                items.filter_by(owner_character_id=cid).order_by(WorldObject.id).all(),
+                balances.order_by(Account.id).all(),
+                session.execute(Transaction.__table__.select().order_by(Transaction.id)).all(),
+            )
+
+    with closing(legacy_client), closing(auth_client(app, settings, owner)) as client:
+        move = {"character_id": cid, "action_type": "MOVE", "params": {"location_id": destination}}
+        build = {"object_type": "shed"}
+        after = build
+        if authority_on:
+            joined = client.post(
+                "/presence/join", json={"character_id": cid, "client_instance_id": "a05-a07"},
+            )
+            assert joined.status_code == 200, joined.text
+            epoch = joined.json()["authority_epoch"]
+            move.update(expected_epoch=epoch, idempotency_key="move")
+            build.update(expected_epoch=epoch, idempotency_key="build-while-busy")
+            after = {**build, "idempotency_key": "build-after-move"}
+
+        accepted = client.post("/actions", json=move)
+        assert accepted.status_code == 201, accepted.text
+        move_id = accepted.json()["task_id"]
+        with factory() as session:
+            with lease.serialized(session):
+                task = activate(session, session.get(Character, cid), 0, settings)
+                assert (task.id, task.task_type, task.status) == (move_id, "MOVE", "active")
+                end = task.ends_at
+            session.commit()
+
+        before = facts()
+        busy = client.post("/build", json=build)
+        assert busy.status_code == 409, busy.text
+        assert busy.json()["detail"] == "character already has an active task"
+        assert facts() == before
+
+        with factory() as session:
+            with lease.serialized(session):
+                progress_tick(session, world, end, settings)
+            session.commit()
+        with factory() as session:
+            assert session.get(CharacterTask, move_id).status == "completed"
+            assert session.get(Character, cid).location_id == destination
+
+        fresh = client.post("/build", json=after)
+        assert fresh.status_code == 200, fresh.text
+        with factory() as session:
+            constructed = session.query(CharacterTask).filter_by(
+                character_id=cid, task_type="CONSTRUCT",
+            ).one()
+            assert (constructed.id, constructed.status) == (fresh.json()["task_id"], "planned")
