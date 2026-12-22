@@ -452,3 +452,112 @@ def test_player_params_chain_id_is_ignored(tick_env, case):
         f"{dependent.status}, {dependent.parameters}"
     )
     assert dependent.started_at is not None
+
+
+def test_need_corrupt_parameters_are_settled_and_tick_advances(tick_env):
+    env = tick_env
+    with env.factory() as session:
+        character = session.get(Character, env.character_id)
+        # Do not let an unrelated autonomous decision obscure the queue's
+        # progress after the malformed task is settled.
+        character.control_mode = "DIRECT"
+        corrupt = CharacterTask(
+            character_id=env.character_id,
+            priority=0,
+            task_type="WORK",
+            status="planned",
+            source="need",
+            parameters="not json{{{",
+            created_at=0,
+        )
+        following = CharacterTask(
+            character_id=env.character_id,
+            priority=0,
+            task_type="WORK",
+            status="planned",
+            source="need",
+            parameters=json.dumps({}),
+            created_at=0,
+        )
+        session.add_all([corrupt, following])
+        session.commit()
+        corrupt_id = corrupt.id
+        following_id = following.id
+
+    # No join: the owner remains ABSENT for this tick.
+    _tick(env)
+
+    corrupt = _task(env, corrupt_id)
+    assert corrupt.status == "cancelled"
+    assert corrupt.started_at is None
+    assert _reason(corrupt), (
+        f"corrupt parameters were not replaced with a recorded reason: "
+        f"{corrupt.parameters}"
+    )
+    following = _task(env, following_id)
+    assert following.status == "active"
+    assert following.started_at is not None
+
+
+@pytest.mark.parametrize("chain_id", ["9" * 30, 2**63])
+def test_need_oversized_chain_id_is_not_a_dependency(tick_env, chain_id):
+    env = tick_env
+    with env.factory() as session:
+        character = session.get(Character, env.character_id)
+        character.control_mode = "DIRECT"
+        root = CharacterTask(
+            character_id=env.character_id,
+            priority=0,
+            task_type="MOVE",
+            status="cancelled",
+            source="need",
+            parameters=json.dumps({}),
+            created_at=0,
+            ends_at=0,
+            completed_at=0,
+        )
+        session.add(root)
+        session.flush()
+        dependent = CharacterTask(
+            character_id=env.character_id,
+            priority=0,
+            task_type="WORK",
+            status="planned",
+            source="need",
+            parameters=json.dumps({"chain_id": chain_id}),
+            created_at=0,
+        )
+        # A same-chain bystander makes an accidental grouping cancellation
+        # observable instead of merely checking the malformed row itself.
+        bystander = CharacterTask(
+            character_id=env.character_id,
+            priority=0,
+            task_type="WORK",
+            status="planned",
+            source="need",
+            parameters=json.dumps({"chain_id": chain_id}),
+            created_at=0,
+        )
+        session.add_all([dependent, bystander])
+        session.commit()
+        root_id = root.id
+        dependent_id = dependent.id
+        bystander_id = bystander.id
+
+    # No join: the owner remains ABSENT for this tick.
+    _tick(env)
+
+    assert _task(env, root_id).status == "cancelled"
+    dependent = _task(env, dependent_id)
+    assert dependent.status in {"planned", "active"}, (
+        f"oversized chain metadata cancelled the task as a dependent: "
+        f"{dependent.status}, {dependent.parameters}"
+    )
+    if dependent.status == "active":
+        assert dependent.started_at is not None
+    bystander = _task(env, bystander_id)
+    assert bystander.status == "planned", (
+        f"oversized chain metadata grouped another task: "
+        f"{bystander.status}, {bystander.parameters}"
+    )
+    assert bystander.started_at is None

@@ -294,10 +294,33 @@ def activate(
             .first()
         )
 
+    # Malformed persisted parameters must never abort the tick: the task is
+    # settled terminally and activation advances to the next planned task.
+    # The inventoried cancellation writer performs the literal status
+    # assignment and merges the reason (unparseable parameters are replaced
+    # with a fresh object carrying only the reason); ``started_at`` stays
+    # untouched -- the task never ran.
+    while next_task is not None:
+        try:
+            params = json.loads(next_task.parameters)
+        except (TypeError, ValueError):
+            params = None
+        if isinstance(params, dict):
+            break
+        _cancel_planned_task(next_task, "corrupt_parameters", timestamp)
+        _settle_goal_for_task(
+            session, next_task, "queued", timestamp, requeue=True
+        )
+        next_task = (
+            next_task_query
+            .filter(CharacterTask.id > next_task.id)
+            .order_by(CharacterTask.id)
+            .first()
+        )
+
     if not next_task:
         return None
 
-    params = json.loads(next_task.parameters)
     duration = 0
 
     if next_task.task_type == "MOVE":
@@ -844,16 +867,34 @@ def _merge_task_parameters(task: CharacterTask, **updates: Any) -> None:
 _CHAIN_PARAM_SOURCES = frozenset({"need", "goal", "ai", "utility"})
 
 
+# A chain id that can name a task row fits the id column: at most 19 digits
+# and the signed int64 range. Anything wider is rejected before grouping.
+_CHAIN_ID_MAX_DIGITS = 19
+_INT64_MIN = -(2 ** 63)
+_INT64_MAX = 2 ** 63 - 1
+
+
 def _chain_id_scalar(value: Any) -> Optional[str]:
     """A usable chain id scalar, else None.
 
     Chain ids are opaque text: only str or int (never bool -- an int subclass
     -- nor float/containers) can be one. Malformed persisted values read as
-    "no chain"; they never raise.
+    "no chain"; they never raise. Numeric values that cannot be a task id --
+    digit strings longer than 19 chars, ints outside the signed int64 range
+    -- are rejected here, BEFORE any chain grouping, so an oversized key
+    never groups tasks behind a root lookup that can only fail.
     """
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
     try:
+        if isinstance(value, int) and not (_INT64_MIN <= value <= _INT64_MAX):
+            return None
+        if (
+            isinstance(value, str)
+            and value.isdigit()
+            and len(value) > _CHAIN_ID_MAX_DIGITS
+        ):
+            return None
         return str(value) or None
     except Exception:  # defensive: no scalar conversion may break the tick
         return None
@@ -873,7 +914,7 @@ def _task_chain_id(session: Session, task: CharacterTask) -> Optional[str]:
         if task.id is not None:
             authority = session.get(CharacterTaskAuthority, task.id)
             if authority is not None and authority.chain_id:
-                return str(authority.chain_id)
+                return _chain_id_scalar(authority.chain_id)
         if task.source in _CHAIN_PARAM_SOURCES:
             return _chain_id_scalar(_task_parameters(task).get("chain_id"))
     except Exception:
