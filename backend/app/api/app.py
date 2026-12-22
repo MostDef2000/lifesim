@@ -4722,6 +4722,19 @@ def create_app(
             ends_at=now + days * 1440,
         )
         if not authority_on:
+            # Wave-5 #405: the one-active-task rule is enforced on /actions
+            # via _validated_enqueue; /build must arbitrate the same BUSY
+            # state instead of letting a CONSTRUCT task stack on top of an
+            # active one. Same detail string so the client maps the busy
+            # caption (app.js:actionSubmitErrorText).
+            active_task = session.query(CharacterTask).filter_by(
+                character_id=char.id, status="active"
+            ).first()
+            if active_task is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="character already has an active task",
+                )
             session.add(task)
             session.commit()
             return {"task_id": task.id, "object_type": object_type,
@@ -4801,6 +4814,18 @@ def create_app(
                     "ends_at": replayed.ends_at,
                 }
             else:
+                # Wave-5 #405: same BUSY arbitration as /actions, checked
+                # under the write lock so no task can become active between
+                # the read and the INSERT; a recorded receipt above still
+                # replays first.
+                active_task = session.query(CharacterTask).filter_by(
+                    character_id=locked_char.id, status="active"
+                ).first()
+                if active_task is not None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="character already has an active task",
+                    )
                 session.add(task)
                 session.flush()
                 try:
