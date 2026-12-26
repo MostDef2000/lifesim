@@ -434,7 +434,15 @@ def validate(
                 return False, "Neither hunger nor social need is low enough", \
                     None, {}
 
-        kitchen_loc = _ctx_get("loc_by_type", _loc_by_type).get("kitchen")
+        # Deterministic kitchen: same ordered lookup as SHARED_MEAL completion
+        # (order_by(Location.id).first()), unlike the generic _loc_by_type
+        # helper (which must keep its behavior for other action types).
+        kitchen_loc = (
+            session.query(Location)
+            .filter_by(world_id=world_id, type="kitchen")
+            .order_by(Location.id)
+            .first()
+        )
         if not kitchen_loc:
             return False, "No kitchen available in world", None, {}
 

@@ -5,18 +5,22 @@ from __future__ import annotations
 import json
 
 from tests.m399.test_takeover_b4 import (
+    _flag_off,
     _joined,
     _seed_task,
     _task,
     _tasks,
     _tick,
+    _with_tick_interval,
     arbiter_env,
     tick_env,
 )
 
 from app.db.models import (
     Character,
+    CharacterHealth,
     CharacterNeeds,
+    CharacterTask,
     Location,
     Organization,
     Relationship,
@@ -169,6 +173,65 @@ def _event_count(env):
     with env.factory() as session:
         return session.query(WorldEvent).filter_by(
             world_id=env.world_id,
+        ).count()
+
+
+def _settings_without_decay(settings):
+    """Keep completion assertions isolated from ordinary needs decay."""
+    rates = settings.needs.decay_rates
+    return settings.model_copy(update={
+        "needs": settings.needs.model_copy(update={
+            "decay_rates": rates.model_copy(update={
+                "hunger": 0.0,
+                "thirst": 0.0,
+                "energy": 0.0,
+                "social": 0.0,
+            }),
+        }),
+    })
+
+
+def _needs_state(env):
+    with env.factory() as session:
+        return {
+            row.character_id: tuple(getattr(row, name) for name in NEED_NAMES)
+            for row in session.query(CharacterNeeds).order_by(
+                CharacterNeeds.character_id
+            )
+        }
+
+
+def _tasks_state(env):
+    with env.factory() as session:
+        return [
+            (row.id, row.character_id, row.task_type, row.status, row.parameters)
+            for row in session.query(CharacterTask).order_by(CharacterTask.id)
+        ]
+
+
+def _events_state(env):
+    with env.factory() as session:
+        return [
+            (
+                row.id,
+                row.world_id,
+                row.game_timestamp,
+                row.event_type,
+                row.actor_id,
+                row.target_id,
+                row.location_id,
+                row.payload,
+            )
+            for row in session.query(WorldEvent).order_by(WorldEvent.id)
+        ]
+
+
+def _social_events_since(env, watermark):
+    with env.factory() as session:
+        return session.query(WorldEvent).filter(
+            WorldEvent.world_id == env.world_id,
+            WorldEvent.event_type == "SOCIAL_INTERACTION",
+            WorldEvent.id > watermark,
         ).count()
 
 
@@ -356,3 +419,208 @@ def test_shared_meal_busy_without_interrupt(tick_env):
     assert [row.id for row in _tasks(env)] == [active_id]
     assert _task(env, active_id).status == "active"
     assert _food_quantity(env, kitchen_id) == 4
+
+
+def test_shared_meal_is_chosen_by_offline_npc_utility(tick_env):
+    env = tick_env
+    kitchen_id, _food_id = _seed_meal(env)
+    settings = _with_tick_interval(_flag_off(env)).model_copy(update={
+        "external": env.settings.external.model_copy(
+            update={"npc_utility": False}
+        ),
+    })
+
+    with env.factory() as session:
+        # Keep the player out of the autonomous decision path.  The existing
+        # NPC is the hungry actor; a second alive NPC is its meal partner.
+        owner = session.get(Character, CHARACTER)
+        owner.location_id = 1
+        owner.control_mode = "DIRECT"
+        owner_needs = session.get(CharacterNeeds, CHARACTER)
+        for name in NEED_NAMES:
+            setattr(owner_needs, name, 100.0)
+
+        actor_needs = session.get(CharacterNeeds, NPC)
+        for name in NEED_NAMES:
+            setattr(actor_needs, name, 100.0)
+        actor_needs.hunger = 10.0
+        actor_needs.social = 10.0
+        session.get(CharacterHealth, NPC).health = 100.0
+
+        session.add(Character(
+            id="npc-b",
+            world_id=env.world_id,
+            type="npc",
+            first_name="Npc",
+            last_name="B",
+            birth_date="1990-01-01",
+            age=30,
+            sex="F",
+            alive=True,
+            location_id=kitchen_id,
+            home_location_id=kitchen_id,
+            created_at=0,
+            updated_at=0,
+        ))
+        session.add(CharacterNeeds(
+            character_id="npc-b",
+            hunger=100.0,
+            thirst=100.0,
+            energy=100.0,
+            hygiene=100.0,
+            comfort=100.0,
+            social=100.0,
+            safety=100.0,
+            entertainment=100.0,
+            privacy=100.0,
+            updated_at=0,
+        ))
+        session.add(CharacterHealth(
+            character_id="npc-b",
+            health=100.0,
+            body_temperature=36.6,
+            stress=0.0,
+        ))
+        session.commit()
+
+    # The NPC is ownerless/ABSENT and the flag is OFF, so this is the real
+    # offline utility path rather than an online proposal.
+    _tick(env, settings=settings)
+
+    actor_tasks = _tasks(env, NPC)
+    assert [row.task_type for row in actor_tasks] == ["SHARED_MEAL"]
+    assert actor_tasks[0].status in {"planned", "active"}
+
+
+def test_shared_meal_insufficient_stock_at_completion_has_no_partial_effects(
+    tick_env,
+):
+    env = tick_env
+    kitchen_id, food_id = _seed_meal(env, food_quantity=2)
+    _seed_relationship(env)
+    settings = _with_tick_interval(_settings_without_decay(env.settings))
+
+    with _joined(env) as joined:
+        response = joined.client.post(
+            "/actions", json=_command(joined.epoch, "shared-meal-stock-race")
+        )
+        assert response.status_code == 201, response.text
+        task_id = response.json()["task_id"]
+        _tick(env, settings=settings)
+        assert _task(env, task_id).status == "active"
+
+        # The validator saw two units, but only one remains at completion.
+        with env.factory() as session:
+            session.get(WorldObject, food_id).quantity = 1
+            session.commit()
+        stock_before = _food_quantity(env, kitchen_id)
+        needs_before = _needs_state(env)
+        affection_before = _affection(env)
+        watermark = _event_watermark(env)
+
+        _tick(env, settings=settings, carry=DURATION_MINUTES - 1)
+
+        assert _task(env, task_id).status == "failed"
+        assert _food_quantity(env, kitchen_id) == stock_before == 1
+        assert _needs_state(env) == needs_before
+        assert _affection(env) == affection_before
+        assert _social_events_since(env, watermark) == 0
+
+
+def test_shared_meal_dead_target_at_completion_has_no_effects(tick_env):
+    env = tick_env
+    kitchen_id, _food_id = _seed_meal(env)
+    _seed_relationship(env)
+    settings = _with_tick_interval(_settings_without_decay(env.settings))
+
+    with _joined(env) as joined:
+        response = joined.client.post(
+            "/actions", json=_command(joined.epoch, "shared-meal-target-dead")
+        )
+        assert response.status_code == 201, response.text
+        task_id = response.json()["task_id"]
+        _tick(env, settings=settings)
+        assert _task(env, task_id).status == "active"
+
+        with env.factory() as session:
+            session.get(Character, NPC).alive = False
+            session.commit()
+        stock_before = _food_quantity(env, kitchen_id)
+        needs_before = _needs_state(env)
+        affection_before = _affection(env)
+        watermark = _event_watermark(env)
+
+        _tick(env, settings=settings, carry=DURATION_MINUTES - 1)
+
+        assert _task(env, task_id).status == "failed"
+        assert _food_quantity(env, kitchen_id) == stock_before == 4
+        assert _needs_state(env) == needs_before
+        assert _affection(env) == affection_before
+        assert _social_events_since(env, watermark) == 0
+
+
+def test_shared_meal_refusal_leaves_world_state_unchanged(tick_env):
+    env = tick_env
+    kitchen_id, _food_id = _seed_meal(env, npc_at_kitchen=False)
+
+    with _joined(env) as joined:
+        before = (
+            _tasks_state(env),
+            _food_quantity(env, kitchen_id),
+            _needs_state(env),
+            _events_state(env),
+        )
+        response = joined.client.post(
+            "/actions", json=_command(joined.epoch, "shared-meal-read-only")
+        )
+        assert response.status_code == 422, response.text
+        after = (
+            _tasks_state(env),
+            _food_quantity(env, kitchen_id),
+            _needs_state(env),
+            _events_state(env),
+        )
+        assert after == before
+
+
+def test_shared_meal_interrupt_cancels_without_completion_effects(tick_env):
+    env = tick_env
+    kitchen_id, _food_id = _seed_meal(env)
+    _seed_relationship(env)
+    settings = _with_tick_interval(_settings_without_decay(env.settings))
+
+    with _joined(env) as joined:
+        first = joined.client.post(
+            "/actions", json=_command(joined.epoch, "shared-meal-before-interrupt")
+        )
+        assert first.status_code == 201, first.text
+        old_task_id = first.json()["task_id"]
+        _tick(env, settings=settings)
+        assert _task(env, old_task_id).status == "active"
+
+        stock_before = _food_quantity(env, kitchen_id)
+        needs_before = _needs_state(env)
+        affection_before = _affection(env)
+        events_before = _events_state(env)
+
+        replacement = joined.client.post(
+            "/actions",
+            json=_command(
+                joined.epoch, "shared-meal-interrupt", interrupt=True
+            ),
+        )
+        assert replacement.status_code == 201, replacement.text
+        new_task_id = replacement.json()["task_id"]
+        assert new_task_id != old_task_id
+
+        old_task = _task(env, old_task_id)
+        assert old_task.status == "cancelled"
+        assert json.loads(old_task.parameters)["reason"] == "player_interrupt"
+        new_task = _task(env, new_task_id)
+        assert new_task.task_type == "SHARED_MEAL"
+        assert new_task.status == "active"
+
+        assert _food_quantity(env, kitchen_id) == stock_before
+        assert _needs_state(env) == needs_before
+        assert _affection(env) == affection_before
+        assert _events_state(env) == events_before

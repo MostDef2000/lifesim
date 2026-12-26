@@ -1640,7 +1640,9 @@ def _apply_gradual_restore(
 # task types. Every other active type (MOVE, BUY_ITEM, TRAVEL_EXTERNAL,
 # CONSTRUCT, ...) refuses with NOT_INTERRUPTIBLE and zero mutation. IDLE is
 # immediately interruptible (spec 026 §59).
-INTERRUPTIBLE_TASK_TYPES = frozenset({"IDLE", "WORK", "SLEEP", "EAT", "DRINK", "SOCIALIZE"})
+INTERRUPTIBLE_TASK_TYPES = frozenset({
+    "IDLE", "WORK", "SLEEP", "EAT", "DRINK", "SOCIALIZE", "SHARED_MEAL",
+})
 
 
 def interrupt_active_task(
