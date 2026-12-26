@@ -310,14 +310,22 @@ def activate(
                 # another move. Refused or needs_move: cancel with an
                 # explicit reason, settle goal+wish, advance to the next
                 # candidate. Non-chain tasks keep the legacy path.
+                # #461 review: revalidation is arbiter flag-gated; flag OFF
+                # activates ready dependents exactly as base (completion-time
+                # checks still apply).
+                dependent_holds = True
+                validated_params: Optional[Dict[str, Any]] = None
                 if (
-                    root is not None
+                    arbiter.flag_enabled(settings)
+                    and root is not None
                     and root.status == "completed"
-                    and not _dependent_facts_hold(
+                ):
+                    dependent_holds, validated = _dependent_facts_hold(
                         session, character, next_task, timestamp,
                         settings, params,
                     )
-                ):
+                    validated_params = validated
+                if not dependent_holds:
                     _cancel_planned_task(
                         next_task, "prerequisite_unavailable", timestamp
                     )
@@ -329,6 +337,19 @@ def activate(
                         terminal_reason="prerequisite_unavailable",
                     )
                 else:
+                    if validated_params is not None:
+                        # #461 review: rebind the persisted parameters to the
+                        # target the revalidation actually approved (e.g. the
+                        # next food item after the first depleted during the
+                        # prerequisite MOVE), preserving persisted chain and
+                        # gradual-restore markers.
+                        persisted = _task_parameters(next_task)
+                        merged = {**persisted, **validated_params}
+                        for key in ("chain_id", "restored_until", "reason"):
+                            if key in persisted:
+                                merged[key] = persisted[key]
+                        next_task.parameters = json.dumps(merged)
+                        params = merged
                     wish = None
                     if check_stale_authority or check_availability:
                         wish = (
@@ -1062,7 +1083,7 @@ def _continuation_sort_key(
 def _dependent_facts_hold(
     session: Session, character: Character, task: CharacterTask,
     timestamp: int, settings: Settings, params: Dict[str, Any],
-) -> bool:
+) -> tuple[bool, Dict[str, Any]]:
     """Re-prove a ready chain dependent's facts before it may start (#461).
 
     Acceptance proved the facts at request time; by the time the
@@ -1070,10 +1091,12 @@ def _dependent_facts_hold(
     another location needed, an unreachable target). The factual validation
     runs again with the task's own parameters: a refusal OR a required move
     means the queued step can no longer run where the character stands.
-    Non-chain candidates never reach this check (legacy behaviour).
+    Returns ``(holds, validated_params)`` so the caller can rebind the task
+    to the target the validator actually approved. Non-chain candidates never
+    reach this check (legacy behaviour).
     """
     from app.actions import validators  # local import: avoid import cycle
-    ok, _reason, needs_move, _validated = validators.validate(
+    ok, _reason, needs_move, validated = validators.validate(
         session,
         character.world_id,
         character,
@@ -1082,7 +1105,9 @@ def _dependent_facts_hold(
         settings,
         params=params,
     )
-    return ok and needs_move is None
+    if not ok or needs_move is not None:
+        return False, {}
+    return True, validated if isinstance(validated, dict) else {}
 
 
 def _cancel_planned_task(

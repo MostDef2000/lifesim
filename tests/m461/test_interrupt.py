@@ -1091,3 +1091,196 @@ def test_flag_off_completed_move_keeps_legacy_fifo(tick_env):
     assert _task(env, eat_id).status == "active"
     assert _task(env, drink_id).status == "planned"
     assert _task(env, drink_id).started_at is None
+
+
+def test_interrupt_move_eat_rebinds_to_available_food(tick_env):
+    env = tick_env
+    with env.factory() as session:
+        kitchen = Location(
+            world_id=env.world_id,
+            type="kitchen",
+            name="Interrupt rebind kitchen",
+            capacity=10,
+        )
+        community = Organization(
+            world_id=env.world_id,
+            name="Interrupt rebind community",
+            type="community",
+            location_id=1,
+        )
+        session.add_all([kitchen, community])
+        session.flush()
+        session.add(LocationLink(
+            world_id=env.world_id,
+            from_location_id=1,
+            to_location_id=kitchen.id,
+            travel_minutes=10,
+        ))
+        food_a = WorldObject(
+            world_id=env.world_id,
+            object_type="food_bread",
+            owner_organization_id=community.id,
+            location_id=kitchen.id,
+            quantity=1,
+            object_metadata="{}",
+        )
+        food_b = WorldObject(
+            world_id=env.world_id,
+            object_type="food_bread",
+            owner_organization_id=community.id,
+            location_id=kitchen.id,
+            quantity=2,
+            object_metadata="{}",
+        )
+        session.add_all([food_a, food_b])
+        session.flush()
+        kitchen_id = kitchen.id
+        food_a_id = food_a.id
+        food_b_id = food_b.id
+        session.get(CharacterNeeds, CHARACTER).hunger = 50.0
+        session.commit()
+
+    _seed_active(env, "WORK")
+    _set_game_time(env, INTERRUPT_AT)
+    hunger_before = _needs(env)[NEED_NAMES.index("hunger")]
+
+    with _joined(env) as joined:
+        response = joined.client.post(
+            "/actions",
+            json=_command(
+                joined.epoch,
+                "interrupt-rebind-eat",
+                action_type="EAT",
+            ),
+        )
+        assert response.status_code == 201, response.text
+        eat_id = response.json()["task_id"]
+
+    move = next(task for task in _tasks(env) if task.task_type == "MOVE")
+    eat = _task(env, eat_id)
+    assert move.status == "active"
+    assert eat.status == "planned"
+    assert json.loads(eat.parameters)["object_id"] == food_a_id
+
+    # The originally validated item disappears while the prerequisite MOVE is
+    # running; item B remains available at the destination kitchen.
+    with env.factory() as session:
+        session.delete(session.get(WorldObject, food_a_id))
+        session.commit()
+    failures_before = _event_count(env, "TASK_FAILED")
+
+    _progress(env, INTERRUPT_AT + 10)
+    assert _task(env, move.id).status == "completed"
+    eat = _task(env, eat_id)
+    assert eat.status == "active"
+    assert eat.started_at is not None
+    assert json.loads(eat.parameters)["object_id"] == food_b_id
+    assert _location(env) == kitchen_id
+
+    eat_duration = env.settings.actions.EAT.duration_minutes
+    _progress(env, eat.ends_at)
+    eat = _task(env, eat_id)
+    assert eat.status == "completed"
+    expected_hunger = min(
+        100.0,
+        hunger_before
+        + eat_duration * env.settings.needs.recovery_rates.EAT["hunger"],
+    )
+    assert _needs(env)[NEED_NAMES.index("hunger")] == pytest.approx(
+        expected_hunger
+    )
+    with env.factory() as session:
+        assert session.get(WorldObject, food_b_id).quantity == 1
+        assert session.query(WorldEvent).filter_by(
+            actor_id=CHARACTER,
+            event_type="ITEM_CONSUMED",
+            target_id=str(food_b_id),
+        ).count() == 1
+    assert _event_count(env, "TASK_FAILED") == failures_before
+
+
+def test_flag_off_dependent_drink_is_not_revalidated_at_activation(tick_env):
+    env = tick_env
+    well_id = _seed_reachable_drink_well(env)
+    with env.factory() as session:
+        session.get(Character, CHARACTER).control_mode = "DIRECT"
+        food = WorldObject(
+            world_id=env.world_id,
+            object_type="food_bread",
+            owner_character_id=CHARACTER,
+            location_id=well_id,
+            quantity=2,
+            object_metadata="{}",
+        )
+        session.add(food)
+        session.flush()
+        food_id = food.id
+        session.commit()
+
+    # EAT is older than the chained DRINK.  The MOVE is already running, so
+    # completing it makes DRINK a ready continuation of its chain.
+    eat_id = _seed_task(
+        env, task_type="EAT", status="planned", source="player",
+    )
+    move_id = _seed_task(
+        env,
+        task_type="MOVE",
+        status="active",
+        source="need",
+        started_at=100,
+        ends_at=110,
+    )
+    drink_id = _seed_task(
+        env, task_type="DRINK", status="planned", source="need",
+    )
+    assert eat_id < drink_id
+    with env.factory() as session:
+        eat = session.get(CharacterTask, eat_id)
+        eat.parameters = json.dumps({"object_id": food_id})
+        move = session.get(CharacterTask, move_id)
+        move.parameters = json.dumps({
+            "path": [1, well_id],
+            "total_minutes": 10,
+            "from": 1,
+            "chain_id": str(move_id),
+        })
+        drink = session.get(CharacterTask, drink_id)
+        drink.parameters = json.dumps({"chain_id": str(move_id)})
+        balances = session.query(ResourceBalance).filter_by(
+            world_id=env.world_id,
+            resource_key="water",
+            owner_type="organization",
+        ).all()
+        assert balances
+        for balance in balances:
+            balance.quantity = 0.0
+        session.commit()
+
+    _set_game_time(env, 110)
+    settings = env.settings.model_copy(update={
+        "world": env.settings.world.model_copy(
+            update={"presence_authority_enabled": False}
+        ),
+    })
+
+    def progress(timestamp):
+        with env.factory() as session:
+            with serialized(session):
+                progress_tick(session, env.world_id, timestamp, settings)
+            session.commit()
+
+    progress(110)
+    assert _task(env, move_id).status == "completed"
+    assert _location(env) == well_id
+    assert _task(env, eat_id).status == "active"
+    assert _task(env, drink_id).status == "planned"
+
+    # Legacy FIFO finishes EAT before considering DRINK.  With the flag OFF,
+    # depletion must not cancel that dependent during activation; the normal
+    # completion-time supply check remains a separate concern.
+    progress(_task(env, eat_id).ends_at)
+    assert _task(env, eat_id).status == "completed"
+    drink = _task(env, drink_id)
+    assert drink.status == "active"
+    assert drink.started_at is not None
+    assert _reason(drink) != "prerequisite_unavailable"
