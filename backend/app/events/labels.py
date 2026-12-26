@@ -53,6 +53,7 @@ TASK_TYPE = {
     "IDLE": "безделье",
     "TRAVEL_EXTERNAL": "внешняя поездка",
     "CONSTRUCT": "строительство",
+    "CREATIVE_WORK": "творческая работа",
 }
 
 # Goal types (app/api/intent.py); AI_DECISION's decision domain is the

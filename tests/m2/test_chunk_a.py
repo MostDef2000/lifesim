@@ -215,9 +215,11 @@ def test_settings_validation():
 
 def test_event_type_count():
     # Closed-set catalog: 43 through #61 v2 D2, +1 (#182 PARTNERSHIP_DECLARED)
-    # = 44, +1 (#195 RELATIONSHIP_FORMED) = 45
-    assert len(EventType) == 45
+    # = 44, +1 (#195 RELATIONSHIP_FORMED) = 45,
+    # +1 (#465 CREATIVE_WORK_COMPLETED) = 46
+    assert len(EventType) == 46
     assert "SOCIAL_INTERACTION" in EventType.__members__
     assert "RELATIONSHIP_CHANGED" in EventType.__members__
     assert "CONFLICT" in EventType.__members__
     assert "RELATIONSHIP_FORMED" in EventType.__members__
+    assert "CREATIVE_WORK_COMPLETED" in EventType.__members__

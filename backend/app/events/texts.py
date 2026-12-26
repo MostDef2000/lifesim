@@ -324,6 +324,14 @@ def _t_task_completed(ev, p, names) -> str:
     return text
 
 
+def _t_creative_work_completed(ev, p, names) -> str:
+    # #465: the payload carries no task_type — the phrase names the fixed
+    # CREATIVE_WORK task label (same shape as TASK_COMPLETED).
+    verb = _past(names, ev.actor_id, "справился", "справилась")
+    task = label(TASK_TYPE, "CREATIVE_WORK")
+    return f"{_who(names, ev.actor_id)} {verb} с делом ({task})"
+
+
 def _t_constructed(ev, p, names) -> str:
     verb = _past(names, ev.actor_id, "построил", "построила")
     obj = label(OBJECT_TYPE, p.get("object_type")) or "сооружение"
@@ -674,6 +682,7 @@ TEMPLATES = {
     "PURCHASE": _t_purchase,
     "TASK_FAILED": _t_task_failed,
     "TASK_COMPLETED": _t_task_completed,
+    "CREATIVE_WORK_COMPLETED": _t_creative_work_completed,
     "CONSTRUCTED": _t_constructed,
     "SOCIAL_INTERACTION": _t_social_interaction,
     "RELATIONSHIP_CHANGED": _t_relationship_changed,

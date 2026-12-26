@@ -88,6 +88,13 @@ class ActionsConfig(BaseModel):
             base_utility_weight=0.0,
         )
     )
+    # #465 (044-P1): creativity pilot — 120 game minutes by default.
+    CREATIVE_WORK: ActionParams = Field(
+        default_factory=lambda: ActionParams(
+            duration_minutes=120, max_duration_minutes=120,
+            base_utility_weight=0.0,
+        )
+    )
 
 class EconomyConfig(BaseModel):
     starting_balance: int

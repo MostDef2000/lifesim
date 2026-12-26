@@ -225,7 +225,8 @@ function gameError(text, retry) {
    same doctrine as the backend label() — a lookup never invents a name. */
 const TASK_TYPE_RU = { SLEEP: "сон", EAT: "еда", DRINK: "питьё", WORK: "работа",
   MOVE: "перемещение", BUY_ITEM: "покупка", SOCIALIZE: "общение", IDLE: "безделье",
-  TRAVEL_EXTERNAL: "внешняя поездка", CONSTRUCT: "строительство" };
+  TRAVEL_EXTERNAL: "внешняя поездка", CONSTRUCT: "строительство",
+  CREATIVE_WORK: "творческая работа" };
 const TASK_STATUS_RU = { planned: "запланирована", active: "активна",
   queued: "в очереди",
   completed: "выполнена", failed: "провалена", cancelled: "отменена",

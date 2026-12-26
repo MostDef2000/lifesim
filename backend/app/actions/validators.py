@@ -387,4 +387,24 @@ def validate(
             return True, "Needs to move to pier", pier.id, extra
         return True, None, None, extra
 
+    elif action_type == "CREATIVE_WORK":
+        # #465 (044-P1): creativity pilot — workshop + one owned wood_pile,
+        # 120 game minutes. Read-only: material is consumed at completion.
+        workshop_loc = _ctx_get("loc_by_type", _loc_by_type).get("workshop")
+        if not workshop_loc:
+            return False, "No workshop available in world", None, {}
+
+        wood_rows = session.query(WorldObject).filter_by(
+            world_id=world_id,
+            owner_character_id=character.id,
+            object_type="wood_pile",
+        ).all()
+        if sum(row.quantity for row in wood_rows) < 1:
+            return False, "No wood_pile available for creative work", None, {}
+
+        extra = {"workshop_id": workshop_loc.id}
+        if character.location_id != workshop_loc.id:
+            return True, "Needs to move to workshop", workshop_loc.id, extra
+        return True, None, None, extra
+
     return False, "Unknown action type", None, {}
