@@ -103,7 +103,7 @@
 
 ## Волна 4 — социальный мир + production Living Map
 
-**Статус волны:** `pending`. Требует отдельного конкретного scope + `commit approved`.
+**Статус волны:** `done`: design PRs #449/#450/#451 and Living Map implementation PR #454 delivered with evidence; related wave-5 implementation/acceptance PRs #460/#461/#463/#464 are merged and recorded in the #405 matrix.
 
 | Order | Issue | Зависимость | Done condition |
 |---|---|---|---|
@@ -122,7 +122,7 @@
 
 ## Волна 5 — интеграция и приёмка
 
-**Статус волны:** `pending`. Требует отдельного конкретного scope + `commit approved`.
+**Статус волны:** `done`: #405 matrix closed (21 COVERED, 0 PARTIAL, 0 GAP); #390 design-only atlas delivered in PR #455 (design artifact only; not production code or implementation evidence); #370 pilot acceptance delivered in PR #456 (authority fixes) with tracked browser companions committed in PR #462 and running in the CI gate.
 
 | Order | Issue | Зависимость | Done condition |
 |---|---|---|---|
@@ -138,8 +138,8 @@
 
 | Order | Issue | Зависимость | Done condition |
 |---|---|---|---|
-| 1 | #404 — каталог реальных занятий и план расширения песочницы | после #401 | принят каталог; не блокирует MVP |
-| 2 | bounded creative/social pilots | после #401/#404 | каждый pilot — отдельный scope/PR с evidence |
+| 1 | #404 — каталог реальных занятий и план расширения песочницы | после #401 | `done` (#457): каталог реальных занятий и план расширения песочницы принят; не блокирует MVP |
+| 2 | bounded creative/social pilots | после #401/#404 | `pending` — issues #465/#466 created; каждый pilot — отдельный scope/PR с evidence |
 | 3 | дальнейшие implementation issues | после принятых handoff | bounded issues без дублей; отдельный admission |
 
 **Done condition волны:** #404 принят; каждый pilot/implementation issue закрыт с evidence; post-MVP не смешивается с приёмкой MVP.
