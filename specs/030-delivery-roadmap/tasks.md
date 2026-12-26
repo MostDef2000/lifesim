@@ -134,12 +134,12 @@
 
 ## Волна 6 — post-MVP расширения
 
-**Статус волны:** `pending`. Требует отдельного конкретного scope + `commit approved`.
+**Статус волны:** `done`: #404 accepted in PR #457; pilots delivered — CREATIVE_WORK #465 via PR #468, SHARED_MEAL #466 via PR #469, each with tests + peer review + green CI gate.
 
 | Order | Issue | Зависимость | Done condition |
 |---|---|---|---|
 | 1 | #404 — каталог реальных занятий и план расширения песочницы | после #401 | `done` (#457): каталог реальных занятий и план расширения песочницы принят; не блокирует MVP |
-| 2 | bounded creative/social pilots | после #401/#404 | `pending` — issues #465/#466 created; каждый pilot — отдельный scope/PR с evidence |
-| 3 | дальнейшие implementation issues | после принятых handoff | bounded issues без дублей; отдельный admission |
+| 2 | bounded creative/social pilots | после #401/#404 | `done` — #465/#468 (CREATIVE_WORK, tests/m465); #466/#469 (SHARED_MEAL, tests/m466); каждый pilot — отдельный scope/PR с evidence |
+| 3 | дальнейшие implementation issues | после принятых handoff | `pending` — bounded issues без дублей; no further pilots proposed by spec 044; separate admission required |
 
 **Done condition волны:** #404 принят; каждый pilot/implementation issue закрыт с evidence; post-MVP не смешивается с приёмкой MVP.
