@@ -1080,10 +1080,72 @@ def _continuation_sort_key(
     return (ready, task.id)
 
 
+def _buy_item_dependent_holds(
+    session: Session, character: Character, params: Dict[str, Any],
+) -> bool:
+    """Re-prove a ready BUY_ITEM dependent against its PERSISTED terms.
+
+    Unlike the generic validator (which selects the first food in stock),
+    the purchase terms fixed at decision/acceptance time -- object_id and
+    price -- are revalidated as-is: substituting another item would make the
+    completion buy and charge something the chain never approved. Mirrors
+    ``validators.validate`` BUY_ITEM availability pinned to the persisted
+    object_id, plus the at-shop position the prerequisite MOVE established.
+    """
+    from app.db.models import Location
+    from app.economy import get_balance, open_account
+
+    object_id = params.get("object_id")
+    if object_id is None:
+        return False
+    try:
+        price = int(params.get("price", 0))
+    except (TypeError, ValueError):
+        return False
+
+    world_id = character.world_id
+    # Same type-indexed lookups as validators.py BUY_ITEM.
+    loc_by_type = {
+        loc.type: loc
+        for loc in session.query(Location).filter_by(world_id=world_id).all()
+    }
+    shop_loc = loc_by_type.get("shop")
+    if shop_loc is None:
+        return False
+    org_by_type = {
+        org.type: org
+        for org in session.query(Organization).filter_by(world_id=world_id).all()
+    }
+    shop_org = org_by_type.get("business")
+    if shop_org is None:
+        return False
+
+    stock_item = (
+        session.query(WorldObject)
+        .filter(
+            WorldObject.id == object_id,
+            WorldObject.world_id == world_id,
+            WorldObject.location_id == shop_loc.id,
+            WorldObject.owner_organization_id == shop_org.id,
+            WorldObject.object_type.like("food%"),
+            WorldObject.quantity >= 1,
+        )
+        .first()
+    )
+    if stock_item is None:
+        return False
+    if character.location_id != shop_loc.id:
+        return False
+    char_acc = open_account(session, world_id, "character", character.id)
+    if get_balance(session, char_acc.id) < price:
+        return False
+    return True
+
+
 def _dependent_facts_hold(
     session: Session, character: Character, task: CharacterTask,
     timestamp: int, settings: Settings, params: Dict[str, Any],
-) -> tuple[bool, Dict[str, Any]]:
+) -> tuple[bool, Optional[Dict[str, Any]]]:
     """Re-prove a ready chain dependent's facts before it may start (#461).
 
     Acceptance proved the facts at request time; by the time the
@@ -1092,10 +1154,14 @@ def _dependent_facts_hold(
     runs again with the task's own parameters: a refusal OR a required move
     means the queued step can no longer run where the character stands.
     Returns ``(holds, validated_params)`` so the caller can rebind the task
-    to the target the validator actually approved. Non-chain candidates never
-    reach this check (legacy behaviour).
+    to the target the validator actually approved. BUY_ITEM never rebinds:
+    its purchase terms are pinned (returns None validated params), and a
+    depleted/unavailable persisted item is a refusal. Non-chain candidates
+    never reach this check (legacy behaviour).
     """
     from app.actions import validators  # local import: avoid import cycle
+    if task.task_type == "BUY_ITEM":
+        return _buy_item_dependent_holds(session, character, params), None
     ok, _reason, needs_move, validated = validators.validate(
         session,
         character.world_id,

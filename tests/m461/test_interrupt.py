@@ -19,12 +19,19 @@ from tests.m399.test_takeover_b4 import (
     arbiter_env,
     tick_env,
 )
-from tests.m460.test_chain_settlement import _reason
+from tests.m460.test_chain_settlement import _reason, _seed_shop
 
-from app.actions.lifecycle import progress_tick
+from app.actions.lifecycle import (
+    _convert_queued_goal,
+    activate,
+    interrupt_active_task,
+    progress_tick,
+)
 from app.db.models import (
+    Account,
     Character,
     CharacterCommandReceipt,
+    CharacterGoal,
     CharacterNeeds,
     CharacterTask,
     CharacterTaskAuthority,
@@ -32,10 +39,12 @@ from app.db.models import (
     LocationLink,
     Organization,
     ResourceBalance,
+    Transaction,
     WorldClock,
     WorldEvent,
     WorldObject,
 )
+from app.economy import open_account
 from app.presence.lease import _payload_hash, serialized
 
 __all__ = ["arbiter_env", "tick_env"]
@@ -1284,3 +1293,137 @@ def test_flag_off_dependent_drink_is_not_revalidated_at_activation(tick_env):
     assert drink.status == "active"
     assert drink.started_at is not None
     assert _reason(drink) != "prerequisite_unavailable"
+
+
+def test_interrupt_goal_buy_keeps_exact_item_and_price(tick_env):
+    env = tick_env
+    bread_price = env.settings.economy.prices["food_bread"]
+    item_b_price = bread_price + 5
+    settings = env.settings.model_copy(update={
+        "economy": env.settings.economy.model_copy(update={
+            "prices": {
+                **env.settings.economy.prices,
+                "food_apple": item_b_price,
+            },
+        }),
+    })
+    env.settings = settings
+    shop_id, bread_id, _ = _seed_shop(env)
+
+    with env.factory() as session:
+        bread = session.get(WorldObject, bread_id)
+        organization_id = bread.owner_organization_id
+        shop_account = open_account(
+            session, env.world_id, "organization", str(organization_id),
+        )
+        shop_account.balance = 1000
+        # Keep bread out of the goal conversion's stock snapshot.  It becomes
+        # available while the prerequisite MOVE runs, which is the rebind case.
+        bread.quantity = 0
+        item_b = WorldObject(
+            world_id=env.world_id,
+            object_type="food_apple",
+            owner_organization_id=organization_id,
+            location_id=shop_id,
+            condition=100,
+            quantity=1,
+            object_metadata="{}",
+        )
+        session.add(item_b)
+        session.flush()
+        item_b_id = item_b.id
+        character = session.get(Character, CHARACTER)
+        character.control_mode = "GUIDED"
+        goal = CharacterGoal(
+            world_id=env.world_id,
+            character_id=CHARACTER,
+            goal_type="acquire_items",
+            params={"item_key": "food_apple"},
+            status="queued",
+            source_text="buy apple",
+            created_at=0,
+            updated_at=0,
+        )
+        session.add(goal)
+        session.flush()
+        action = _convert_queued_goal(
+            session, env.world_id, character, 0, settings,
+        )
+        assert action is not None, "goal conversion did not create BUY_ITEM"
+        buy_id = action.id
+        move_id = int(json.loads(action.parameters)["chain_id"])
+        goal_id = goal.id
+        # DIRECT prevents unrelated autonomous work after the goal completes.
+        character.control_mode = "DIRECT"
+        session.commit()
+
+    with env.factory() as session:
+        account = session.query(Account).filter_by(
+            owner_type="character", owner_id=CHARACTER,
+        ).one()
+        account_id = account.id
+        initial_balance = account.balance
+        # Bread is now in stock too, with a lower row id and a different price.
+        session.get(WorldObject, bread_id).quantity = 1
+        session.commit()
+
+    work_id = _seed_active(env, "WORK", started_at=100, ends_at=580)
+    _set_game_time(env, INTERRUPT_AT)
+
+    # Use the lifecycle interrupt seam directly: joining presence would take
+    # over and cancel this pre-existing goal chain before the regression runs.
+    with env.factory() as session:
+        with serialized(session):
+            character = session.get(Character, CHARACTER)
+            interrupt_active_task(
+                session, character, session.get(CharacterTask, work_id),
+                INTERRUPT_AT, settings,
+            )
+        session.commit()
+    assert _task(env, work_id).status == "cancelled"
+
+    with env.factory() as session:
+        with serialized(session):
+            move = activate(
+                session, session.get(Character, CHARACTER), INTERRUPT_AT, settings,
+            )
+            assert move is not None
+            assert move.id == move_id
+            move_end = move.ends_at
+        session.commit()
+    assert _task(env, move_id).status == "active"
+    assert _task(env, buy_id).status == "planned"
+
+    _progress(env, move_end)
+    assert _task(env, move_id).status == "completed"
+    buy = _task(env, buy_id)
+    assert buy.status == "active"
+    buy_end = buy.ends_at
+
+    _progress(env, buy_end)
+    assert _task(env, move_id).status == "completed"
+    assert _task(env, buy_id).status == "completed"
+
+    with env.factory() as session:
+        account = session.get(Account, account_id)
+        assert account.balance == initial_balance - item_b_price
+        purchases = session.query(Transaction).filter_by(
+            from_account_id=account_id, reason="PURCHASE",
+        ).all()
+        assert [transaction.amount for transaction in purchases] == [item_b_price]
+
+        bought_b = session.get(WorldObject, item_b_id)
+        assert bought_b.owner_character_id == CHARACTER
+        assert bought_b.object_type == "food_apple"
+        assert bought_b.quantity == 1
+        bread = session.get(WorldObject, bread_id)
+        assert bread.owner_character_id is None
+        assert bread.quantity == 1
+
+        goal = session.get(CharacterGoal, goal_id)
+        assert goal.status == "done"
+        assert str(goal.task_id) == str(buy_id)
+
+    buy_params = json.loads(_task(env, buy_id).parameters)
+    assert buy_params["object_id"] == item_b_id
+    assert buy_params["price"] == item_b_price
