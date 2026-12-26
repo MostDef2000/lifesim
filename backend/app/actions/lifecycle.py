@@ -218,7 +218,10 @@ def activate(
     # by id. Keys are O(1) per task (authority row by pk, root by id), never
     # a scan of completed history, and the planned queue is small.
     candidates = list(next_task_query.order_by(CharacterTask.id))
-    candidates.sort(key=lambda task: _continuation_sort_key(session, task))
+    # #461 (A04): the ready-dependent-first order is arbiter flag-gated;
+    # flag OFF keeps the legacy pure FIFO-by-id queue.
+    if arbiter.flag_enabled(settings):
+        candidates.sort(key=lambda task: _continuation_sort_key(session, task))
     # #461 (A04): the replacement command is the first candidate. If it is
     # not planned (already advanced, fenced or foreign) the ordered list is
     # used unchanged.
@@ -301,35 +304,60 @@ def activate(
                 if chain_id is not None else None
             )
             if root is None or root.status not in ("cancelled", "failed"):
-                wish = None
-                if check_stale_authority or check_availability:
-                    wish = (
-                        session.query(CharacterWish)
-                        .filter_by(
-                            task_id=next_task.id,
-                            status=WISH_STATUS_ACCEPTED,
-                        )
-                        .first()
-                    )
+                # #461 (A04): a ready chain dependent (completed root) must
+                # still hold its facts before it starts -- the prerequisite
+                # MOVE may have left the target depleted or the step needing
+                # another move. Refused or needs_move: cancel with an
+                # explicit reason, settle goal+wish, advance to the next
+                # candidate. Non-chain tasks keep the legacy path.
                 if (
-                    wish is not None
-                    and check_stale_authority
-                    and (
-                        live_epoch is None
-                        or int(wish.authority_epoch) != live_epoch
+                    root is not None
+                    and root.status == "completed"
+                    and not _dependent_facts_hold(
+                        session, character, next_task, timestamp,
+                        settings, params,
                     )
                 ):
-                    wish.terminal_reason = "stale_authority"
-                elif (
-                    wish is not None
-                    and check_availability
-                    and _wish_unavailable_at_activation(
-                        session, character, wish, settings
+                    _cancel_planned_task(
+                        next_task, "prerequisite_unavailable", timestamp
                     )
-                ):
-                    wish.terminal_reason = "unavailable_at_activation"
+                    _settle_goal_for_task(
+                        session, next_task, "queued", timestamp, requeue=True
+                    )
+                    settle_wish_for_task(
+                        session, next_task, WISH_STATUS_CANCELLED, timestamp,
+                        terminal_reason="prerequisite_unavailable",
+                    )
                 else:
-                    break
+                    wish = None
+                    if check_stale_authority or check_availability:
+                        wish = (
+                            session.query(CharacterWish)
+                            .filter_by(
+                                task_id=next_task.id,
+                                status=WISH_STATUS_ACCEPTED,
+                            )
+                            .first()
+                        )
+                    if (
+                        wish is not None
+                        and check_stale_authority
+                        and (
+                            live_epoch is None
+                            or int(wish.authority_epoch) != live_epoch
+                        )
+                    ):
+                        wish.terminal_reason = "stale_authority"
+                    elif (
+                        wish is not None
+                        and check_availability
+                        and _wish_unavailable_at_activation(
+                            session, character, wish, settings
+                        )
+                    ):
+                        wish.terminal_reason = "unavailable_at_activation"
+                    else:
+                        break
             else:
                 _cancel_planned_task(
                     next_task, "prerequisite_cancelled", timestamp
@@ -1029,6 +1057,32 @@ def _continuation_sort_key(
     )
     ready = 0 if root is not None and root.status == "completed" else 1
     return (ready, task.id)
+
+
+def _dependent_facts_hold(
+    session: Session, character: Character, task: CharacterTask,
+    timestamp: int, settings: Settings, params: Dict[str, Any],
+) -> bool:
+    """Re-prove a ready chain dependent's facts before it may start (#461).
+
+    Acceptance proved the facts at request time; by the time the
+    prerequisite MOVE completes the world may have moved on (stock depleted,
+    another location needed, an unreachable target). The factual validation
+    runs again with the task's own parameters: a refusal OR a required move
+    means the queued step can no longer run where the character stands.
+    Non-chain candidates never reach this check (legacy behaviour).
+    """
+    from app.actions import validators  # local import: avoid import cycle
+    ok, _reason, needs_move, _validated = validators.validate(
+        session,
+        character.world_id,
+        character,
+        task.task_type,
+        timestamp,
+        settings,
+        params=params,
+    )
+    return ok and needs_move is None
 
 
 def _cancel_planned_task(

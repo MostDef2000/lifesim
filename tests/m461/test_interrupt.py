@@ -970,3 +970,124 @@ def test_interrupt_requires_json_true(tick_env, interrupt):
 
     # Successful interrupt tests above use JSON true; these values do not consent.
     assert _task(env, old_id).status == "active"
+
+
+def test_interrupt_water_depletion_cancels_linked_drink(tick_env):
+    env = tick_env
+    well_id = _seed_reachable_drink_well(env)
+    _seed_active(env, "WORK")
+    _set_game_time(env, INTERRUPT_AT)
+
+    with _joined(env) as joined:
+        response = joined.client.post(
+            "/actions",
+            json=_command(
+                joined.epoch,
+                "interrupt-water-depletion-drink",
+                action_type="DRINK",
+            ),
+        )
+        assert response.status_code == 201, response.text
+        drink_id = response.json()["task_id"]
+
+    tasks = _tasks(env)
+    move = next(task for task in tasks if task.task_type == "MOVE")
+    assert move.status == "active"
+    assert _task(env, drink_id).status == "planned"
+    thirst_index = NEED_NAMES.index("thirst")
+    thirst_before = _needs(env)[thirst_index]
+
+    # The command was valid when enqueued, but the shared supply is exhausted
+    # while its prerequisite MOVE is still running.
+    with env.factory() as session:
+        balances = session.query(ResourceBalance).filter_by(
+            world_id=env.world_id,
+            resource_key="water",
+            owner_type="organization",
+        ).all()
+        assert balances
+        for balance in balances:
+            balance.quantity = 0.0
+        session.commit()
+
+    _progress(env, INTERRUPT_AT + 10)
+    assert _task(env, move.id).status == "completed"
+    assert _location(env) == well_id
+    _progress(env, INTERRUPT_AT + 11)
+
+    drink = _task(env, drink_id)
+    assert drink.status == "cancelled"
+    assert drink.started_at is None
+    assert _reason(drink) in {
+        "prerequisite_unavailable", "unavailable_at_activation",
+    }, f"DRINK has no prerequisite-unavailable reason: {drink.parameters}"
+    assert _needs(env)[thirst_index] == pytest.approx(thirst_before)
+    assert _location(env) == well_id
+
+
+def test_flag_off_completed_move_keeps_legacy_fifo(tick_env):
+    env = tick_env
+    well_id = _seed_reachable_drink_well(env)
+    with env.factory() as session:
+        character = session.get(Character, CHARACTER)
+        character.control_mode = "DIRECT"
+        food = WorldObject(
+            world_id=env.world_id,
+            object_type="food_bread",
+            owner_character_id=CHARACTER,
+            location_id=well_id,
+            quantity=2,
+            object_metadata="{}",
+        )
+        session.add(food)
+        session.flush()
+        food_id = food.id
+        session.commit()
+
+    # EAT is older than the chained DRINK.  The MOVE is already running, so
+    # completing it makes DRINK a ready continuation of its chain.
+    eat_id = _seed_task(
+        env, task_type="EAT", status="planned", source="player",
+    )
+    move_id = _seed_task(
+        env,
+        task_type="MOVE",
+        status="active",
+        source="need",
+        started_at=100,
+        ends_at=110,
+    )
+    drink_id = _seed_task(
+        env, task_type="DRINK", status="planned", source="need",
+    )
+    assert eat_id < drink_id
+    with env.factory() as session:
+        eat = session.get(CharacterTask, eat_id)
+        eat.parameters = json.dumps({"object_id": food_id})
+        move = session.get(CharacterTask, move_id)
+        move.parameters = json.dumps({
+            "path": [1, well_id],
+            "total_minutes": 10,
+            "from": 1,
+            "chain_id": str(move_id),
+        })
+        drink = session.get(CharacterTask, drink_id)
+        drink.parameters = json.dumps({"chain_id": str(move_id)})
+        session.commit()
+
+    _set_game_time(env, 110)
+    settings = env.settings.model_copy(update={
+        "world": env.settings.world.model_copy(
+            update={"presence_authority_enabled": False}
+        ),
+    })
+    with env.factory() as session:
+        with serialized(session):
+            progress_tick(session, env.world_id, 110, settings)
+        session.commit()
+
+    assert _task(env, move_id).status == "completed"
+    assert _location(env) == well_id
+    assert _task(env, eat_id).status == "active"
+    assert _task(env, drink_id).status == "planned"
+    assert _task(env, drink_id).started_at is None
