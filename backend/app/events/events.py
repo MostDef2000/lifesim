@@ -61,6 +61,8 @@ class EventType(Enum):
     # agreement rule (no LLM). No PARTNERSHIP_* revoke event in v1: no breakup.
     PARTNERSHIP_DECLARED = "PARTNERSHIP_DECLARED"
     RELATIONSHIP_FORMED = "RELATIONSHIP_FORMED"
+    # #465 (044-P1): creativity pilot — keepsake crafted at the workshop.
+    CREATIVE_WORK_COMPLETED = "CREATIVE_WORK_COMPLETED"
 
 def log_event(
     session: Session,

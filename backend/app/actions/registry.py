@@ -53,6 +53,8 @@ def initialize_registry() -> None:
     register_action(ActionDefinition("BUY_ITEM", validate, None, "shop"))
     register_action(ActionDefinition("SOCIALIZE", validate, None, None))
     register_action(ActionDefinition("IDLE", validate, None, None))
+    # #465 (044-P1): creativity pilot at the workshop.
+    register_action(ActionDefinition("CREATIVE_WORK", validate, None, "workshop"))
 
 
 initialize_registry()

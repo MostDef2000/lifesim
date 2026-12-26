@@ -2,7 +2,8 @@
 
 When a dialogue encounter's affection application CREATES the canonical
 Relationship row, the dialogue endpoint emits exactly ONE new WorldEvent
-type RELATIONSHIP_FORMED (enum 44→45, appended after PARTNERSHIP_DECLARED)
+type RELATIONSHIP_FORMED (originally enum 44→45, appended after
+PARTNERSHIP_DECLARED; #465 later appends CREATIVE_WORK_COMPLETED, making 46)
 and the POST response gains one additive top-level key
 ``relationship_formed`` = ``{"target_id": <npc_id>, "affection_delta":
 <RULE delta>, "affection_after": <affection>}`` or ``null``.
@@ -47,8 +48,9 @@ Pinned here (the approved design contract — do not redesign):
   pattern: wrap apply_dialogue_encounter, run the real hook, then raise)
   → with a FRESH session: no relationship, no WorldEvent, no dialogue
   messages;
-- enum/schema: len(EventType) == 45, "RELATIONSHIP_FORMED" in values,
-  values unique, appended after PARTNERSHIP_DECLARED; schema version
+- enum/schema: len(EventType) == 46, "RELATIONSHIP_FORMED" and
+  "CREATIVE_WORK_COMPLETED" in values, values unique, appended after
+  PARTNERSHIP_DECLARED and RELATIONSHIP_FORMED respectively; schema version
   still "0.15.0" (no new table);
 - wire: the WS polling serializer and the REST /world/events expose the
   new event with payload target_id without serializer changes;
@@ -510,16 +512,18 @@ def test_rollback_atomicity_no_partial_persistence(tmp_path, monkeypatch):
 
 # ---------- j. Enum / schema ----------
 
-def test_enum_45_and_membership():
-    """The catalog grows 44→45: RELATIONSHIP_FORMED is appended after
-    PARTNERSHIP_DECLARED, values stay unique."""
-    assert len(EventType) == 45
+def test_enum_46_and_membership():
+    """The catalog grows 45→46: CREATIVE_WORK_COMPLETED is appended after
+    RELATIONSHIP_FORMED, values stay unique."""
+    assert len(EventType) == 46
     values = [e.value for e in EventType]
     assert "RELATIONSHIP_FORMED" in values
+    assert "CREATIVE_WORK_COMPLETED" in values
     assert len(values) == len(set(values)), "event type values must be unique"
     members = list(EventType.__members__)
-    assert members[-1] == "RELATIONSHIP_FORMED"
-    assert members[-2] == "PARTNERSHIP_DECLARED"
+    assert members[-1] == "CREATIVE_WORK_COMPLETED"
+    assert members[-2] == "RELATIONSHIP_FORMED"
+    assert members[-3] == "PARTNERSHIP_DECLARED"
 
 
 def test_schema_version_still_0150(tmp_path):

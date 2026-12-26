@@ -3,7 +3,8 @@
 When a dialogue encounter's affection delta crosses a band boundary on a
 PRE-EXISTING canonical Relationship row, the dialogue endpoint emits
 exactly ONE new WorldEvent type RELATIONSHIP_CHANGED (an EXISTING enum
-member — the enum stays 45, no new member) and the POST response gains
+member — the enum stayed 45 at slice 2, no new member; #465 later makes it
+46) and the POST response gains
 one additive top-level key ``relationship_band_changed`` = the event
 payload ``{"band": <after-band>, "affection_before": <float>,
 "affection_after": <float>}`` or ``null`` (always present on
@@ -64,7 +65,7 @@ Pinned here (the approved slice-2 design contract — do not redesign):
   −30/−29/9→stranger, 10/49→acquaintance, 50/99/100→friend. LOCAL
   import inside the tests: on base the helper does not exist yet, so
   only these tests error and module collection stays intact;
-- enum/schema: len(EventType) == 45 still, "RELATIONSHIP_CHANGED"
+- enum/schema: len(EventType) == 46 still, "RELATIONSHIP_CHANGED"
   already a member, schema version still "0.15.0" (no new table);
 - wire: the WS polling serializer and the REST /world/events expose the
   CHANGED event + payload without serializer changes;
@@ -639,10 +640,10 @@ def test_affection_band_boundaries(aff, band):
 
 # ---------- k. Enum / schema ----------
 
-def test_enum_still_45_changed_is_existing_member():
-    """The enum stays 45: RELATIONSHIP_CHANGED is an EXISTING member
+def test_enum_still_46_changed_is_existing_member():
+    """The enum is now 46: RELATIONSHIP_CHANGED is an EXISTING member
     (no new member in slice 2), values stay unique."""
-    assert len(EventType) == 45
+    assert len(EventType) == 46
     values = [e.value for e in EventType]
     assert "RELATIONSHIP_CHANGED" in values
     assert len(values) == len(set(values)), "event type values must be unique"

@@ -120,10 +120,10 @@ class TestIgniteAPI:
 
 
 class TestStructuralPins:
-    def test_event_types_44(self):
+    def test_event_types_46(self):
         from app.events.events import EventType
 
-        assert len(EventType) == 45
+        assert len(EventType) == 46
 
     def test_fire_events_exist(self, env):
         settings, factory, client_for = env

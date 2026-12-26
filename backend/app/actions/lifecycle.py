@@ -648,6 +648,63 @@ def complete_task(
                      "healed": healed},
         )
 
+    elif task_type == "CREATIVE_WORK":
+        # #465 (044-P1): creativity pilot — consume 1 wood_pile, create one
+        # craft_keepsake at the workshop, log CREATIVE_WORK_COMPLETED.
+        from app.db.models import CharacterPersonality, Location, WorldObject
+        from app.inventory import create_object
+
+        rows = (
+            session.query(WorldObject)
+            .filter_by(
+                world_id=world_id,
+                owner_character_id=character.id,
+                object_type="wood_pile",
+            )
+            .order_by(WorldObject.id)
+            .all()
+        )
+        if sum(row.quantity for row in rows) < 1:
+            fail_task(session, world_id, character, task, game_timestamp,
+                      "не хватает материалов")
+            return
+        left = 1
+        for row in rows:
+            if left <= 0:
+                break
+            use = min(row.quantity, left)
+            row.quantity -= use
+            left -= use
+            if row.quantity <= 0:
+                session.delete(row)
+
+        workshop_id = params.get("workshop_id")
+        if workshop_id is None:
+            workshop = (
+                session.query(Location)
+                .filter_by(world_id=world_id, type="workshop")
+                .order_by(Location.id)
+                .first()
+            )
+            workshop_id = (
+                workshop.id if workshop is not None else character.location_id
+            )
+        # Quality from the canonical openness axis; neutral 50 without a row.
+        personality = session.get(CharacterPersonality, character.id)
+        quality = int(personality.openness) if personality is not None else 50
+        new_obj = create_object(
+            session, world_id, "craft_keepsake",
+            location_id=workshop_id,
+            quantity=1, owner_character_id=character.id,
+            metadata={"quality": quality, "made_at": game_timestamp},
+        )
+        log_event(
+            session, world_id, game_timestamp,
+            EventType.CREATIVE_WORK_COMPLETED, actor_id=character.id,
+            payload={"object_id": new_obj.id, "quality": quality,
+                     "minutes": settings.actions.CREATIVE_WORK.duration_minutes},
+        )
+
     elif task_type == "CONSTRUCT":
         # 012 (§75): construction — resources consumed at completion,
         # new object created at the character's location (§75 pipeline).

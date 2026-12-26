@@ -4,7 +4,7 @@ Contract under test (backend/app/events/texts.py, display-time rendering
 from the stored row — no schema change):
 
 - render_event_texts(session, events) -> {WorldEvent.id: str};
-- every one of the 45 EventType values renders a non-empty human phrase
+- every one of the 46 EventType values renders a non-empty human phrase
   (never the raw code); actor-bearing types name the actor;
 - unknown event_type string -> the raw code (fallback);
 - a template that raises -> the raw code (fallback), never an exception;
@@ -77,7 +77,7 @@ def _ev(eid, etype, actor=None, target=None, payload=None, raw_payload=None):
 
 
 # (event_type, actor_id, target_id, payload, expected substring) — one
-# representative row per EventType value (45 total, pinned below).
+# representative row per EventType value (46 total, pinned below).
 CASES = [
     ("CHARACTER_CREATED", M_ID, None,
      {"name": M_NAME, "age": 30, "job": "Farmer"}, "Новый житель"),
@@ -96,6 +96,9 @@ CASES = [
     ("TASK_FAILED", M_ID, None,
      {"task_type": "WORK", "reason": "no parts"}, "не справился"),
     ("TASK_COMPLETED", M_ID, None, {"task_type": "WORK"}, "справился"),
+    ("CREATIVE_WORK_COMPLETED", M_ID, None,
+     {"object_id": "obj_1", "quality": 80, "minutes": 120},
+     "творческая работа"),
     ("CONSTRUCTED", M_ID, None, {"object_type": "shed"}, "построил"),
     ("SOCIAL_INTERACTION", M_ID, F_ID,
      {"target_id": F_ID, "duration": 30}, "пообщались"),
@@ -164,11 +167,11 @@ CASES = [
 
 # ---------- 0. the table itself covers the full catalog ----------
 
-def test_table_covers_all_45_event_types():
+def test_table_covers_all_46_event_types():
     """The parametrized table is the coverage proof: it must name every
-    EventType value exactly once (45) — a dropped/renamed row fails here."""
+    EventType value exactly once (46) — a dropped/renamed row fails here."""
     values = {e.value for e in EventType}
-    assert len(values) == 45
+    assert len(values) == 46
     assert {c[0] for c in CASES} == values
     assert len(CASES) == len({c[0] for c in CASES}), "no duplicate rows"
 
