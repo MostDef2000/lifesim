@@ -379,6 +379,7 @@ def test_activation_completed_prerequisite_allows_dependent(tick_env):
         root.status = "completed"
         root.ends_at = 0
         root.completed_at = 0
+        character.location_id = json.loads(root.parameters)["path"][-1]
         activated = activate(session, character, 10, env.settings)
         session.commit()
 

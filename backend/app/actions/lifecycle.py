@@ -163,6 +163,7 @@ def activate(
     now_utc: Optional[float] = None,
     sources: Optional[tuple[str, ...]] = None,
     exclude_task_ids: Optional[tuple[int, ...]] = None,
+    prefer_task_id: Optional[int] = None,
 ):
     """
     Activates the next planned task for a character.
@@ -177,6 +178,12 @@ def activate(
     unfiltered query byte-for-byte. ``exclude_task_ids`` removes specific
     planned tasks from consideration (the tick fences player wish work while
     the owner is ABSENT); ``None`` keeps the query unchanged.
+
+    #461 (A04): ``prefer_task_id`` makes one planned task the first
+    candidate -- the interrupt route passes the replacement command so it
+    starts immediately instead of an older planned task. The candidate is
+    still subject to the full check loop below; when the id is absent (or
+    not planned for this character) the legacy FIFO order applies.
     """
     # #399 PR3 step 3: a caller that supplies authority kwargs is a
     # player-sourced activation and must hold the live PRESENT lease. System
@@ -204,7 +211,26 @@ def activate(
         next_task_query = next_task_query.filter(
             ~CharacterTask.id.in_(exclude_task_ids)
         )
-    next_task = next_task_query.order_by(CharacterTask.id).first()
+    # #461 review: ONE ordered candidate list, built once. A ready chain
+    # dependent (its chain root already completed) sorts before unrelated
+    # planned tasks, then by id -- after a replacement MOVE completes, its
+    # queued action starts before older FIFO work. Unrelated tasks keep FIFO
+    # by id. Keys are O(1) per task (authority row by pk, root by id), never
+    # a scan of completed history, and the planned queue is small.
+    candidates = list(next_task_query.order_by(CharacterTask.id))
+    # #461 (A04): the ready-dependent-first order is arbiter flag-gated;
+    # flag OFF keeps the legacy pure FIFO-by-id queue.
+    if arbiter.flag_enabled(settings):
+        candidates.sort(key=lambda task: _continuation_sort_key(session, task))
+    # #461 (A04): the replacement command is the first candidate. If it is
+    # not planned (already advanced, fenced or foreign) the ordered list is
+    # used unchanged.
+    if prefer_task_id is not None:
+        for index, task in enumerate(candidates):
+            if task.id == prefer_task_id:
+                candidates.insert(0, candidates.pop(index))
+                break
+    next_task = candidates[0] if candidates else None
 
     # M2 (#441): the wish checks apply per candidate inside the loop below.
     # Autonomous activation inherits no authority from an earlier presence:
@@ -253,6 +279,7 @@ def activate(
     # ``started_at`` stays untouched in every advancing case -- the task
     # never ran.
     params: Any = None
+    candidate_index = 0
     while next_task is not None:
         try:
             params = json.loads(next_task.parameters)
@@ -277,35 +304,81 @@ def activate(
                 if chain_id is not None else None
             )
             if root is None or root.status not in ("cancelled", "failed"):
-                wish = None
-                if check_stale_authority or check_availability:
-                    wish = (
-                        session.query(CharacterWish)
-                        .filter_by(
-                            task_id=next_task.id,
-                            status=WISH_STATUS_ACCEPTED,
-                        )
-                        .first()
-                    )
+                # #461 (A04): a ready chain dependent (completed root) must
+                # still hold its facts before it starts -- the prerequisite
+                # MOVE may have left the target depleted or the step needing
+                # another move. Refused or needs_move: cancel with an
+                # explicit reason, settle goal+wish, advance to the next
+                # candidate. Non-chain tasks keep the legacy path.
+                # #461 review: revalidation is arbiter flag-gated; flag OFF
+                # activates ready dependents exactly as base (completion-time
+                # checks still apply).
+                dependent_holds = True
+                validated_params: Optional[Dict[str, Any]] = None
                 if (
-                    wish is not None
-                    and check_stale_authority
-                    and (
-                        live_epoch is None
-                        or int(wish.authority_epoch) != live_epoch
-                    )
+                    arbiter.flag_enabled(settings)
+                    and root is not None
+                    and root.status == "completed"
                 ):
-                    wish.terminal_reason = "stale_authority"
-                elif (
-                    wish is not None
-                    and check_availability
-                    and _wish_unavailable_at_activation(
-                        session, character, wish, settings
+                    dependent_holds, validated = _dependent_facts_hold(
+                        session, character, next_task, timestamp,
+                        settings, params,
                     )
-                ):
-                    wish.terminal_reason = "unavailable_at_activation"
+                    validated_params = validated
+                if not dependent_holds:
+                    _cancel_planned_task(
+                        next_task, "prerequisite_unavailable", timestamp
+                    )
+                    _settle_goal_for_task(
+                        session, next_task, "queued", timestamp, requeue=True
+                    )
+                    settle_wish_for_task(
+                        session, next_task, WISH_STATUS_CANCELLED, timestamp,
+                        terminal_reason="prerequisite_unavailable",
+                    )
                 else:
-                    break
+                    if validated_params is not None:
+                        # #461 review: rebind the persisted parameters to the
+                        # target the revalidation actually approved (e.g. the
+                        # next food item after the first depleted during the
+                        # prerequisite MOVE), preserving persisted chain and
+                        # gradual-restore markers.
+                        persisted = _task_parameters(next_task)
+                        merged = {**persisted, **validated_params}
+                        for key in ("chain_id", "restored_until", "reason"):
+                            if key in persisted:
+                                merged[key] = persisted[key]
+                        next_task.parameters = json.dumps(merged)
+                        params = merged
+                    wish = None
+                    if check_stale_authority or check_availability:
+                        wish = (
+                            session.query(CharacterWish)
+                            .filter_by(
+                                task_id=next_task.id,
+                                status=WISH_STATUS_ACCEPTED,
+                            )
+                            .first()
+                        )
+                    if (
+                        wish is not None
+                        and check_stale_authority
+                        and (
+                            live_epoch is None
+                            or int(wish.authority_epoch) != live_epoch
+                        )
+                    ):
+                        wish.terminal_reason = "stale_authority"
+                    elif (
+                        wish is not None
+                        and check_availability
+                        and _wish_unavailable_at_activation(
+                            session, character, wish, settings
+                        )
+                    ):
+                        wish.terminal_reason = "unavailable_at_activation"
+                    else:
+                        break
             else:
                 _cancel_planned_task(
                     next_task, "prerequisite_cancelled", timestamp
@@ -319,11 +392,10 @@ def activate(
                     session, next_task, WISH_STATUS_CANCELLED, timestamp,
                     terminal_reason="prerequisite_cancelled",
                 )
+        candidate_index += 1
         next_task = (
-            next_task_query
-            .filter(CharacterTask.id > next_task.id)
-            .order_by(CharacterTask.id)
-            .first()
+            candidates[candidate_index]
+            if candidate_index < len(candidates) else None
         )
 
     if not next_task:
@@ -989,6 +1061,121 @@ def _chain_root(
     return earlier[0] if earlier else None
 
 
+def _continuation_sort_key(
+    session: Session, task: CharacterTask,
+) -> tuple[int, int]:
+    """Activation order key: ready chain dependents first, then FIFO by id.
+
+    A dependent is ready when its chain root has completed (the prerequisite
+    MOVE is done), so the rest of that chain starts before unrelated planned
+    work. Everything else -- chain roots, unstarted chains, tasks without a
+    chain -- keeps the legacy FIFO-by-id order.
+    """
+    chain_id = _task_chain_id(session, task)
+    root = (
+        _chain_root(session, task, chain_id)
+        if chain_id is not None else None
+    )
+    ready = 0 if root is not None and root.status == "completed" else 1
+    return (ready, task.id)
+
+
+def _buy_item_dependent_holds(
+    session: Session, character: Character, params: Dict[str, Any],
+) -> bool:
+    """Re-prove a ready BUY_ITEM dependent against its PERSISTED terms.
+
+    Unlike the generic validator (which selects the first food in stock),
+    the purchase terms fixed at decision/acceptance time -- object_id and
+    price -- are revalidated as-is: substituting another item would make the
+    completion buy and charge something the chain never approved. Any
+    in-stock shop item is eligible (acquire_items goals are not food-only),
+    pinned to the persisted object_id, plus the at-shop position the
+    prerequisite MOVE established.
+    """
+    from app.db.models import Location
+    from app.economy import get_balance, open_account
+
+    object_id = params.get("object_id")
+    if object_id is None:
+        return False
+    try:
+        price = int(params.get("price", 0))
+    except (TypeError, ValueError):
+        return False
+
+    world_id = character.world_id
+    # Same type-indexed lookups as validators.py BUY_ITEM.
+    loc_by_type = {
+        loc.type: loc
+        for loc in session.query(Location).filter_by(world_id=world_id).all()
+    }
+    shop_loc = loc_by_type.get("shop")
+    if shop_loc is None:
+        return False
+    org_by_type = {
+        org.type: org
+        for org in session.query(Organization).filter_by(world_id=world_id).all()
+    }
+    shop_org = org_by_type.get("business")
+    if shop_org is None:
+        return False
+
+    stock_item = (
+        session.query(WorldObject)
+        .filter(
+            WorldObject.id == object_id,
+            WorldObject.world_id == world_id,
+            WorldObject.location_id == shop_loc.id,
+            WorldObject.owner_organization_id == shop_org.id,
+            WorldObject.quantity >= 1,
+        )
+        .first()
+    )
+    if stock_item is None:
+        return False
+    if character.location_id != shop_loc.id:
+        return False
+    char_acc = open_account(session, world_id, "character", character.id)
+    if get_balance(session, char_acc.id) < price:
+        return False
+    return True
+
+
+def _dependent_facts_hold(
+    session: Session, character: Character, task: CharacterTask,
+    timestamp: int, settings: Settings, params: Dict[str, Any],
+) -> tuple[bool, Optional[Dict[str, Any]]]:
+    """Re-prove a ready chain dependent's facts before it may start (#461).
+
+    Acceptance proved the facts at request time; by the time the
+    prerequisite MOVE completes the world may have moved on (stock depleted,
+    another location needed, an unreachable target). The factual validation
+    runs again with the task's own parameters: a refusal OR a required move
+    means the queued step can no longer run where the character stands.
+    Returns ``(holds, validated_params)`` so the caller can rebind the task
+    to the target the validator actually approved. BUY_ITEM never rebinds:
+    its purchase terms are pinned (returns None validated params), and a
+    depleted/unavailable persisted item is a refusal. Non-chain candidates
+    never reach this check (legacy behaviour).
+    """
+    from app.actions import validators  # local import: avoid import cycle
+    if task.task_type == "BUY_ITEM":
+        return _buy_item_dependent_holds(session, character, params), None
+    ok, _reason, needs_move, validated = validators.validate(
+        session,
+        character.world_id,
+        character,
+        task.task_type,
+        timestamp,
+        settings,
+        params=params,
+    )
+    if not ok or needs_move is not None:
+        return False, {}
+    return True, validated if isinstance(validated, dict) else {}
+
+
 def _cancel_planned_task(
     task: CharacterTask, reason: str, game_timestamp: int,
 ) -> bool:
@@ -1256,6 +1443,47 @@ def _apply_gradual_restore(
             setattr(needs, need_name, min(100.0, current_val + rate * minutes))
     params["restored_until"] = window_end
     task.parameters = json.dumps(params)
+
+
+# A04 (#461): an explicit player interrupt may only preempt these active
+# task types. Every other active type (MOVE, BUY_ITEM, TRAVEL_EXTERNAL,
+# CONSTRUCT, ...) refuses with NOT_INTERRUPTIBLE and zero mutation. IDLE is
+# immediately interruptible (spec 026 §59).
+INTERRUPTIBLE_TASK_TYPES = frozenset({"IDLE", "WORK", "SLEEP", "EAT", "DRINK", "SOCIALIZE"})
+
+
+def interrupt_active_task(
+    session: Session,
+    character: Character,
+    task: CharacterTask,
+    game_timestamp: int,
+    settings: Settings,
+    reason: str = "player_interrupt",
+) -> None:
+    """A04 (#461): cancel an active task for an explicit player interrupt.
+
+    The interrupted task never completes: the elapsed restore window is
+    applied exactly once (the ``restored_until`` marker advances to the
+    interrupt time, never to ``ends_at``), the task is cancelled with
+    ``reason`` merged into its parameters and its schedule is clamped like
+    any other cancellation (``_cancel_planned_task`` semantics).
+    ``started_at`` stays untouched; completion-only effects (EAT consume,
+    MOVE location change, ...) are never applied here.
+
+    #461 review: the restore window never crosses the task's own end -- a
+    task already due at ``game_timestamp`` restores only up to ``ends_at``
+    (the remaining window is the lifecycle's completion, not an interrupt).
+    """
+    restore_until = game_timestamp
+    if task.ends_at is not None:
+        restore_until = min(game_timestamp, task.ends_at)
+    _apply_gradual_restore(
+        session, character, task, task.started_at, restore_until, settings
+    )
+    task.status = "cancelled"
+    _merge_task_parameters(task, reason=reason)
+    if task.ends_at is None or task.ends_at > game_timestamp:
+        task.ends_at = game_timestamp
 
 
 def _presence_now(session: Session, now_utc: Optional[float] = None) -> float:

@@ -1360,6 +1360,13 @@ def create_app(
         # the flag ON both are required (409 authority_required when absent).
         expected_epoch: int | None = None
         idempotency_key: str | None = None
+        # #461 (A04): explicit player interrupt of the active task. Part of
+        # the command intent -- the receipt payload hashes it, so a same-key
+        # retry with a flipped flag is COMMAND_CONFLICT. Flag OFF ignores it.
+        # Typed ``Any`` so arbitrary JSON (object/list/null) parses instead of
+        # 422-ing on the flag-off path, which never reads it; the flag-on
+        # branch treats only the JSON boolean ``true`` as consent.
+        interrupt: Any = False
 
     def _validated_enqueue(
         session: Session, character: Character, action_type: str,
@@ -1367,6 +1374,7 @@ def create_app(
         *, authority_epoch: int | None = None,
         session_generation: str | None = None,
         now_utc: float | None = None,
+        validated_params: dict | None = None,
     ):
         """Authoritative player-action path shared by POST /actions and
         POST /scene/act (#87 A5): the SAME validate() → enqueue_task()
@@ -1381,7 +1389,12 @@ def create_app(
         CharacterTaskAuthority row. idempotency_key is deliberately NOT
         forwarded: the /actions route owns the command receipt (keyed on the
         stable command intent), so enqueue_task()'s internal receipt stays
-        disabled and it only validates + stamps authority."""
+        disabled and it only validates + stamps authority.
+
+        #461 (A04): ``validated_params`` lets a caller that already ran
+        validate() (the interrupt branch) hand the validator's output back;
+        when given, the task is enqueued with exactly those params instead of
+        the legacy ``{**vparams, **request_params}`` merge."""
         from app.actions.lifecycle import enqueue_task
         from app.actions.validators import validate
 
@@ -1392,9 +1405,13 @@ def create_app(
         )
         if not ok:
             return None, reason
+        enqueue_params = (
+            validated_params if validated_params is not None
+            else {**vparams, **params}
+        )
         task = enqueue_task(
             session, character.world_id, character, action_type,
-            "player", {**vparams, **params}, now_ts, state["settings"],
+            "player", enqueue_params, now_ts, state["settings"],
             authority_epoch=authority_epoch,
             session_generation=session_generation,
             now_utc=now_utc,
@@ -1465,7 +1482,11 @@ def create_app(
             # client-supplied — they are derived from the authenticated user
             # under the write lock.
             from app.actions import arbiter
-            from app.db.models import CharacterPresence, CharacterTask
+            from app.db.models import (
+                CharacterPresence,
+                CharacterTask,
+                CharacterTaskAuthority,
+            )
             from app.presence import lease as _lease
 
             if body.expected_epoch is None or body.idempotency_key is None:
@@ -1478,6 +1499,10 @@ def create_app(
             char_id = body.character_id
             action_type = body.action_type
             raw_params = body.params
+            # #461 review: consent is the JSON boolean ``true`` only --
+            # ``"false"``, ``1``, ``{}`` and ``null`` are not consent (BUSY
+            # path). Flag OFF never reads the field.
+            interrupt = body.interrupt is True
             expected_epoch = body.expected_epoch
             idempotency_key = body.idempotency_key
             session.rollback()
@@ -1513,6 +1538,7 @@ def create_app(
                     "character_id": char_id,
                     "action_type": action_type,
                     "params": raw_params,
+                    "interrupt": interrupt,
                 }
                 try:
                     receipt = _lease.get_receipt(
@@ -1528,31 +1554,175 @@ def create_app(
                     raise HTTPException(status_code=exc.status, detail=exc.code)
                 if receipt is not None:
                     if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
-                        raise HTTPException(
-                            status_code=409, detail=_lease.COMMAND_CONFLICT
+                        # #461 review: receipts written before ``interrupt``
+                        # joined the command intent hashed the legacy payload.
+                        # A flag-off retry of such a command is a replay, not
+                        # a conflict; new receipts keep the inclusive hash.
+                        legacy_payload = {
+                            "route": receipt_payload["route"],
+                            "character_id": receipt_payload["character_id"],
+                            "action_type": receipt_payload["action_type"],
+                            "params": receipt_payload["params"],
+                        }
+                        if interrupt or _lease._payload_hash(
+                            legacy_payload
+                        ) != receipt["payload_hash"]:
+                            raise HTTPException(
+                                status_code=409, detail=_lease.COMMAND_CONFLICT
+                            )
+                    outcome = receipt.get("outcome") or {}
+                    if (
+                        outcome.get("task_type") is not None
+                        and outcome.get("status") is not None
+                    ):
+                        # #461 (A04): the receipt stores the full response
+                        # snapshot; replay returns it verbatim -- never the
+                        # live row, which ticks may have moved on.
+                        result = {
+                            "task_id": outcome.get("task_id"),
+                            "task_type": outcome["task_type"],
+                            "status": outcome["status"],
+                        }
+                    else:
+                        # Legacy receipts stored only task_id: live-read.
+                        replayed_id = outcome.get("task_id")
+                        replayed = (
+                            session.get(CharacterTask, replayed_id)
+                            if replayed_id is not None else None
                         )
-                    replayed_id = receipt.get("outcome", {}).get("task_id")
-                    replayed = (
-                        session.get(CharacterTask, replayed_id)
-                        if replayed_id is not None else None
-                    )
-                    if replayed is None:
-                        # A recorded rejection (e.g. an active task existed).
-                        raise HTTPException(
-                            status_code=409, detail="command_rejected"
-                        )
-                    result = {
-                        "task_id": replayed.id,
-                        "task_type": replayed.task_type,
-                        "status": replayed.status,
-                    }
+                        if replayed is None:
+                            # A recorded rejection (e.g. an active task existed).
+                            raise HTTPException(
+                                status_code=409, detail="command_rejected"
+                            )
+                        result = {
+                            "task_id": replayed.id,
+                            "task_type": replayed.task_type,
+                            "status": replayed.status,
+                        }
                 else:
                     now_ts = _world_now(session)
+                    active = (
+                        session.query(CharacterTask)
+                        .filter_by(character_id=char_id, status="active")
+                        .first()
+                    )
+                    pre_validated_params = None
+                    needs_move = None
+                    move_task = None
+                    if active is not None:
+                        # #461 (A04): an active task is preempted only by an
+                        # explicit interrupt of an interruptible type, and the
+                        # NEW command must validate first -- a refused command
+                        # never cancels the running one.
+                        from app.actions.lifecycle import (
+                            INTERRUPTIBLE_TASK_TYPES,
+                            WISH_STATUS_CANCELLED,
+                            _settle_goal_for_task,
+                            activate,
+                            cancel_chain_for_task,
+                            interrupt_active_task,
+                            settle_wish_for_task,
+                        )
+                        from app.actions.validators import validate
+
+                        if not interrupt:
+                            raise HTTPException(status_code=409, detail="BUSY")
+                        # #461 review: prisoners make no decisions
+                        # (progress_tick skips them) -- an interrupt must not
+                        # preempt their work either. Same restriction as the
+                        # lifecycle guard, checked before any mutation.
+                        if (
+                            live_char.prison_until_day is not None
+                            and live_char.prison_until_day > now_ts // 1440
+                        ):
+                            raise HTTPException(status_code=409, detail="BUSY")
+                        if active.ends_at is not None and now_ts >= active.ends_at:
+                            # #461: an already-due task is the lifecycle's to
+                            # settle -- an interrupt must not cancel it (and
+                            # withhold its completion effects).
+                            raise HTTPException(status_code=409, detail="BUSY")
+                        if active.task_type not in INTERRUPTIBLE_TASK_TYPES:
+                            raise HTTPException(
+                                status_code=409, detail="NOT_INTERRUPTIBLE"
+                            )
+                        ok, reason, needs_move, pre_validated_params = validate(
+                            session, live_char.world_id, live_char,
+                            action_type, now_ts, state["settings"],
+                            params=raw_params or {},
+                        )
+                        if not ok:
+                            raise HTTPException(
+                                status_code=422,
+                                detail=f"action not possible: {reason}",
+                            )
+                        # #461 review: resolve the prerequisite route BEFORE
+                        # cancelling anything. An impossible route rejects the
+                        # whole command with zero writes (the running task is
+                        # untouched); only a resolved path proceeds to
+                        # cancel + enqueue MOVE + action.
+                        move_path = None
+                        move_minutes = None
+                        if (
+                            needs_move is not None
+                            and live_char.location_id != needs_move
+                        ):
+                            from app.world.seed_world import find_path
+
+                            move_path, move_minutes = find_path(
+                                session, live_char.world_id,
+                                live_char.location_id, needs_move,
+                            )
+                            if not move_path:
+                                raise HTTPException(
+                                    status_code=422,
+                                    detail="action not possible: impossible route",
+                                )
+                        # Everything below shares this serialized transaction:
+                        # an exception rolls the restore, the cancellation and
+                        # the receipt back together.
+                        interrupt_active_task(
+                            session, live_char, active, now_ts,
+                            state["settings"],
+                        )
+                        cancelled = cancel_chain_for_task(
+                            session, active, "player_interrupt", now_ts
+                        )
+                        for member in (active, *cancelled):
+                            _settle_goal_for_task(
+                                session, member, "queued", now_ts,
+                                requeue=True,
+                            )
+                            settle_wish_for_task(
+                                session, member, WISH_STATUS_CANCELLED,
+                                now_ts, terminal_reason="player_interrupt",
+                            )
+                        # #461 review: honor the prerequisite MOVE the
+                        # validator reported. The replacement action must not
+                        # run from the wrong location: enqueue the MOVE first
+                        # and let the action stay planned behind it.
+                        if move_path:
+                            from app.actions.lifecycle import enqueue_task
+
+                            move_task = enqueue_task(
+                                session, live_char.world_id, live_char,
+                                "MOVE", "player",
+                                {
+                                    "path": move_path,
+                                    "total_minutes": move_minutes,
+                                    "from": live_char.location_id,
+                                },
+                                now_ts, state["settings"],
+                                authority_epoch=expected_epoch,
+                                session_generation=session_generation,
+                                now_utc=authority_now,
+                            )
                     task, reject_reason = _validated_enqueue(
                         session, live_char, action_type, raw_params, now_ts,
                         authority_epoch=expected_epoch,
                         session_generation=session_generation,
                         now_utc=authority_now,
+                        validated_params=pre_validated_params,
                     )
                     if reject_reason is not None:
                         raise HTTPException(
@@ -1564,6 +1734,35 @@ def create_app(
                             status_code=409,
                             detail="character already has an active task",
                         )
+                    if active is not None:
+                        # #461 (A04): the replacement command runs NEXT -- an
+                        # older planned task must not start first. activate()
+                        # still applies the full candidate check loop. With a
+                        # prerequisite MOVE queued, the MOVE is the one that
+                        # starts now; the action follows it on completion.
+                        # #461 review: MOVE -> action is one dependency chain
+                        # rooted at the MOVE. enqueue_task() stamped both
+                        # authority rows (authority_epoch above), so the link
+                        # is a server-side write in this same transaction; the
+                        # reader honors authority chain_id for any source.
+                        if move_task is not None and task is not None:
+                            chain_id = str(move_task.id)
+                            for member_id in (move_task.id, task.id):
+                                authority_row = session.get(
+                                    CharacterTaskAuthority, member_id
+                                )
+                                if authority_row is not None:
+                                    authority_row.chain_id = chain_id
+                        activate(
+                            session, live_char, now_ts, state["settings"],
+                            authority_epoch=expected_epoch,
+                            session_generation=session_generation,
+                            now_utc=authority_now,
+                            prefer_task_id=(
+                                move_task.id if move_task is not None
+                                else task.id
+                            ),
+                        )
                     try:
                         _lease.put_receipt(
                             session,
@@ -1573,7 +1772,11 @@ def create_app(
                             authority_epoch=expected_epoch,
                             idempotency_key=idempotency_key,
                             payload=receipt_payload,
-                            outcome={"task_id": task.id},
+                            outcome={
+                                "task_id": task.id,
+                                "task_type": task.task_type,
+                                "status": task.status,
+                            },
                             now_utc=authority_now,
                         )
                     except _lease.PresenceError as exc:
