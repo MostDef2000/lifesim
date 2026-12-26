@@ -122,7 +122,7 @@
 
 ## Волна 5 — интеграция и приёмка
 
-**Статус волны:** `done`: #405 matrix closed (21 COVERED, 0 PARTIAL, 0 GAP); #390 atlas delivered in PR #455; #370 pilot delivered in PR #456 with evidence.
+**Статус волны:** `done`: #405 matrix closed (21 COVERED, 0 PARTIAL, 0 GAP); #390 design-only atlas delivered in PR #455 (design artifact only; not production code or implementation evidence); #370 pilot acceptance delivered in PR #456 (authority fixes) with tracked browser companions committed in PR #462 and running in the CI gate.
 
 | Order | Issue | Зависимость | Done condition |
 |---|---|---|---|
