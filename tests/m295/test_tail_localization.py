@@ -121,6 +121,8 @@ FAIL_REASONS = [
     ("interrupted", "прервано"),
     ("timeout", "время вышло"),
     ("no workshop", "нет мастерской"),
+    ("no kitchen", "нет кухни"),
+    ("target unavailable", "цель недоступна"),
 ]
 
 

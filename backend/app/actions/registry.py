@@ -55,6 +55,8 @@ def initialize_registry() -> None:
     register_action(ActionDefinition("IDLE", validate, None, None))
     # #465 (044-P1): creativity pilot at the workshop.
     register_action(ActionDefinition("CREATIVE_WORK", validate, None, "workshop"))
+    # #466 (044-P2): social pilot — shared meal at the kitchen.
+    register_action(ActionDefinition("SHARED_MEAL", validate, None, "kitchen"))
 
 
 initialize_registry()

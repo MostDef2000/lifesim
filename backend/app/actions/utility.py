@@ -111,6 +111,44 @@ def choose_action(
                     if settings.actions.SOCIALIZE else 0.3
                 )
                 score += base_w
+        elif action_type == "SHARED_MEAL":
+            if settings.social.enabled:
+                # #466: the meal restores both hunger (EAT rate) and social
+                # (SOCIALIZE rate), so it scores both deficits. Gate on the
+                # same availability the validator requires (kitchen, 2+ food
+                # units there, an alive NPC there) so the choice is actionable.
+                from app.db.models import Location, WorldObject
+
+                kitchen_loc = (
+                    session.query(Location)
+                    .filter_by(world_id=world_id, type="kitchen")
+                    .order_by(Location.id)
+                    .first()
+                )
+                food_ok = False
+                npc_ok = False
+                if kitchen_loc is not None:
+                    food_rows = session.query(WorldObject).filter(
+                        WorldObject.world_id == world_id,
+                        WorldObject.location_id == kitchen_loc.id,
+                        WorldObject.object_type.like("food%"),
+                    ).all()
+                    food_ok = sum(row.quantity for row in food_rows) >= 2
+                    npc_ok = session.query(Character).filter(
+                        Character.world_id == world_id,
+                        Character.alive,
+                        Character.location_id == kitchen_loc.id,
+                        Character.id != character.id,
+                        Character.type == "npc",
+                    ).first() is not None
+                if food_ok and npc_ok:
+                    score += settings.utility.weights.hunger * (
+                        100.0 - needs.hunger
+                    )
+                    score += settings.utility.weights.social * (
+                        100.0 - needs.social
+                    )
+                    score += settings.actions.SHARED_MEAL.base_utility_weight
         elif action_type == "IDLE":
             score = settings.actions.IDLE.base_utility_weight
 

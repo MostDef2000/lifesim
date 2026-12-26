@@ -95,6 +95,13 @@ class ActionsConfig(BaseModel):
             base_utility_weight=0.0,
         )
     )
+    # #466 (044-P2): social pilot — shared meal, 45 game minutes.
+    SHARED_MEAL: ActionParams = Field(
+        default_factory=lambda: ActionParams(
+            duration_minutes=45, max_duration_minutes=45,
+            base_utility_weight=0.0,
+        )
+    )
 
 class EconomyConfig(BaseModel):
     starting_balance: int

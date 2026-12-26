@@ -89,6 +89,10 @@ actions:
     duration_minutes: 120
     max_duration_minutes: 120
     base_utility_weight: 0.0
+  SHARED_MEAL:
+    duration_minutes: 45
+    max_duration_minutes: 45
+    base_utility_weight: 0.0
 
 economy:
   starting_balance: 1000

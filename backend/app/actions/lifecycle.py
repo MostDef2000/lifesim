@@ -940,6 +940,133 @@ def complete_task(
                     game_timestamp=game_timestamp
                 ))
 
+    elif task_type == "SHARED_MEAL":
+        # #466 (044-P2 §6.2): social pilot — consume exactly 2 kitchen food
+        # units, restore hunger (EAT rate) and social (SOCIALIZE rate) for
+        # BOTH participants, apply the SOCIALIZE affection rule, log
+        # SOCIAL_INTERACTION with activity="shared_meal".
+        from app.db.models import (
+            Character,
+            CharacterNeeds,
+            Location,
+            Relationship,
+            WorldObject,
+        )
+        from app.social.affection import apply_socialize_affection
+
+        # Resolve the kitchen from the WORLD only — never from caller-supplied
+        # params (same discipline as CREATIVE_WORK).
+        kitchen = (
+            session.query(Location)
+            .filter_by(world_id=world_id, type="kitchen")
+            .order_by(Location.id)
+            .first()
+        )
+        if kitchen is None:
+            fail_task(session, world_id, character, task, game_timestamp,
+                      "нет кухни")
+            return
+
+        # Target locked at decision time: alive is required, physical
+        # co-location is a decision-time property (same as SOCIALIZE — the
+        # target may legally move during the 45-minute window).
+        target_id = params.get("target_id")
+        target_char = (
+            session.query(Character)
+            .filter_by(id=target_id, world_id=world_id)
+            .first()
+            if target_id else None
+        )
+        if not target_char or not target_char.alive:
+            fail_task(session, world_id, character, task, game_timestamp,
+                      "цель недоступна")
+            return
+
+        # Insufficient stock at completion -> fail without partial effects.
+        food_rows = (
+            session.query(WorldObject)
+            .filter(
+                WorldObject.world_id == world_id,
+                WorldObject.location_id == kitchen.id,
+                WorldObject.object_type.like("food%"),
+            )
+            .order_by(WorldObject.id)
+            .all()
+        )
+        if sum(row.quantity for row in food_rows) < 2:
+            fail_task(session, world_id, character, task, game_timestamp,
+                      "еда кончилась")
+            return
+
+        # Consume exactly 2 units — one ITEM_CONSUMED event per unit (EAT
+        # consumes one unit per event).
+        for _ in range(2):
+            row = (
+                session.query(WorldObject)
+                .filter(
+                    WorldObject.world_id == world_id,
+                    WorldObject.location_id == kitchen.id,
+                    WorldObject.object_type.like("food%"),
+                    WorldObject.quantity >= 1,
+                )
+                .order_by(WorldObject.id)
+                .first()
+            )
+            if row is None:
+                fail_task(session, world_id, character, task,
+                          game_timestamp, "еда кончилась")
+                return
+            consume_object(
+                session, world_id, game_timestamp, row.id, 1, character.id
+            )
+
+        # Restore hunger (EAT rate) and social (SOCIALIZE rate) over the meal
+        # duration for BOTH participants.
+        minutes = (
+            task.ends_at - task.started_at
+            if task.ends_at is not None and task.started_at is not None
+            else settings.actions.SHARED_MEAL.duration_minutes
+        )
+        hunger_rate = settings.needs.recovery_rates.EAT.get("hunger", 0.0)
+        social_rate = (
+            settings.needs.recovery_rates.SOCIALIZE or {}
+        ).get("social", 0.0)
+        for cid in (character.id, target_id):
+            needs = session.get(CharacterNeeds, cid)
+            if needs is None:
+                continue
+            needs.hunger = min(100.0, needs.hunger + hunger_rate * minutes)
+            needs.social = min(100.0, needs.social + social_rate * minutes)
+            needs.updated_at = game_timestamp
+
+        # Affection: the shared SOCIALIZE rule (+2.0 normal / -5.0 conflict).
+        affection_delta = apply_socialize_affection(
+            session, world_id, character.id, target_id,
+            game_timestamp, settings,
+        )
+        a, b = sorted([character.id, target_id])
+        rel = (
+            session.query(Relationship)
+            .filter_by(world_id=world_id, character_a=a, character_b=b)
+            .first()
+        )
+        affection_after = (
+            rel.affection if rel is not None
+            else settings.social.initial_affection
+        )
+        log_event(
+            session, world_id, game_timestamp, EventType.SOCIAL_INTERACTION,
+            actor_id=character.id, target_id=target_id,
+            payload={
+                "target_id": target_id,
+                "activity": "shared_meal",
+                "participants": [character.id, target_id],
+                "duration": minutes,
+                "affection_delta": affection_delta,
+                "affection_after": affection_after,
+            },
+        )
+
     task.status = "completed"
 
     task.completed_at = game_timestamp
@@ -1513,7 +1640,9 @@ def _apply_gradual_restore(
 # task types. Every other active type (MOVE, BUY_ITEM, TRAVEL_EXTERNAL,
 # CONSTRUCT, ...) refuses with NOT_INTERRUPTIBLE and zero mutation. IDLE is
 # immediately interruptible (spec 026 §59).
-INTERRUPTIBLE_TASK_TYPES = frozenset({"IDLE", "WORK", "SLEEP", "EAT", "DRINK", "SOCIALIZE"})
+INTERRUPTIBLE_TASK_TYPES = frozenset({
+    "IDLE", "WORK", "SLEEP", "EAT", "DRINK", "SOCIALIZE", "SHARED_MEAL",
+})
 
 
 def interrupt_active_task(
