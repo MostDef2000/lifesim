@@ -226,7 +226,7 @@ function gameError(text, retry) {
 const TASK_TYPE_RU = { SLEEP: "сон", EAT: "еда", DRINK: "питьё", WORK: "работа",
   MOVE: "перемещение", BUY_ITEM: "покупка", SOCIALIZE: "общение", IDLE: "безделье",
   TRAVEL_EXTERNAL: "внешняя поездка", CONSTRUCT: "строительство",
-  CREATIVE_WORK: "творческая работа" };
+  CREATIVE_WORK: "творческая работа", SHARED_MEAL: "совместная трапеза" };
 const TASK_STATUS_RU = { planned: "запланирована", active: "активна",
   queued: "в очереди",
   completed: "выполнена", failed: "провалена", cancelled: "отменена",

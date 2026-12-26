@@ -407,4 +407,94 @@ def validate(
             return True, "Needs to move to workshop", workshop_loc.id, extra
         return True, None, None, extra
 
+    elif action_type == "SHARED_MEAL":
+        # #466 (044-P2 §6.2): social pilot — meal at the kitchen with one
+        # co-located alive NPC, 2 kitchen food units, 45 game minutes.
+        # Read-only: the target is locked here, effects apply at completion.
+        if not settings.social.enabled:
+            return False, "Social system disabled", None, {}
+
+        # 044 §6.2 autonomy criterion: an NPC only picks the meal when it
+        # answers a low need (social below the socialize threshold or hunger
+        # below the critical threshold). Player intent overrides need gates
+        # (same rule as queued goals).
+        if character.type == "npc":
+            if needs is None:
+                from app.db.models import CharacterNeeds
+                needs = session.query(CharacterNeeds).filter_by(
+                    character_id=character.id
+                ).one()
+            hunger_threshold = settings.needs.critical_thresholds.get(
+                "hunger", 20.0
+            )
+            if (
+                needs.social >= settings.social.social_action_threshold
+                and needs.hunger >= hunger_threshold
+            ):
+                return False, "Neither hunger nor social need is low enough", \
+                    None, {}
+
+        kitchen_loc = _ctx_get("loc_by_type", _loc_by_type).get("kitchen")
+        if not kitchen_loc:
+            return False, "No kitchen available in world", None, {}
+
+        food_rows = session.query(WorldObject).filter(
+            WorldObject.world_id == world_id,
+            WorldObject.location_id == kitchen_loc.id,
+            WorldObject.object_type.like("food%"),
+        ).all()
+        if sum(row.quantity for row in food_rows) < 2:
+            return False, "Not enough food at the kitchen", None, {}
+
+        # Co-located alive NPC candidates at the kitchen. Player <-> player
+        # interactions are out of scope (044 §6.2 «Не обещать»).
+        from app.db.models import Character as _Character
+        from app.db.models import Relationship
+        candidates = session.query(_Character).filter(
+            _Character.world_id == world_id,
+            _Character.alive,
+            _Character.location_id == kitchen_loc.id,
+            _Character.id != character.id,
+            _Character.type == "npc",
+        ).all()
+
+        def _aff_by_pair():
+            return {
+                (rel.character_a, rel.character_b): rel.affection
+                for rel in session.query(Relationship)
+                .filter_by(world_id=world_id)
+                .all()
+            }
+
+        aff_by_pair = _ctx_get("aff_by_pair", _aff_by_pair)
+        initial = settings.social.initial_affection
+
+        def get_affection(target):
+            a, b = sorted([character.id, target.id])
+            return aff_by_pair.get((a, b), initial)
+
+        # Reuse the SOCIALIZE deterministic ordering: best affection first,
+        # id tie-break, refusal threshold gate.
+        scored = sorted(
+            ((get_affection(c), c.id, c) for c in candidates),
+            key=lambda x: (-x[0], x[1]),
+        )
+        best_target = None
+        best_affection = None
+        for aff, _cid, c in scored:
+            if aff > settings.social.refusal_threshold:
+                best_target, best_affection = c, aff
+                break
+        if best_target is None:
+            return False, "No co-located social target at kitchen", None, {}
+
+        extra = {
+            "target_id": best_target.id,
+            "affection_at_start": best_affection,
+        }
+        if character.location_id != kitchen_loc.id:
+            return True, "Needs to move to kitchen for shared meal", \
+                kitchen_loc.id, extra
+        return True, None, None, extra
+
     return False, "Unknown action type", None, {}

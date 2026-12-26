@@ -54,6 +54,7 @@ TASK_TYPE = {
     "TRAVEL_EXTERNAL": "внешняя поездка",
     "CONSTRUCT": "строительство",
     "CREATIVE_WORK": "творческая работа",
+    "SHARED_MEAL": "совместная трапеза",
 }
 
 # Goal types (app/api/intent.py); AI_DECISION's decision domain is the
