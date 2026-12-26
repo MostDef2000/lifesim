@@ -1088,9 +1088,10 @@ def _buy_item_dependent_holds(
     Unlike the generic validator (which selects the first food in stock),
     the purchase terms fixed at decision/acceptance time -- object_id and
     price -- are revalidated as-is: substituting another item would make the
-    completion buy and charge something the chain never approved. Mirrors
-    ``validators.validate`` BUY_ITEM availability pinned to the persisted
-    object_id, plus the at-shop position the prerequisite MOVE established.
+    completion buy and charge something the chain never approved. Any
+    in-stock shop item is eligible (acquire_items goals are not food-only),
+    pinned to the persisted object_id, plus the at-shop position the
+    prerequisite MOVE established.
     """
     from app.db.models import Location
     from app.economy import get_balance, open_account
@@ -1127,7 +1128,6 @@ def _buy_item_dependent_holds(
             WorldObject.world_id == world_id,
             WorldObject.location_id == shop_loc.id,
             WorldObject.owner_organization_id == shop_org.id,
-            WorldObject.object_type.like("food%"),
             WorldObject.quantity >= 1,
         )
         .first()

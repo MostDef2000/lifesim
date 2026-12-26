@@ -1427,3 +1427,135 @@ def test_interrupt_goal_buy_keeps_exact_item_and_price(tick_env):
     buy_params = json.loads(_task(env, buy_id).parameters)
     assert buy_params["object_id"] == item_b_id
     assert buy_params["price"] == item_b_price
+
+
+def test_interrupt_goal_buy_non_food_keeps_exact_item_and_price(tick_env):
+    env = tick_env
+    tool_price = 90
+    settings = env.settings.model_copy(update={
+        "economy": env.settings.economy.model_copy(update={
+            "prices": {
+                **env.settings.economy.prices,
+                "tool_kit": tool_price,
+            },
+        }),
+    })
+    env.settings = settings
+    shop_id, bread_id, _ = _seed_shop(env)
+
+    with env.factory() as session:
+        bread = session.get(WorldObject, bread_id)
+        organization_id = bread.owner_organization_id
+        shop_account = open_account(
+            session, env.world_id, "organization", str(organization_id),
+        )
+        shop_account.balance = 1000
+        # Keep the food decoy out of the goal conversion's stock snapshot.
+        bread.quantity = 0
+        tool = WorldObject(
+            world_id=env.world_id,
+            object_type="tool_kit",
+            owner_organization_id=organization_id,
+            location_id=shop_id,
+            condition=100,
+            quantity=1,
+            object_metadata="{}",
+        )
+        session.add(tool)
+        session.flush()
+        tool_id = tool.id
+        character = session.get(Character, CHARACTER)
+        character.control_mode = "GUIDED"
+        goal = CharacterGoal(
+            world_id=env.world_id,
+            character_id=CHARACTER,
+            goal_type="acquire_items",
+            params={"item_key": "tool_kit"},
+            status="queued",
+            source_text="buy tool kit",
+            created_at=0,
+            updated_at=0,
+        )
+        session.add(goal)
+        session.flush()
+        action = _convert_queued_goal(
+            session, env.world_id, character, 0, settings,
+        )
+        assert action is not None, "goal conversion did not create BUY_ITEM"
+        buy_id = action.id
+        action_params = json.loads(action.parameters)
+        move_id = int(action_params["chain_id"])
+        assert action_params["object_id"] == tool_id
+        assert action_params["price"] == tool_price
+        goal_id = goal.id
+        account = session.query(Account).filter_by(
+            owner_type="character", owner_id=CHARACTER,
+        ).one()
+        account_id = account.id
+        initial_balance = account.balance
+        # Bread is now in stock too, with a lower row id and a different price.
+        bread.quantity = 1
+        # DIRECT prevents unrelated autonomous work after the goal completes.
+        character.control_mode = "DIRECT"
+        session.commit()
+
+    work_id = _seed_active(env, "WORK", started_at=100, ends_at=580)
+    _set_game_time(env, INTERRUPT_AT)
+
+    # Use the lifecycle interrupt seam directly: joining presence would take
+    # over and cancel this pre-existing goal chain before the regression runs.
+    with env.factory() as session:
+        with serialized(session):
+            character = session.get(Character, CHARACTER)
+            interrupt_active_task(
+                session, character, session.get(CharacterTask, work_id),
+                INTERRUPT_AT, settings,
+            )
+        session.commit()
+    assert _task(env, work_id).status == "cancelled"
+
+    with env.factory() as session:
+        with serialized(session):
+            move = activate(
+                session, session.get(Character, CHARACTER), INTERRUPT_AT, settings,
+            )
+            assert move is not None
+            assert move.id == move_id
+            move_end = move.ends_at
+        session.commit()
+    assert _task(env, move_id).status == "active"
+    assert _task(env, buy_id).status == "planned"
+
+    _progress(env, move_end)
+    assert _task(env, move_id).status == "completed"
+    buy = _task(env, buy_id)
+    assert buy.status == "active", buy.parameters
+    buy_end = buy.ends_at
+
+    _progress(env, buy_end)
+    assert _task(env, move_id).status == "completed"
+    assert _task(env, buy_id).status == "completed"
+
+    with env.factory() as session:
+        account = session.get(Account, account_id)
+        assert account.balance == initial_balance - tool_price
+        purchases = session.query(Transaction).filter_by(
+            from_account_id=account_id, reason="PURCHASE",
+        ).all()
+        assert [transaction.amount for transaction in purchases] == [tool_price]
+
+        bought_tool = session.get(WorldObject, tool_id)
+        assert bought_tool.owner_character_id == CHARACTER
+        assert bought_tool.object_type == "tool_kit"
+        assert bought_tool.quantity == 1
+        bread = session.get(WorldObject, bread_id)
+        assert bread.owner_character_id is None
+        assert bread.quantity == 1
+
+        goal = session.get(CharacterGoal, goal_id)
+        assert goal.status == "done"
+        assert str(goal.task_id) == str(buy_id)
+
+    buy_params = json.loads(_task(env, buy_id).parameters)
+    assert buy_params["object_id"] == tool_id
+    assert buy_params["price"] == tool_price
