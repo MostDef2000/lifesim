@@ -654,6 +654,21 @@ def complete_task(
         from app.db.models import CharacterPersonality, Location, WorldObject
         from app.inventory import create_object
 
+        # #465 review: resolve the workshop from the WORLD only — never from
+        # caller-supplied params (forged workshop_id = arbitrary keepsake
+        # location). Same lookup the validator uses.
+        workshop = (
+            session.query(Location)
+            .filter_by(world_id=character.world_id, type="workshop")
+            .order_by(Location.id)
+            .first()
+        )
+        if workshop is None:
+            fail_task(session, world_id, character, task, game_timestamp,
+                      "нет мастерской")
+            return
+        workshop_id = workshop.id
+
         rows = (
             session.query(WorldObject)
             .filter_by(
@@ -672,23 +687,15 @@ def complete_task(
         for row in rows:
             if left <= 0:
                 break
-            use = min(row.quantity, left)
-            row.quantity -= use
-            left -= use
             if row.quantity <= 0:
                 session.delete(row)
+                continue
+            use = min(row.quantity, left)
+            consume_object(
+                session, world_id, game_timestamp, row.id, use, character.id
+            )
+            left -= use
 
-        workshop_id = params.get("workshop_id")
-        if workshop_id is None:
-            workshop = (
-                session.query(Location)
-                .filter_by(world_id=world_id, type="workshop")
-                .order_by(Location.id)
-                .first()
-            )
-            workshop_id = (
-                workshop.id if workshop is not None else character.location_id
-            )
         # Quality from the canonical openness axis; neutral 50 without a row.
         personality = session.get(CharacterPersonality, character.id)
         quality = int(personality.openness) if personality is not None else 50

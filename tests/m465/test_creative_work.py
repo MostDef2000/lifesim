@@ -165,3 +165,35 @@ def test_creative_work_replay_after_completion_is_idempotent(tick_env):
             actor_id=CHARACTER,
             event_type="CREATIVE_WORK_COMPLETED",
         ).count() == 1
+
+
+def test_creative_work_ignores_forged_workshop_id(tick_env):
+    env = tick_env
+    with env.factory() as session:
+        forged_location_id = session.get(Character, CHARACTER).home_location_id
+
+    workshop_id = _seed_workshop(env)
+    _seed_wood(env, workshop_id)
+    assert forged_location_id != workshop_id
+
+    with _joined(env) as joined:
+        payload = _command(joined.epoch, "creative-forged-workshop")
+        payload["params"] = {"workshop_id": forged_location_id}
+        response = joined.client.post("/actions", json=payload)
+        assert response.status_code == 201, response.text
+        _complete(env, response.json()["task_id"])
+
+    keepsakes = _keepsakes(env)
+    assert len(keepsakes) == 1
+    keepsake = keepsakes[0]
+    assert keepsake.location_id == workshop_id
+    assert keepsake.location_id != forged_location_id
+    assert _wood_quantity(env) == 1
+    with env.factory() as session:
+        events = session.query(WorldEvent).filter_by(
+            world_id=env.world_id,
+            actor_id=CHARACTER,
+            event_type="CREATIVE_WORK_COMPLETED",
+        ).all()
+        assert len(events) == 1
+        assert json.loads(events[0].payload)["object_id"] == keepsake.id
