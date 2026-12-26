@@ -5,7 +5,7 @@ did not reach):
 
 - SERVICE_TYPE label(): treatment→лечение, purchase→покупка, unknown→raw,
   non-str→None (the same label() doctrine as the other domains);
-- TASK_FAILED renders the 10 Russian fail reasons (never the English
+- TASK_FAILED renders the 11 Russian fail reasons (never the English
   originals) — parametrized over the (english, russian) pairs, PLUS an ast
   drift guard that the pinned Russian set == the actual fail_task(...)
   string-literal reasons in lifecycle.py (a new English reason fails here);
@@ -103,10 +103,10 @@ def test_service_type_non_str_code_returns_none():
     assert label(SERVICE_TYPE, 5) is None
 
 
-# ---------- 2. TASK_FAILED renders the 10 Russian fail reasons ----------
+# ---------- 2. TASK_FAILED renders the 11 Russian fail reasons ----------
 
 # (english original, russian replacement) — pinned from the fail_task(...)
-# calls in backend/app/actions/lifecycle.py (the 10 reasons #295 localized).
+# calls in backend/app/actions/lifecycle.py (11 reasons pinned for #295/#465).
 # The ast drift guard below asserts this set == the actual fail_task reasons
 # in lifecycle.py, so a new English reason (or a changed Russian one) fails.
 FAIL_REASONS = [
@@ -120,6 +120,7 @@ FAIL_REASONS = [
     ("missing resources", "не хватает материалов"),
     ("interrupted", "прервано"),
     ("timeout", "время вышло"),
+    ("no workshop", "нет мастерской"),
 ]
 
 

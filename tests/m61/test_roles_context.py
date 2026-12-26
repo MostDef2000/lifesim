@@ -528,8 +528,9 @@ def test_single_helper_and_template_definitions():
 def test_event_count_and_fallback_untouched():
     # #61 v2 D2 added ROLE_ACQUIRED/ROLE_REVOKED; #182 adds
     # PARTNERSHIP_DECLARED; #195 adds RELATIONSHIP_FORMED — the catalog is
-    # now 45 (m2/m11/m4 pins updated deliberately; count pin only).
-    assert len(EventType) == 45
+    # now 46 (m2/m11/m4 pins updated deliberately; #465 adds
+    # CREATIVE_WORK_COMPLETED; count pin only).
+    assert len(EventType) == 46
     # Fallback path (П2) bytes untouched: templates and the trip tail stay.
     import app.api.dialogue as dialogue
 
