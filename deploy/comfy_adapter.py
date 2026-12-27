@@ -345,6 +345,33 @@ def _reference_graph_or_raise(model_key: str, prompt: str, seed: int,
     return build_kontext_graph(prompt, seed, lora, negative, reference_name)
 
 
+# #472 visual memory PR-3B: provenance headers on /generate success. The
+# adapter reports what it EFFECTIVELY ran; the PNG body is unchanged.
+WORKFLOW_VERSION = "observation-graph-v1"
+
+
+def effective_metadata(model_key: str, lora: str,
+                       has_reference: bool) -> dict:
+    """Headers describing the effective generation actually built."""
+    if has_reference:
+        effective_model = KONTEXT_UNET
+        workflow_kind = "kontext"
+    else:
+        effective_model = resolve_model(model_key)
+        workflow_kind = "txt2img"
+    lora_clean = (lora or "").strip()
+    if lora_clean and lora_clean.lower() in KNOWN_LORAS:
+        effective_lora = os.path.basename(lora_clean)
+    else:
+        effective_lora = "none"
+    return {
+        "X-Lifesim-Workflow-Version": WORKFLOW_VERSION,
+        "X-Lifesim-Effective-Model": effective_model,
+        "X-Lifesim-Effective-Lora": effective_lora,
+        "X-Lifesim-Workflow-Kind": workflow_kind,
+    }
+
+
 def generate_png(model_key: str, prompt: str, seed: int, size: str,
                  lora: str, negative: str = "",
                  reference_b64: str = "") -> bytes:
@@ -440,9 +467,18 @@ class Handler(BaseHTTPRequestHandler):
                 RuntimeError) as exc:
             self._json_error(502, f"comfy unavailable: {exc}")
             return
+        # #472 PR-3B: provenance headers (PNG body unchanged).
+        try:
+            headers = effective_metadata(
+                str(data.get("model", "")), str(data.get("lora", "")),
+                bool(reference_b64))
+        except ValueError:
+            headers = {}
         self.send_response(200)
         self.send_header("Content-Type", "image/png")
         self.send_header("Content-Length", str(len(png)))
+        for header_name, header_value in headers.items():
+            self.send_header(header_name, header_value)
         self.end_headers()
         self.wfile.write(png)
 

@@ -52,6 +52,44 @@ class FluxTransport(Protocol):
         ...
 
 
+# #472 visual memory PR-3B: adapter provenance headers. The adapter reports
+# what it EFFECTIVELY ran (resolved checkpoint / lora basename / graph kind)
+# on the /generate response; older adapters omit them (empty mapping ->
+# workflow_version "unknown", workflow_reported false upstream).
+def extract_effective_metadata(headers) -> dict:
+    """Read X-Lifesim-Workflow-* / X-Lifesim-Effective-* response headers.
+
+    Returns a small dict of non-empty strings:
+    - workflow_version  <- X-Lifesim-Workflow-Version
+    - workflow_kind     <- X-Lifesim-Workflow-Kind
+    - effective_model   <- X-Lifesim-Effective-Model
+    - lora              <- X-Lifesim-Effective-Lora (basename or "none")
+    Any other X-Lifesim-Workflow-*/Effective-* header is kept under its
+    normalized key (e.g. workflow_extra). Missing headers yield {}.
+    """
+    metadata: dict = {}
+    if headers is None:
+        return metadata
+    try:
+        items = headers.items()
+    except AttributeError:
+        return metadata
+    for name, value in items:
+        lname = str(name).lower()
+        if lname.startswith("x-lifesim-workflow-"):
+            suffix = lname[len("x-lifesim-workflow-"):]
+            key = f"workflow_{suffix.replace('-', '_')}"
+        elif lname.startswith("x-lifesim-effective-"):
+            suffix = lname[len("x-lifesim-effective-"):]
+            key = "lora" if suffix == "lora" else f"effective_{suffix.replace('-', '_')}"
+        else:
+            continue
+        text = value.strip() if isinstance(value, str) else str(value).strip()
+        if text:
+            metadata[key] = text
+    return metadata
+
+
 def _png_chunk(tag: bytes, data: bytes) -> bytes:
     crc = zlib.crc32(tag + data) & 0xFFFFFFFF
     return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
@@ -97,11 +135,20 @@ class StubFluxTransport:
     exists for the stub renderer.
     """
 
+    def generate_with_metadata(
+        self, prompt: str, seed: int, size: str, negative: str = "",
+        *, reference_b64: str | None = None,
+    ) -> tuple[bytes, dict]:
+        # #472 PR-3B seam: the stub has no adapter headers -> empty metadata.
+        return _render_placeholder_png(prompt, seed, size), {}
+
     def generate(
         self, prompt: str, seed: int, size: str, negative: str = "",
         *, reference_b64: str | None = None,
     ) -> bytes:
-        return _render_placeholder_png(prompt, seed, size)
+        body, _metadata = self.generate_with_metadata(
+            prompt, seed, size, negative, reference_b64=reference_b64)
+        return body
 
 
 def _failure_class(exc: BaseException) -> str:
@@ -148,10 +195,10 @@ class HttpFluxTransport:
     def __init__(self, config: VisualConfig):
         self._config = config
 
-    def generate(
+    def generate_with_metadata(
         self, prompt: str, seed: int, size: str, negative: str = "",
         *, reference_b64: str | None = None,
-    ) -> bytes:
+    ) -> tuple[bytes, dict]:
         import urllib.error
         import urllib.request
 
@@ -210,6 +257,10 @@ class HttpFluxTransport:
             try:
                 with response:
                     body = response.read()
+                    # #472 PR-3B: adapter provenance headers are read while
+                    # the response is still open; missing headers -> {}.
+                    metadata = extract_effective_metadata(
+                        getattr(response, "headers", None))
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 _LOGGER.error(
                     "flux response read failed (attempts=%d, class=%s)",
@@ -219,7 +270,16 @@ class HttpFluxTransport:
             # return) — a read failure must not log a recovery it never had.
             if attempt == 2:
                 _LOGGER.info("flux retry recovered (attempt 2/2)")
-            return body
+            return body, metadata
+
+    def generate(
+        self, prompt: str, seed: int, size: str, negative: str = "",
+        *, reference_b64: str | None = None,
+    ) -> bytes:
+        # Legacy contract unchanged: bytes only.
+        body, _metadata = self.generate_with_metadata(
+            prompt, seed, size, negative, reference_b64=reference_b64)
+        return body
 
 
 def build_transport(config: VisualConfig) -> FluxTransport:

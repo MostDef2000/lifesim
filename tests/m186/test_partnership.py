@@ -189,7 +189,8 @@ def test_schema_version_and_tables(world):
     # #399 adds five presence/authority tables: 48 -> 53.
     # #399 PR4 A1: presence_runtime_state (runtime generation singleton): 53 -> 54.
     # #400 W2-A: character_wishes (additive wish layer): 54 -> 55.
-    assert len(tables) == 55, f"Expected 55 tables, found {len(tables)}"
+    # #472 PR-3A: visual_observation_renders + visual_observations: 55 -> 57.
+    assert len(tables) == 57, f"Expected 57 tables, found {len(tables)}"
     assert "partnerships" in tables
     assert "character_wishes" in tables
 

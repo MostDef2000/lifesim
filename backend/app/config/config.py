@@ -250,12 +250,26 @@ class LlmConfig(BaseModel):
     # ENV-VAR NAME only (same pattern as OidcConfig.client_secret_env) —
     # the Bearer key is read at runtime, never stored in config.
     bearer_env: str = "LIFESIM_LLM_API_KEY"
+    # #472 visual memory PR-3A: observation prompt builder (Qwen/LLM) —
+    # OFF by default; no route/worker wiring in this PR.
+    visual_prompt_enabled: bool = False
+    visual_prompt_model: Optional[str] = None
+    visual_prompt_timeout_sec: int = 20
+    visual_prompt_max_per_day: int = 200
+    visual_prompt_max_per_user_per_day: int = 30
 
     @field_validator("transport")
     @classmethod
     def validate_transport(cls, value: str) -> str:
         if value not in ("stub", "ollama", "openai"):
             raise ValueError("llm transport must be stub, ollama, or openai")
+        return value
+
+    @field_validator("visual_prompt_timeout_sec")
+    @classmethod
+    def validate_visual_prompt_timeout_sec(cls, value: int) -> int:
+        if not 15 <= value <= 30:
+            raise ValueError("visual_prompt_timeout_sec must be between 15 and 30")
         return value
 
 class OidcConfig(BaseModel):
@@ -345,6 +359,19 @@ class VisualConfig(BaseModel):
     references_dir: str = "data/visual_references"
     reference_max_bytes: int = 5 * 1024 * 1024
     max_references_per_user: int = 5
+    # #472 visual memory PR-3A: observation snapshots/render cache. OFF by
+    # default (no routes/worker in PR-3A; registration comes in PR-3B).
+    observations_enabled: bool = False
+    observation_model: str = "flux"
+    observation_lora: str = ""
+    observation_image_size: str = "512x512"
+    observation_timeout_sec: int = 240
+    observation_rpm: int = 3
+    observation_max_pending: int = 16
+    observation_max_pending_per_user: int = 2
+    observation_max_bytes_per_user: int = 268435456
+    observation_max_result_bytes: int = 16777216
+    observation_claim_lease_sec: int = 600
 
 class ExternalServiceSpec(BaseModel):
     """M7 (SPEC §38): one service at an external location."""
