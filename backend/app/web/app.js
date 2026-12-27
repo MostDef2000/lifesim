@@ -80,6 +80,7 @@ let navEpoch = 0;
    focus, scene). The legacy transient composer/chat fields ride along: the
    live binding S.chatDraft keeps its m175 semantics WITHIN a session. */
 function resetGameUiContext() {
+  resetLens();
   clearCanonicalPortrait();
   mmoWeatherRead = null;
   S.weather = null;
@@ -280,7 +281,7 @@ async function api(path, opts = {}) {
   // while the GET flew) must not deauthenticate the NEW session. A CURRENT
   // flight's genuine 401 keeps the fail-closed deauth + reroute.
   const { worldBootstrap: bootstrapFlight, feedPoll: feedPollFlight,
-    taskFlight: taskPollFlight, portraitFlight, weatherBootstrap, ...fetchOpts } = opts;
+    taskFlight: taskPollFlight, portraitFlight, weatherBootstrap, lensFlight, ...fetchOpts } = opts;
   // #269: /world GETs join the pending cold-entry bootstrap flight for the
   // SAME session context (one GET during a route handoff, S17/S18); with no
   // bootstrap in flight every caller still fetches fresh (existing loader
@@ -327,7 +328,8 @@ async function api(path, opts = {}) {
         || S.user !== taskPollFlight.userRef
         || !S.character || S.character.id !== taskPollFlight.charId))
       || (portraitFlight && (!portraitFlight.required || !canonicalPortraitCurrent(portraitFlight)))
-      || (weatherBootstrap && !mmoWeatherCurrent(weatherBootstrap));
+      || (weatherBootstrap && !mmoWeatherCurrent(weatherBootstrap))
+      || (lensFlight && !lensFlightCurrent(lensFlight));
     if (!stale) {
       S.user = null;
       // #311: fail-closed — a 401 just proved this session dead, so mark it
@@ -347,7 +349,8 @@ async function api(path, opts = {}) {
     // #82 (A3): keep the whole body (422 ambiguous carries .options) —
     // .detail alone would strand the options list server-side.
     throw Object.assign(new Error(String(detail)),
-      { status: res.status, detail, data });
+      { status: res.status, detail, data,
+        ...(lensFlight ? { retryAfter: res.headers.get("Retry-After") } : {}) });
   }
   // #269: validate the world body BEFORE any publication — an empty or
   // malformed 200 is a failure (honest «н/д»), never a cached fake or a
@@ -603,6 +606,7 @@ window.addEventListener("message", async (event) => {
 });
 
 function viewAuth() {
+  resetLens();
   location.hash = "#/login";
   document.body.classList.add("landing-mode");
 
@@ -878,6 +882,7 @@ function viewCreateCharacter() {
   // screen) instead of offering a second creation. The no-character path
   // below normalizes the address to #/create — this view's own route.
   if (S.character) { location.hash = "#/profile"; return; }
+  resetLens();
   location.hash = "#/create";
   const name = el("input", { placeholder: "Имя Фамилия" });
   name.addEventListener("input", () => bumpCreatorRev());  // #316: a manual edit stales in-flight proposals
@@ -1851,6 +1856,7 @@ async function generatePortrait(container, force) {
     const blob = await fetchPortraitBlob(`/visual/assets/${r.asset.id}/file`);
     const url = URL.createObjectURL(blob);
     const img = el("img", { class: "portrait-img", src: url, alt: "Портрет" });
+    if (r.asset.id === S.canonicalPortraitId && !body.nude) tagLensAsset(img, "character", r.asset.id);
     const old = container.querySelector(".portrait-img");
     if (old) old.remove();
     container.insertBefore(img, status);
@@ -1951,8 +1957,9 @@ function portraitBlock() {
       try {
         const url = await canonicalPortraitUrl(true);
         if (url) {
-          box.insertBefore(
-            el("img", { class: "portrait-img", src: url, alt: "Портрет" }), status);
+          const img = el("img", { class: "portrait-img", src: url, alt: "Портрет" });
+          tagLensAsset(img, "character", S.canonicalPortraitId);
+          box.insertBefore(img, status);
           hasCanonical = true;
         }
       } catch (e) {
@@ -2074,8 +2081,9 @@ function fillScenePanel(box) {
   // The panel mounts ONLY a live objectURL — it never recreates one from the
   // cached blob (that is the Place stage's cache-return path).
   if (status === "ready" && scene.objectURL) {
-    h.image.replaceChildren(el("img", {
-      src: scene.objectURL, alt: sceneImageAlt(scene) }));
+    const img = el("img", { src: scene.objectURL, alt: sceneImageAlt(scene) });
+    tagLensAsset(img, "location", scene.assetId, scene.locationId);
+    h.image.replaceChildren(img);
   } else {
     h.image.replaceChildren();
   }
@@ -2577,13 +2585,429 @@ function refreshMmoConnection() {
 }
 
 function mmoTopPill() {
+  const lensButton = el("button", {
+    class: lensState.notice ? "m3-lens-slot has-notice" : "m3-lens-slot", type: "button", title: "Лупа",
+    "aria-label": lensState.notice ? "Лупа: результат осмотра" : "Лупа",
+    "aria-pressed": String(lensState.open), onclick: toggleLens },
+  svgIcon([["circle", { cx: "10.5", cy: "10.5", r: "6" }],
+    ["line", { x1: "15", y1: "15", x2: "21", y2: "21" }]]),
+  el("span", { class: "m3-lens-dot", "aria-hidden": "true" }));
   return el("div", { class: "m3-toppill" },
     el("span", { id: "m3-place" }, mmoPlaceLabel()),
     el("span", { id: "clock" }, S.world ? dayTime(S.world.game_timestamp) : clockPendingLabel()),
     el("span", { id: "weather" }, weatherLabel()),
     el("span", { id: "m3-connection", class: S.connLost ? "lost" : "",
       role: "img", "aria-label": mmoConnectionLabel(), title: mmoConnectionLabel() }),
-    el("span", { class: "m3-lens-slot", hidden: "hidden" }));
+    lensButton);
+}
+
+const lensState = { open: false, notice: false, host: null, stack: [], seq: 0,
+  bound: false, drag: null, outline: null, markLayer: null, markWrapper: null, hint: "" };
+const LENS_HINT = "Выберите место или объект. На снимке можно выделить область.";
+const LENS_HTTP_ERRORS = {
+  403: "Наблюдение недоступно этому персонажу.",
+  404: "Место или объект недоступны для осмотра.",
+  409: "Снимок ещё не готов или его нельзя повторить.",
+  422: "Не удалось осмотреть выбранную область.",
+  429: "Лимит осмотров достигнут. Попробуйте позже.",
+  503: "Сервис осмотра недоступен.",
+};
+const LENS_STALE_REASONS = {
+  target_missing: "цель исчезла", observer_moved: "персонаж переместился",
+  target_moved: "цель переместилась", appearance_changed: "внешность изменилась",
+  historical_parent: "исходный снимок устарел", scene_changed: "обстановка изменилась",
+};
+
+function tagLensAsset(img, kind, assetId, targetId = S.character?.id) {
+  if (assetId == null || targetId == null) return;
+  img.setAttribute("data-lens-asset", String(assetId));
+  img.setAttribute("data-lens-kind", kind);
+  img.setAttribute("data-lens-target", String(targetId));
+}
+
+function lensFrame() {
+  return lensState.stack[lensState.stack.length - 1];
+}
+
+function clearLensDrag() {
+  lensState.drag = null;
+  lensState.outline?.remove();
+  lensState.outline = null;
+}
+
+function resetLens() {
+  if (!lensState.host) return;
+  clearLensDrag();
+  ++lensState.seq;
+  lensState.stack = [];
+  lensState.open = lensState.notice = false;
+  lensState.hint = "";
+  renderLens();
+}
+
+function toggleLens() {
+  if (!S.user || !S.character) return;
+  if (!lensState.host) {
+    lensState.host = el("aside", { class: "m3-lens-card", "aria-label": "Лупа" });
+    document.body.append(lensState.host);
+    bindLens();
+  }
+  clearLensDrag();
+  lensState.open = !lensState.open;
+  lensState.notice = false;
+  renderLens();
+}
+
+function lensLabel(frame) {
+  const ts = frame.dto?.captured_game_ts;
+  return Number.isFinite(ts) ? `${frame.label} · ${dayTime(ts)}` : frame.label;
+}
+
+function lensMarkArea(frame) {
+  return frame?.pending || (frame?.dto?.status === "ready" && frame.dto.asset?.url)
+    ? frame.mark?.area : null;
+}
+
+function lensMarkLayer(area) {
+  const rect = area.kind === "rect";
+  const style = `left:${area.x / 100}%;top:${area.y / 100}%`
+    + (rect ? `;width:${area.w / 100}%;height:${area.h / 100}%` : "");
+  return el("div", { class: "m3-lens-overlay", "aria-hidden": "true" },
+    el("span", { class: rect ? "m3-lens-rect" : "m3-lens-point", style }));
+}
+
+function clearLensMark() {
+  lensState.markLayer?.remove();
+  const wrapper = lensState.markWrapper;
+  if (wrapper) wrapper.replaceWith(...wrapper.childNodes);
+  lensState.markLayer = lensState.markWrapper = null;
+}
+
+function lensMapKey(card) {
+  return `${location.hash}|${S.mapLod}|${card.getAttribute("data-focus-loc-id")}`;
+}
+
+function paintLensMapMark(card) {
+  if (!lensState.open || !card) return;
+  const frame = lensFrame();
+  const area = lensMarkArea(frame);
+  if (!area || frame.mark.mapKey !== lensMapKey(card)) return;
+  clearLensMark();
+  lensState.markLayer = lensMarkLayer(area);
+  card.append(lensState.markLayer);
+}
+
+function paintLensAssetMark(frame, area) {
+  const image = frame.mark.surface;
+  if (!image?.isConnected) return;
+  let wrapper = image.closest("#m3-avatar");
+  if (!wrapper) {
+    wrapper = el("div", { class: "m3-lens-image-frame" });
+    image.before(wrapper);
+    wrapper.append(image);
+    lensState.markWrapper = wrapper;
+  }
+  lensState.markLayer = lensMarkLayer(area);
+  wrapper.append(lensState.markLayer);
+}
+
+function renderLens() {
+  const { host, open, notice, stack, hint } = lensState;
+  document.body.classList.toggle("m3-lens", open);
+  const button = document.querySelector(".m3-lens-slot");
+  if (button) {
+    button.setAttribute("aria-pressed", String(open));
+    button.setAttribute("aria-label", notice ? "Лупа: результат осмотра" : "Лупа");
+    button.classList.toggle("has-notice", notice);
+  }
+  host.hidden = !open;
+  clearLensMark();
+  if (!open) { host.replaceChildren(); return; }
+  const frame = lensFrame();
+  const heading = el("h2", { tabindex: "-1" }, "Лупа");
+  const restoreFocus = host.contains(document.activeElement);
+  const kids = [heading];
+  if (stack.length > 1) {
+    kids.push(el("ol", { class: "m3-lens-crumb", "aria-label": "Цепочка снимков" },
+      stack.map(entry => el("li", entry === frame ? { "aria-current": "step" } : {}, lensLabel(entry)))),
+    el("button", { type: "button", onclick: () => {
+      ++lensState.seq;
+      lensState.stack.pop();
+      lensState.hint = "";
+      renderLens();
+    } }, "Назад"));
+  }
+  kids.push(el("p", { class: "m3-lens-hint", role: "status" }, hint || LENS_HINT));
+  const area = lensMarkArea(frame);
+  if (area) {
+    const parent = stack[stack.length - 2];
+    if (parent) {
+      kids.push(el("div", { class: "m3-lens-image-frame m3-lens-source" },
+        el("img", { class: "m3-lens-fragment", src: parent.dto.asset.url, alt: "Исходный снимок" }),
+        lensMarkLayer(area)));
+    } else if (frame.mark.mapKey) {
+      paintLensMapMark(document.querySelector("#living-map-host .map-card"));
+    } else {
+      paintLensAssetMark(frame, area);
+    }
+  }
+  if (frame) {
+    const dto = frame.dto;
+    const ready = dto?.status === "ready" && dto.asset?.url;
+    if (ready) {
+      kids.push(el("img", { class: "m3-lens-image", src: dto.asset.url, alt: lensLabel(frame) }),
+        el("p", { class: dto.is_current === false ? "m3-lens-stale" : "", role: "status" },
+          `Снимок · ${lensLabel(frame)}`,
+          dto.is_current === false ? ` · устарел: ${LENS_STALE_REASONS[dto.stale_reason] || dto.stale_reason || "причина не указана"}` : ""));
+    } else {
+      if (frame.preview) kids.push(lensPreviewNode(frame.preview));
+      else if (frame.fragment) kids.push(el("img", { class: "m3-lens-fragment",
+        src: frame.fragment, alt: "Фрагмент исходного снимка" }));
+      kids.push(el("p", { role: "status" }, frame.message));
+      if (frame.retryable) kids.push(el("button", { type: "button",
+        onclick: () => requestLensObservation(frame, true) }, "Повторить"));
+    }
+  }
+  kids.push(el("button", { type: "button", onclick: () => {
+    const image = host.querySelector(".m3-lens-image")
+      || document.querySelector('#app img[data-lens-kind="location"], #app .portrait-img[data-lens-asset]')
+      || document.querySelector("#m3-avatar img[data-lens-asset]");
+    if (image) selectLensSurface(image, { kind: "point", x: 5000, y: 5000, w: 2000, h: 2000 });
+    else showLensHint("Сначала откройте снимок или выберите место или объект.");
+  } }, "Осмотреть центр снимка"));
+  host.replaceChildren(...kids.filter(Boolean));
+  if (restoreFocus) heading.focus({ preventScroll: true });
+}
+
+function showLensHint(text) {
+  lensState.hint = text;
+  renderLens();
+}
+
+function lensPreviewNode({ url, area, ratio }) {
+  const { x, y, w, h } = area;
+  const node = el("div", { class: "m3-lens-fragment", role: "img", "aria-label": "Локальный фрагмент" });
+  node.style.backgroundImage = `url(${JSON.stringify(url)})`;
+  node.style.backgroundSize = `${1000000 / w}% ${1000000 / h}%`;
+  node.style.backgroundPosition = `${w < 10000 ? 100 * x / (10000 - w) : 0}% ${h < 10000 ? 100 * y / (10000 - h) : 0}%`;
+  node.style.aspectRatio = String(ratio * w / h);
+  return node;
+}
+
+function startLensObservation(target, label, area, view,
+  { parent, assetId, image, previewArea = area, mark } = {}) {
+  if (!lensState.open || !S.user || S.character?.id == null) return;
+  const body = { observer_character_id: String(S.character.id), target, area,
+    camera: { view, yaw: 0, pitch: 0, zoom: 1 } };
+  if (parent) body.parent_observation_id = parent.dto.id;
+  else if (assetId != null) body.source_asset_id = assetId;
+  const frame = { body, label, mark };
+  const url = image?.currentSrc || image?.src;
+  if (url && image.naturalWidth && image.naturalHeight) {
+    const { kind, x, y, w, h } = previewArea;
+    const clamp = n => Math.max(0, Math.min(8000, n - 1000));
+    frame.preview = { url, ratio: image.naturalWidth / image.naturalHeight,
+      area: kind === "point" ? { x: clamp(x), y: clamp(y), w: 2000, h: 2000 } : { x, y, w, h } };
+  }
+  lensState.stack = parent ? [...lensState.stack, frame] : [frame];
+  requestLensObservation(frame);
+}
+
+function lensFlightCurrent(flight) {
+  return lensState.seq === flight.seq && S.user === flight.user
+    && String(S.character?.id) === flight.characterId;
+}
+
+async function requestLensObservation(frame, retry = false) {
+  const flight = { seq: ++lensState.seq, user: S.user, characterId: frame.body.observer_character_id };
+  frame.dto = null;
+  frame.pending = true;
+  frame.retryable = false;
+  frame.message = "Готовим снимок…";
+  lensState.hint = "";
+  renderLens();
+  try {
+    const body = retry ? { ...frame.body, retry: true } : frame.body;
+    let response = await api("/visual/observations", { method: "POST", body, lensFlight: flight });
+    for (let attempt = 0; lensFlightCurrent(flight); attempt++) {
+      const dto = response?.observation;
+      if (!dto?.id) throw new Error("Missing observation");
+      frame.fragment = dto.fragment_url || frame.fragment;
+      if (dto.status !== "pending") {
+        frame.dto = dto;
+        if (dto.status !== "ready" || !dto.asset?.url) {
+          frame.retryable = dto.retryable === true;
+          frame.message = "Снимок недоступен." + (dto.error_code ? ` (${dto.error_code})` : "");
+        }
+        break;
+      }
+      if (attempt === 60) {
+        frame.message = "Снимок ещё не готов. Ожидание остановлено.";
+        break;
+      }
+      if (lensState.open && dto.fragment_url && !frame.preview) renderLens();
+      const nextPoll = new Promise(resolve => setTimeout(resolve, 2000));
+      await nextPoll;
+      if (!lensFlightCurrent(flight)) return;
+      response = await api(`/visual/observations/${dto.id}`, { lensFlight: flight });
+    }
+  } catch (error) {
+    if (!lensFlightCurrent(flight)) return;
+    frame.message = LENS_HTTP_ERRORS[error.status] || "Не удалось получить снимок.";
+    if (error.status === 429 && /^\d+$/.test(error.retryAfter || "")) {
+      frame.message += ` Повторный запрос через ${error.retryAfter} сек.`;
+    }
+  }
+  if (!lensFlightCurrent(flight)) return;
+  frame.pending = false;
+  // Closing the card detaches the UI; the current result can only signal via the HUD.
+  lensState.notice = !lensState.open;
+  renderLens();
+}
+
+function lensBounds(node) {
+  if (typeof node?.getBoundingClientRect !== "function") return null;
+  const box = node.getBoundingClientRect();
+  return box.width > 0 && box.height > 0 ? box : null;
+}
+
+function lensImageBounds(image, box) {
+  if (!box || !image.naturalWidth || !image.naturalHeight
+    || getComputedStyle(image).objectFit !== "cover") return box;
+  const scale = Math.max(box.width / image.naturalWidth, box.height / image.naturalHeight);
+  const width = image.naturalWidth * scale;
+  const height = image.naturalHeight * scale;
+  return { left: box.left + (box.width - width) / 2, top: box.top + (box.height - height) / 2, width, height };
+}
+
+function lensArea(start, end, box, rect) {
+  const coord = (value, offset, span) => Math.round(Math.max(0, Math.min(1, (value - offset) / span)) * 1000) * 10;
+  const x = coord(start.x, box.left, box.width);
+  const y = coord(start.y, box.top, box.height);
+  if (!rect) return { kind: "point", x, y, w: 2000, h: 2000 };
+  const x2 = coord(end.x, box.left, box.width);
+  const y2 = coord(end.y, box.top, box.height);
+  return { kind: "rect", x: Math.min(x, x2, 9990), y: Math.min(y, y2, 9990),
+    w: Math.max(10, Math.abs(x2 - x)), h: Math.max(10, Math.abs(y2 - y)) };
+}
+
+function lensNearestMarker(card, point) {
+  let closest = null, distance = 24;
+  for (const marker of card.querySelectorAll(".anchor[data-loc-id]")) {
+    const box = lensBounds(marker.querySelector(".dot") || marker);
+    if (!box) continue;
+    const d = Math.hypot(point.x - box.left - box.width / 2, point.y - box.top - box.height / 2);
+    if (d <= distance) { closest = marker; distance = d; }
+  }
+  return closest;
+}
+
+function selectLensMap(card, box, start, end, moved, marker) {
+  const base = marker ? card.querySelector(".map-base") : null;
+  const previewBox = base && lensImageBounds(base, lensBounds(base));
+  selectLensSurface(card, lensArea(start, end, box, moved),
+    { marker, previewArea: previewBox ? lensArea(start, end, previewBox, moved) : undefined });
+}
+
+function selectLensSurface(surface, area, { marker, previewArea, displayArea = area } = {}) {
+  if (surface.matches(".m3-lens-image")) {
+    const parent = lensFrame();
+    if (parent?.dto?.target) startLensObservation(parent.dto.target, `${parent.label} — деталь`,
+      area, "macro", { parent, image: surface, mark: { area: displayArea } });
+  } else if (surface.matches("img[data-lens-asset]")) {
+    startLensObservation({ kind: surface.dataset.lensKind, id: surface.dataset.lensTarget },
+      surface.dataset.lensKind === "character" ? "Портрет" : "Сцена",
+      area, "detail", { assetId: Number(surface.dataset.lensAsset), image: surface,
+        mark: { surface, area: displayArea } });
+  } else if (marker) {
+    const id = marker.dataset.locId;
+    const label = S.mapLocations.find(loc => String(loc.id) === id)?.name || "Место на карте";
+    startLensObservation({ kind: "location", id }, label, area, "scene",
+      { image: surface.querySelector(".map-base"), previewArea, mark: { mapKey: lensMapKey(surface), area } });
+  } else {
+    showLensHint("Выберите место или объект. Для области без цели сначала откройте снимок.");
+  }
+}
+
+function bindLens() {
+  if (lensState.bound) return;
+  lensState.bound = true;
+  function cancelLens(event) {
+    if (!lensState.open) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (lensState.drag) clearLensDrag();
+    else {
+      toggleLens();
+      document.querySelector(".m3-lens-slot")?.focus();
+    }
+  }
+  window.addEventListener("keydown", event => {
+    if (event.key === "Escape") cancelLens(event);
+  }, true);
+  window.addEventListener("contextmenu", cancelLens, true);
+  window.addEventListener("pointerdown", event => {
+    if (!lensState.open || lensState.drag || event.button !== 0 || !event.isPrimary) return;
+    const surface = event.target.closest?.(".m3-lens-image, img[data-lens-asset], .map-card");
+    const box = lensBounds(surface);
+    if (!box) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    lensState.drag = { surface, box, id: event.pointerId,
+      start: { x: event.clientX, y: event.clientY }, moved: false };
+  }, true);
+  function dragEnd(event, drag) {
+    drag.moved ||= Math.hypot(event.clientX - drag.start.x, event.clientY - drag.start.y) >= 5;
+    const { box } = drag;
+    return { x: Math.max(box.left, Math.min(box.left + box.width, event.clientX)),
+      y: Math.max(box.top, Math.min(box.top + box.height, event.clientY)) };
+  }
+  window.addEventListener("pointermove", event => {
+    const drag = lensState.drag;
+    if (!drag || drag.id !== event.pointerId || !drag.surface.isConnected) return;
+    const end = dragEnd(event, drag);
+    if (!drag.moved) return;
+    if (!lensState.outline) {
+      lensState.outline = el("div", { class: "m3-lens-rect", "aria-hidden": "true" });
+      document.body.append(lensState.outline);
+    }
+    Object.assign(lensState.outline.style, {
+      left: `${Math.min(drag.start.x, end.x)}px`, top: `${Math.min(drag.start.y, end.y)}px`,
+      width: `${Math.abs(drag.start.x - end.x)}px`, height: `${Math.abs(drag.start.y - end.y)}px`,
+    });
+  }, true);
+  window.addEventListener("pointerup", event => {
+    const drag = lensState.drag;
+    if (!drag || drag.id !== event.pointerId) return;
+    clearLensDrag();
+    const { surface, box, start } = drag;
+    if (!surface.isConnected) return;
+    const end = dragEnd(event, drag);
+    if (surface.matches(".map-card")) {
+      const center = drag.moved ? { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 } : start;
+      selectLensMap(surface, box, start, end, drag.moved, lensNearestMarker(surface, center));
+    } else {
+      selectLensSurface(surface, lensArea(start, end, lensImageBounds(surface, box), drag.moved),
+        { displayArea: lensArea(start, end, box, drag.moved) });
+    }
+  }, true);
+  window.addEventListener("pointercancel", event => {
+    if (lensState.drag?.id === event.pointerId) clearLensDrag();
+  }, true);
+  window.addEventListener("click", event => {
+    if (!lensState.open) return;
+    const blocked = event.target.closest?.(".map-card, #poi-card a, .m3-lens-image, img[data-lens-asset]");
+    if (!blocked) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const marker = event.detail === 0 && event.target.closest?.(".anchor[data-loc-id]");
+    const box = marker && lensBounds(marker.querySelector(".dot") || marker);
+    const mapBox = box && lensBounds(blocked);
+    if (mapBox) {
+      const point = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      selectLensMap(blocked, mapBox, point, point, false, marker);
+    }
+  }, true);
 }
 
 let mmoWeatherRead = null;
@@ -2673,6 +3097,7 @@ function loadMmoPortrait(avatar) {
     const url = await canonicalPortraitUrl();
     if (!url || !avatar.isConnected || canonicalPortrait?.url !== url) return;
     const img = el("img", { alt: "" });
+    tagLensAsset(img, "character", S.canonicalPortraitId);
     img.addEventListener("error", () => img.remove());
     img.setAttribute("src", url);
     avatar.querySelector("img")?.remove();
@@ -3657,6 +4082,7 @@ function buildLivingMap(locs, cardW, cardH) {
     ),
     el("div", { id: "map-badge", class: "map-badge hidden" }, ""),
   );
+  paintLensMapMark(mapCard);
 
   const lodButtons = [
     ["island", "Остров"],
@@ -6690,6 +7116,7 @@ function updateSceneVisual(stage, locId, locs) {
   }
   if (entry && entry.status === "ready" && entry.objectURL) {
     const img = el("img", { src: entry.objectURL, alt: sceneImageAlt(entry) });
+    tagLensAsset(img, "location", entry.assetId, entry.locationId);
     img.addEventListener("error", () => {
       // Token check #8: only the still-mounted entry for THIS place reacts
       // to a decode failure — a superseded entry is never touched. Cache
@@ -9923,6 +10350,14 @@ function invDetail(it) {
     actions.append(wear);
   }
   if (!isListed) actions.append(invSellRow(it.id));
+  const inspect = el("button", { type: "button", class: "m3-lens-inspect", onclick: () =>
+    startLensObservation({ kind: "world_object", id: it.id }, invTypeLabel(it.object_type),
+      { kind: "full", x: 0, y: 0, w: 10000, h: 10000 }, "inventory") }, "Осмотреть");
+  if (it.id == null) {
+    inspect.disabled = true;
+    inspect.title = "Осмотр недоступен: у предмета нет идентификатора";
+  }
+  actions.append(inspect);
   box.append(actions);
   return box;
 }
@@ -10260,11 +10695,13 @@ function renderAppearance(items) {
     el("h2", {}, "Портрет"), portraitStatus);
   (async () => {
     try {
+      const characterId = S.character.id;
       const asset = await api(`/visual/characters/${S.character.id}/portrait`);
       const blob = await fetchPortraitBlob(`/visual/assets/${asset.id}/file`);
-      portraitStatus.replaceChildren(
-        el("img", { class: "portrait-img appear-portrait-img",
-          src: URL.createObjectURL(blob), alt: "Портрет" }));
+      const img = el("img", { class: "portrait-img appear-portrait-img",
+        src: URL.createObjectURL(blob), alt: "Портрет" });
+      tagLensAsset(img, "character", asset.id, characterId);
+      portraitStatus.replaceChildren(img);
     } catch (e) {
       // graceful empty/error fallback — honest note, no dead image frame
       portraitStatus.textContent = S.visualDisabled

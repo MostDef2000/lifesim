@@ -4751,7 +4751,121 @@ body.m3 .topbar.m3-hud .tabs {
   background: #81daac;
 }
 #m3-connection.lost { background: var(--m3-coral); }
-.m3-lens-slot { display: none; }
+body.m3 .m3-lens-slot,
+body.m3 .m3-lens-card button {
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid var(--m3-edge);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--m3-cream);
+  font: inherit;
+}
+body.m3 .m3-lens-slot {
+  position: relative;
+  padding: 0;
+  pointer-events: auto;
+  line-height: 1;
+}
+body.m3 .m3-lens-slot svg { display: block; width: 20px; height: 20px; margin: auto; }
+body.m3 .m3-lens-slot[aria-pressed="true"] {
+  background: var(--m3-gold);
+  color: var(--m3-enamel);
+}
+body.m3 :is(.m3-lens-slot, .m3-lens-card button):focus-visible {
+  outline: 2px solid var(--m3-gold);
+  outline-offset: 3px;
+}
+body.m3 .m3-lens-dot {
+  display: none;
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--m3-gold);
+}
+body.m3 .m3-lens-slot.has-notice .m3-lens-dot { display: block; }
+body.m3 .m3-lens-card {
+  position: fixed;
+  z-index: 8;
+  inset: 84px 16px auto auto;
+  width: min(384px, calc(100vw - 32px));
+  max-height: calc(100dvh - 156px);
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--m3-edge);
+  border-radius: 16px;
+  background: var(--m3-enamel);
+  color: var(--m3-cream);
+  box-shadow: var(--m3-shadow);
+  overflow-wrap: anywhere;
+}
+body.m3 .m3-lens-card[hidden],
+body.m3.landing-mode .m3-lens-card,
+body.m3:not(.m3-lens) .m3-lens-inspect { display: none; }
+body.m3 .m3-lens-card h2 { margin: 0; font-size: 1.125rem; color: var(--m3-cream); }
+body.m3 .m3-lens-card p { margin: 8px 0; }
+body.m3 .m3-lens-card button { margin: 4px 8px 0 0; padding: 4px 12px; }
+body.m3 .m3-lens-hint, body.m3 .m3-lens-crumb { font-size: .8125rem; }
+body.m3 .m3-lens-crumb { padding-inline-start: 24px; }
+body.m3 .m3-lens-crumb li[aria-current="step"] { color: var(--m3-gold); font-weight: 600; }
+body.m3 .m3-lens-stale { color: var(--m3-gold); }
+body.m3 :is(.m3-lens-image, .m3-lens-fragment) {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  background-repeat: no-repeat;
+}
+body.m3.m3-lens :is(.map-card, .map-card .anchor, img[data-lens-asset], .m3-lens-image) {
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+body.m3 .m3-lens-rect {
+  position: fixed;
+  z-index: 10;
+  pointer-events: none;
+  border: 2px dashed var(--m3-gold);
+  background: rgba(255, 244, 216, .22);
+}
+body.m3 .m3-lens-image-frame { position: relative; }
+body.m3 .m3-lens-image-frame > img { display: block; }
+body.m3 .portrait .m3-lens-image-frame:has(> .portrait-img) { margin-block: 8px; }
+body.m3 .portrait .m3-lens-image-frame > .portrait-img { margin: 0; }
+body.m3 .appear-portrait .m3-lens-image-frame { max-width: 420px; }
+body.m3 .profile-shell .portrait .m3-lens-image-frame:has(> .portrait-img) {
+  max-width: 480px;
+  margin: 0 auto;
+}
+body.m3 .m3-lens-source { max-width: 180px; margin-block: 8px; }
+body.m3 .m3-lens-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+body.m3 .m3-lens-overlay .m3-lens-rect { position: absolute; z-index: auto; }
+body.m3 .m3-lens-point {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  transform: translate(-50%, -50%);
+  border: 2px solid var(--m3-gold);
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px var(--m3-enamel);
+}
+body.m3 .m3-lens-point::after {
+  content: "";
+  width: 4px;
+  height: 4px;
+  border-radius: inherit;
+  background: var(--m3-gold);
+}
 .m3-diag {
   left: 12px;
   bottom: 68px;
@@ -4898,8 +5012,13 @@ body.m3 .topbar.m3-hud .tabs button {
   font-size: .8125rem;
   overflow-wrap: anywhere;
 }
-body.m3 .map-attribution { bottom: 52px; }
+body.m3 .map-attribution { bottom: 44px; }
 @media (max-width: 720px) {
+  body.m3 .m3-lens-card {
+    inset: auto 8px calc(var(--m3-tabs-height, 106px) + 8px) auto;
+    width: min(384px, calc(100vw - 16px));
+    max-height: 36dvh;
+  }
   .m3-hero { left: 8px; bottom: calc(var(--m3-tabs-height, 106px) + 50px); max-width: min(75%, 18rem); }
   .m3-compass { right: 12px; bottom: calc(var(--m3-tabs-height, 106px) + 50px); }
   .m3-diag { left: 8px; bottom: calc(var(--m3-tabs-height, 106px) + 16px); max-width: calc(100% - 16px); }

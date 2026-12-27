@@ -701,7 +701,9 @@ def test_ui_legacy_pins_intact():
     # #312: the idle scene-panel instruction literal is superseded by the
     # Place stage composition (the old «Осмотреть окрестности» hint is gone).
     assert js.count('"Нажмите «Осмотреть окрестности», чтобы осмотреться."') == 0
-    assert js.count('"Осмотреть"') == 1
+    # Lens PR-5 adds the same label to the separate Inventory inspection.
+    assert js.count('onclick: () => inspectSurroundings() }, "Осмотреть"') == 1
+    assert js.count('"Осмотреть"') == 2
     assert js.count('"Открыть Scene"') == 1
     # #72: +1 — the Place screen's always-available back-to-map button (the
     # two #86 escape hatches are untouched). #303: the Place button's label
