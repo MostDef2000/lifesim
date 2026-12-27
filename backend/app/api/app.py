@@ -184,6 +184,13 @@ def create_app(
         from app.db.models import ensure_ai_request_claim_token_column
 
         ensure_ai_request_claim_token_column(session_factory.kw["bind"])
+        # #472 visual memory PR-3A: same self-heal seam for the new
+        # world_objects.visual_instance_id / appearance_version columns
+        # (PRAGMA-gated, idempotent, additive-only) — runs before any
+        # object access or consumer startup.
+        from app.db.models import ensure_world_object_visual_columns
+
+        ensure_world_object_visual_columns(session_factory.kw["bind"])
         tick_task = None
         if settings.world.live_tick_enabled:
             from app.api.ticker import start_tick_driver
@@ -205,9 +212,48 @@ def create_app(
 
             planning_consumer = start_planning_consumer(
                 settings, session_factory)
+        # #472 visual memory PR-3B: bounded off-loop observation consumer,
+        # started ONLY when observations_enabled. Independent sessions; the
+        # transport factories honor app.state test seams when present and
+        # otherwise build from the copied observation visual config.
+        observation_consumer = None
+        if settings.visual.observations_enabled:
+            from app.visual.observation_worker import (
+                observation_visual_config,
+                start_observation_consumer,
+            )
+
+            def _observation_transport_factory():
+                factory = getattr(_app.state, "flux_transport_factory", None)
+                if factory is not None:
+                    return factory()
+                from app.visual.transports import build_transport
+
+                return build_transport(
+                    observation_visual_config(settings.visual))
+
+            def _observation_llm_factory(llm_config):
+                factory = getattr(
+                    _app.state, "observation_llm_transport_factory", None)
+                if factory is not None:
+                    return factory(llm_config)
+                from app.ai.transports import build_transport as build_llm
+
+                return build_llm(llm_config)
+
+            observation_consumer = start_observation_consumer(
+                settings,
+                session_factory,
+                flux_transport_factory=_observation_transport_factory,
+                llm_transport_factory=_observation_llm_factory,
+            )
+            _app.state.observation_consumer = observation_consumer
         try:
             yield
         finally:
+            if observation_consumer is not None:
+                observation_consumer.stop()
+                _app.state.observation_consumer = None
             if planning_consumer is not None:
                 planning_consumer.stop()
             if tick_task is not None:
@@ -767,6 +813,16 @@ def create_app(
             session.query(VisualAsset).filter(
                 VisualAsset.character_id.in_(cids)
             ).delete(synchronize_session=False)
+
+            # #472 PR-3B: observation rows owned by the doomed observer
+            # characters (plus dependent descendants) and renders left with
+            # zero observations; returns fragment + orphaned render paths to
+            # unlink AFTER commit. Inside the deletion transaction.
+            from app.visual.observations import delete_observer_observations
+
+            for cid in cids:
+                orphaned_assets.extend(
+                    delete_observer_observations(session, cid))
 
             # 4) 1:1 / attribute rows of the owned characters
             session.query(CharacterProfile).filter(
@@ -4104,6 +4160,9 @@ def create_app(
     app.state.session_factory = session_factory
     app.state.current_user = current_user
     app.state.db = db
+    # #472 PR-3B: observation routes treat a missing consumer as unavailable
+    # (503); the lifespan assigns the live consumer when started.
+    app.state.observation_consumer = None
     # #398 HOLD-3: the resolved HMAC secret lived only inside this factory
     # until now. The personality draft route signs a stateless provenance
     # token with it and the PATCH verifies it. Kept in memory only — never
@@ -4514,6 +4573,12 @@ def create_app(
     from app.api.visual_routes import register_visual_routes
 
     register_visual_routes(app, settings, session_factory)
+
+    # #472 visual memory PR-3B: observation routes (gated by
+    # visual.observations_enabled; registered beside the visual routes).
+    from app.api.observation_routes import register_observation_routes
+
+    register_observation_routes(app, settings, session_factory)
 
     # 020 wave 4 (issue #316): AI character-draft endpoint — PURE (no DB
     # writes), auth-gated, per-process limits. Registered after the
