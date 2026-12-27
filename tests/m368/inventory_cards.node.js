@@ -14,7 +14,10 @@ const source = fs.readFileSync(path.join(__dirname, "../../backend/app/web/app.j
 const bounds = [
   ["function appendKids(", "/* ---------- routing"],
   ["const RETRY_HINT", "/* ---------- #306"],
+  ["function weatherLabel(", "function topbar("],
   ["function svgIcon(", "/* ---------- world view"],
+  ["function selectCurrentTask(", "/* #304: the caption formatter"],
+  ["function chatInitials(", "async function viewChat("],
   // #368 needs the wearable set too (invDetail reads it; m367 never did).
   ["const INV_WEARABLE_TYPES", "function invCategoryRu("],
   ["function invCategoryRu(", "/* ---------- #65: «Образ и одежда»"],
@@ -25,6 +28,7 @@ function extract(a, b) {
   return source.slice(start, end);
 }
 const prelude = `
+const window = {}, currentTaskId = null, latestTaskSnapshot = null;
 class Node {
   constructor(tag) { this.tagName = tag; this.nodeType = 1; this.attrs = {}; this.className = ""; this.childNodes = []; this._ev = {}; }
   append(n) { this.childNodes.push(n); }

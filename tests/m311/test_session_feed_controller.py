@@ -916,12 +916,9 @@ for (const spec of scenarios) {
   const r = await runScenarioAsync(spec.name, spec);
   out.push(r);
 }
-// #311: force exit — a scenario's app may leave the vm context's event loop
-// with pending bookkeeping that would otherwise keep the process alive (and
-// even defer the write callback). The write to a file/pipe is synchronous,
-// so the output is fully flushed before the forced exit.
-process.stdout.write(JSON.stringify(out, null, 2));
-process.exit(0);
+// #311: force exit so VM bookkeeping cannot keep the process alive.
+// Flush first: with the HUD the snapshot can span multiple pipe writes.
+process.stdout.write(JSON.stringify(out, null, 2), () => process.exit(0));
 """
 
 

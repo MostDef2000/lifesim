@@ -4703,6 +4703,231 @@ body:has(.profile-shell) .topbar .tabs button,
   outline-offset: 2px;
 }
 
+/* MMO HUD — the Reineke shared-shell canon keeps its map and content tokens. */
+body.m3 {
+  --m3-enamel: rgba(13, 38, 39, .94);
+  --m3-edge: rgba(232, 199, 137, .47);
+  --m3-cream: #fff4d8;
+  --m3-gold: #ffcf72;
+  --m3-coral: #df7052;
+  --m3-shadow: 0 6px 20px rgba(5, 19, 20, .28);
+}
+.m3-chrome { display: contents; pointer-events: none; }
+.m3-toppill, .m3-diag, .m3-hero, .m3-compass,
+body.m3 .topbar.m3-hud .tabs {
+  background: var(--m3-enamel);
+  color: var(--m3-cream);
+  border: 1px solid var(--m3-edge);
+  box-shadow: var(--m3-shadow);
+}
+.m3-chrome > :is(.m3-toppill, .m3-diag, .m3-hero, .m3-compass) {
+  position: fixed;
+  z-index: 7;
+}
+.m3-toppill {
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 12px;
+  width: max-content;
+  max-width: min(440px, calc(100% - 24px));
+  padding: 8px 16px;
+  border-radius: 24px;
+  font-size: .8125rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.m3-toppill #clock { color: var(--m3-gold); font-variant-numeric: tabular-nums; }
+.m3-toppill #weather { display: inline; white-space: normal; }
+#m3-place { font-weight: 650; }
+#m3-connection {
+  flex: 0 0 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #81daac;
+}
+#m3-connection.lost { background: var(--m3-coral); }
+.m3-lens-slot { display: none; }
+.m3-diag {
+  left: 12px;
+  bottom: 68px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font: .6875rem/1.35 ui-monospace, monospace;
+  overflow-wrap: anywhere;
+}
+.m3-hero {
+  left: 12px;
+  bottom: 108px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 18rem;
+  padding: 8px 12px;
+  border-radius: 14px;
+  font-size: .8125rem;
+  overflow-wrap: anywhere;
+}
+#m3-avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--m3-edge);
+  background: #245051;
+  color: var(--m3-gold);
+  font-weight: 700;
+}
+#m3-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.m3-hero-meta { min-width: 0; }
+.m3-hero-meta > strong, #m3-activity { display: block; }
+.m3-hero-meta > strong { color: var(--m3-gold); }
+#m3-vitals { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.m3-vital { font-size: .6875rem; font-variant-numeric: tabular-nums; }
+.m3-vital > span {
+  display: block;
+  height: 4px;
+  border-radius: 4px;
+  background: rgba(255, 244, 216, .22);
+  overflow: hidden;
+}
+.m3-vital i { display: block; height: 100%; background: var(--m3-coral); }
+.m3-vital + .m3-vital i { background: var(--m3-gold); }
+.m3-compass {
+  right: 20px;
+  bottom: 88px;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  color: var(--m3-gold);
+  font-size: .6875rem;
+  line-height: 1;
+}
+.m3-needle {
+  width: 12px;
+  height: 18px;
+  background: linear-gradient(var(--m3-coral) 50%, var(--m3-gold) 50%);
+  clip-path: polygon(50% 0, 100% 58%, 50% 100%, 0 58%);
+}
+.world-shell:has(> .m3-chrome) .welcome-card { top: 68px; }
+.world-shell .m3-toppill { max-width: min(440px, 48%); }
+.world-shell .m3-world-mirror, .world-shell .world-chip:has(.m3-world-mirror) { display: none; }
+.world-shell .world-now-task-host { min-width: 0; }
+.world-shell .world-now-task-host > span,
+.world-shell .world-now-task > span {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.world-shell .world-now-state { display: block; }
+.world-shell .world-now-task { display: flex; }
+.world-shell .world-now-status { flex: 0 1 auto; max-width: 70%; }
+.world-shell .world-panel-expand {
+  flex: 0 0 auto;
+  align-items: center;
+  min-height: 44px;
+  min-width: 44px;
+  background: var(--m3-cream);
+  color: var(--w-text);
+  border-color: var(--w-warm-line);
+}
+.world-shell .world-panel-expand:hover,
+.world-shell .world-panel-expand:focus-visible { border-color: var(--w-accent); }
+body.m3 #app:has(.topbar.m3-hud > .m3-chrome),
+.ctx-topbar:has(> .m3-chrome),
+.inventory-shell-scroll:has(> .m3-chrome),
+.appear-shell-scroll:has(> .m3-chrome) {
+  padding-top: calc(var(--m3-pill-height, 48px) + 28px);
+}
+.ctx-topbar .m3-toppill #weather { display: inline; }
+
+body.m3 .world-pill {
+  background: var(--m3-enamel);
+  box-shadow: inset 0 0 0 1px var(--m3-edge), var(--m3-shadow);
+}
+body.m3 .world-pill a { color: var(--m3-cream); }
+body.m3 .world-pill a:hover, body.m3 .topbar.m3-hud .tabs button:hover {
+  background: rgba(255, 244, 216, .12);
+  color: var(--m3-cream);
+}
+body.m3 .world-pill a.active, body.m3 .topbar.m3-hud .tabs button.active {
+  color: var(--m3-gold);
+  background: rgba(255, 207, 114, .14);
+}
+body.m3 .world-pill a:focus-visible, body.m3 .topbar.m3-hud .tabs button:focus-visible {
+  outline: 2px solid var(--m3-gold);
+  outline-offset: -2px;
+}
+body.m3 #app:has(.topbar.m3-hud) {
+  --m3-tabs-bottom: 16px;
+  padding-bottom: calc(var(--m3-tabs-height, 60px) + var(--m3-tabs-bottom) + 32px);
+}
+body.m3 .topbar.m3-hud .tabs {
+  position: fixed;
+  left: 50%;
+  bottom: var(--m3-tabs-bottom, 16px);
+  transform: translateX(-50%);
+  z-index: 9;
+  justify-content: center;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 7px 9px;
+  border-radius: 20px;
+}
+body.m3 .topbar.m3-hud .tabs button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--m3-cream);
+  font-size: .8125rem;
+  overflow-wrap: anywhere;
+}
+body.m3 .map-attribution { bottom: 52px; }
+@media (max-width: 720px) {
+  .m3-hero { left: 8px; bottom: calc(var(--m3-tabs-height, 106px) + 50px); max-width: min(75%, 18rem); }
+  .m3-compass { right: 12px; bottom: calc(var(--m3-tabs-height, 106px) + 50px); }
+  .m3-diag { left: 8px; bottom: calc(var(--m3-tabs-height, 106px) + 16px); max-width: calc(100% - 16px); }
+  #app:has(.m3-chrome) .m3-toppill { padding: 4px 8px; }
+  .world-shell .m3-toppill {
+    top: calc(var(--m3-panel-end, 148px) + 9px);
+    max-width: calc(100% - 16px);
+  }
+  .world-shell:has(> .m3-chrome) .welcome-card { top: 12px; }
+  /* LOD starts at bottom:220px; reserve its full toolbar height and a gap. */
+  .world-shell .m3-hero { bottom: 290px; }
+  /* Between OSM attribution (120px) and Inspect (178px). */
+  body.m3 .map-attribution { bottom: calc(120px + env(safe-area-inset-bottom, 0px)); }
+  .world-shell .m3-diag { bottom: calc(144px + env(safe-area-inset-bottom, 0px)); }
+  .world-shell .world-inspect { bottom: 178px; }
+  .world-shell .m3-compass { bottom: 326px; right: 12px; }
+  body.m3 #app:has(.topbar.m3-hud) { --m3-tabs-bottom: 8px; }
+  body.m3 .topbar.m3-hud .tabs {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 1px;
+    width: calc(100vw - 16px);
+    max-width: none;
+    padding: 5px 6px calc(5px + env(safe-area-inset-bottom, 0px));
+  }
+  body.m3 .topbar.m3-hud .tabs button { padding-inline: 2px; }
+}
+
 /* #175: connection banner — persistent offline signal driven by consecutive
    pollEvents failures (WS close is routine on navigation, never drives it).
    Warm-warn family on the dark panel bg; fixed top-center, below nothing —

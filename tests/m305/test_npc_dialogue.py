@@ -887,10 +887,14 @@ const SHIM = `
       e => (e.opts.method || "GET").toUpperCase() === "GET"
         && e.url.indexOf("/dialogue/") === 0
         && e.url.indexOf("/message") < 0).length;
-    const portraitRequestCount = __net.log.filter(
+    // The persistent player HUD can read its own canonical portrait.
+    // Every other character portrait URL (including an empty id) is still
+    // subject to the dialogue recipient gate.
+    const npcPortraitRequestCount = __net.log.filter(
       e => (e.opts.method || "GET").toUpperCase() === "GET"
         && e.url.indexOf("/visual/characters/") === 0
-        && e.url.slice(-9) === "/portrait").length;
+        && e.url.slice(-9) === "/portrait"
+        && e.url !== "/visual/characters/" + S.character?.id + "/portrait").length;
     const scenePostCount = __net.log.filter(
       e => (e.opts.method || "GET").toUpperCase() === "POST"
         && e.url === "/visual/scenes").length;
@@ -999,7 +1003,7 @@ const SHIM = `
       dialogueMessageCount: dialogueMessageCount,
       dialoguePostCount: dialoguePostCount,
       historyGetCount: historyGetCount,
-      portraitRequestCount: portraitRequestCount,
+      npcPortraitRequestCount: npcPortraitRequestCount,
       scenePostCount: scenePostCount,
     };
   }
@@ -2089,10 +2093,10 @@ def test_11_initials(results):
     assert p2["visualFallbackPresent"] is True, (
         f"the visual fallback text must be preserved, "
         f"got {p2['visualFallbackPresent']!r}")
-    # phase 3: empty selection → zero portrait requests
-    assert p3["portraitRequestCount"] == 0, (
-        f"an empty selection must make ZERO portrait requests, "
-        f"got {p3['portraitRequestCount']}")
+    # phase 3: empty selection → zero recipient portrait requests
+    assert p3["npcPortraitRequestCount"] == 0, (
+        f"an empty selection must make ZERO recipient portrait requests, "
+        f"got {p3['npcPortraitRequestCount']}")
     _no_unhandled(results, "INITIALS")
 
 
