@@ -38,7 +38,8 @@ def run_pipeline(seed, days, population, social, org, llm, db_path=":memory:"):
     settings = load_config("config/default.yaml")
     settings.social.enabled = social
     settings.org.enabled = org
-    settings.llm = settings.llm.model_copy(update={"enabled": llm})
+    settings.llm = settings.llm.model_copy(
+        update={"enabled": llm, "transport": "stub"})
     settings.persistence.db_path = db_path
     settings.world.initial_population = population
 
@@ -232,7 +233,8 @@ def test_ae6_budget_sensitivity():
     settings = load_config("config/default.yaml")
     settings.social.enabled = True
     settings.org.enabled = True
-    settings.llm = settings.llm.model_copy(update={"enabled": True})
+    settings.llm = settings.llm.model_copy(
+        update={"enabled": True, "transport": "stub"})
     settings.llm.budgets = settings.llm.budgets.model_copy(
         update={"max_per_day": 1})
     settings.persistence.db_path = ":memory:"

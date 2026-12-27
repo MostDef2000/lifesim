@@ -69,7 +69,8 @@ def setup_module(module):
 
 
 def make_settings(tmp_path, llm_enabled=False):
-    llm = SETTINGS.llm.model_copy(update={"enabled": llm_enabled})
+    llm = SETTINGS.llm.model_copy(
+        update={"enabled": llm_enabled, "transport": "stub"})
     social = SETTINGS.social.model_copy(update={"enabled": True})
     return SETTINGS.model_copy(update={
         "persistence": SETTINGS.persistence.model_copy(

@@ -94,11 +94,12 @@ def setup_module(module):
 
 def make_settings(tmp_path):
     # social.enabled=True: org membership rows are seeded by seed_social
-    # (authoritative source for org roles). llm.enabled=True with the stub
-    # transport (build_transport default) — llm_reply's prompt path runs,
-    # deterministically, no network.
+    # (authoritative source for org roles). llm.enabled=True with an explicit
+    # stub transport pin — llm_reply's prompt path runs deterministically,
+    # no network.
     social = SETTINGS.social.model_copy(update={"enabled": True})
-    llm = SETTINGS.llm.model_copy(update={"enabled": True})
+    llm = SETTINGS.llm.model_copy(
+        update={"enabled": True, "transport": "stub"})
     return SETTINGS.model_copy(update={
         "persistence": SETTINGS.persistence.model_copy(
             update={"db_path": str(tmp_path / "w.db")}

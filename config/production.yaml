@@ -240,10 +240,11 @@ org:
 
 llm:
   enabled: true
-  transport: ollama
-  base_url: http://localhost:11434
-  model_tier1: dolphin3:8b
-  model_tier2: qwen3:14b
+  transport: openai
+  base_url: https://llm.mostdef.ru/v1
+  model_tier1: qwen4-35b-a3b
+  model_tier2: qwen4-35b-a3b
+  bearer_env: LIFESIM_LLM_API_KEY
   timeout_sec: 120
   retry: 1
   budgets:

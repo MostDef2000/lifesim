@@ -238,7 +238,7 @@ class AiMemoryConfig(BaseModel):
 
 class LlmConfig(BaseModel):
     enabled: bool = False
-    transport: str = "stub"  # stub | ollama
+    transport: str = "stub"  # stub | ollama | openai
     min_confidence: float = 0.3
     base_url: str = "http://localhost:11434"
     model_tier1: str = "qwen3:4b"
@@ -247,12 +247,15 @@ class LlmConfig(BaseModel):
     timeout_sec: int = 30
     retry: int = 1
     memory: AiMemoryConfig = Field(default_factory=AiMemoryConfig)
+    # ENV-VAR NAME only (same pattern as OidcConfig.client_secret_env) —
+    # the Bearer key is read at runtime, never stored in config.
+    bearer_env: str = "LIFESIM_LLM_API_KEY"
 
     @field_validator("transport")
     @classmethod
     def validate_transport(cls, value: str) -> str:
-        if value not in ("stub", "ollama"):
-            raise ValueError("llm transport must be stub or ollama")
+        if value not in ("stub", "ollama", "openai"):
+            raise ValueError("llm transport must be stub, ollama, or openai")
         return value
 
 class OidcConfig(BaseModel):

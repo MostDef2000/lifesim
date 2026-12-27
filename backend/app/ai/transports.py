@@ -2,6 +2,7 @@
 and an Ollama chat-endpoint transport. No new dependencies.
 """
 import json
+import os
 import urllib.request
 from typing import List, Optional, Protocol
 
@@ -172,6 +173,58 @@ class OllamaTransport:
         return content
 
 
+class OpenAITransport:
+    """OpenAI-compatible /chat/completions endpoint (Bearer auth).
+
+    The bearer token is read at call time from the env var named by
+    ``bearer_env`` — the value never lives in config or code.
+    """
+
+    def __init__(self, base_url: str, model: str, timeout_sec: int = 30,
+                 bearer_env: str = "LIFESIM_LLM_API_KEY"):
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.timeout_sec = timeout_sec
+        self.bearer_env = bearer_env
+
+    def complete(
+        self, prompt: str, schema_hint: str, *, max_chars: int | None = None,
+    ) -> str:
+        bearer = os.environ.get(self.bearer_env, "")
+        if not bearer:
+            raise ValueError(
+                f"openai: missing API key env var {self.bearer_env}")
+        payload = json.dumps({
+            "model": self.model,
+            "messages": [
+                {"role": "system",
+                 "content": f"Reply with strict JSON matching: {schema_hint}"},
+                {"role": "user", "content": prompt},
+            ],
+            "response_format": {"type": "json_object"},
+            "stream": False,
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}/chat/completions", data=payload,
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {bearer}"},
+            method="POST")
+        with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        choices = body.get("choices")
+        content = None
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            message = choices[0].get("message")
+            if isinstance(message, dict):
+                content = message.get("content")
+        if not isinstance(content, str) or not content:
+            raise ValueError("openai: empty response content")
+        if max_chars is not None and len(content) > max_chars:
+            raise ValueError(
+                f"openai: response exceeds {max_chars} chars")
+        return content
+
+
 def build_transport(llm_config) -> LlmTransport:
     """Accepts the LlmConfig sub-object (settings.llm).
 
@@ -189,10 +242,14 @@ def build_transport(llm_config) -> LlmTransport:
         # runs are deterministic and network-free — never falls through
         # to the ollama branch above.
         return StubTransport()
+    if llm_config.enabled and llm_config.transport == "openai":
+        return OpenAITransport(
+            llm_config.base_url, llm_config.model_tier2,
+            llm_config.timeout_sec, llm_config.bearer_env)
     if llm_config.enabled:
         raise ValueError(
             f"unknown llm transport: {llm_config.transport}; "
-            "valid values: stub, ollama")
+            "valid values: stub, ollama, openai")
     return StubTransport()
 
 

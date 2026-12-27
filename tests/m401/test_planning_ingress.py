@@ -114,7 +114,8 @@ def _settings(default_settings, tmp_path):
             "db_path": str(tmp_path / "planning.db"),
             "snapshot_dir": str(tmp_path / "snapshots"),
         }),
-        "llm": default_settings.llm.model_copy(update={"enabled": True}),
+        "llm": default_settings.llm.model_copy(
+            update={"enabled": True, "transport": "stub"}),
     })
 
 
