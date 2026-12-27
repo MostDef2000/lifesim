@@ -333,7 +333,9 @@ def test_ui_travel_bar_pins_without_damaging_existing_pins():
     # A3 additions — pin exactly what this slice implements.
     assert js.count('"Идти"') == 1
     assert js.count("/travel/plan") == 1
-    assert js.count('"Осмотреть"') == 1
+    # Lens PR-5 adds the same label to the separate Inventory inspection.
+    assert js.count('onclick: () => inspectSurroundings() }, "Осмотреть"') == 1
+    assert js.count('"Осмотреть"') == 2
     # #86 (A4) supersedes the A3 placeholder: the locationView «Осмотреть»
     # button now runs the real inspect action (inspectSurroundings), so the
     # placeholder toast string is gone — pin updated 1 → 0 by A4.

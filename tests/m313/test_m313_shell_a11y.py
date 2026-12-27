@@ -184,8 +184,10 @@ def test_mobile_pill_has_explicit_width():
 
 
 def test_aria_current_page_single_construction_site():
-    n = APP_JS.count("aria-current")
-    assert n == 1, f"expected exactly one aria-current site, found {n}"
+    assert APP_JS.count('"aria-current": "page"') == 1
+    # Lens PR-5 marks the active breadcrumb step, not a second current page.
+    assert APP_JS.count('"aria-current": "step"') == 1
+    assert APP_JS.count("aria-current") == 2
 
 
 def test_aria_current_page_rides_the_pill_anchor():

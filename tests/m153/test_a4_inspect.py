@@ -332,7 +332,9 @@ def test_ui_scene_state_pins_without_damaging_existing_pins():
     # lookup — census 2 → 3, intent unchanged.
     assert js.count('document.getElementById("scene-view")') == 3
     assert js.count('"Осмотреть окрестности"') == 1
-    assert js.count('"Осмотреть"') == 1
+    # Lens PR-5 adds the same label to the separate Inventory inspection.
+    assert js.count('onclick: () => inspectSurroundings() }, "Осмотреть"') == 1
+    assert js.count('"Осмотреть"') == 2
     assert js.count('"Открыть Scene"') == 1
     # m150: first 880px/520px media blocks byte-exact.
     grid_media = css.split("@media (max-width: 880px) {", 1)[1].split("\n}", 1)[0]
