@@ -16,7 +16,7 @@ def test_visual_and_llm_config_defaults():
     assert visual.observation_max_pending_per_user == 2
     assert visual.observation_max_bytes_per_user == 268435456
     assert visual.observation_max_result_bytes == 16777216
-    assert visual.observation_claim_lease_sec == 600
+    assert visual.observation_claim_window_sec == 600
 
     llm = LlmConfig()
     assert llm.visual_prompt_enabled is False

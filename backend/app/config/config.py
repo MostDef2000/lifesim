@@ -371,7 +371,7 @@ class VisualConfig(BaseModel):
     observation_max_pending_per_user: int = 2
     observation_max_bytes_per_user: int = 268435456
     observation_max_result_bytes: int = 16777216
-    observation_claim_lease_sec: int = 600
+    observation_claim_window_sec: int = 600
 
 class ExternalServiceSpec(BaseModel):
     """M7 (SPEC §38): one service at an external location."""

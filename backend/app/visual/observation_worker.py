@@ -6,7 +6,7 @@ step, never called from the tick loop. The worker writes ONLY the
 observation subsystem (visual_observation_renders / visual_observations
 files) — never simulation state, never a public WorldEvent.
 
-Loop: claim pending render with a lease -> release the transaction ->
+Loop: claim pending render with a claim window -> release the transaction ->
 resolve prompt (frozen on retry, else template/optional Qwen with budget
 reservation) -> prepare reference (parent crop > source crop > target
 canonical ref > none) -> FLUX via transports -> validate PNG -> atomic
@@ -56,7 +56,7 @@ OBSERVATION_CONSUMER_POLL_SECONDS = 2.0
 
 # PR-3B extends the 3A render error vocabulary with two worker-only terminal
 # codes (reference_missing: a required reference file was unreadable;
-# interrupted: startup recovery of a lease-expired claim). observations.py is
+# interrupted: startup recovery of a claim-window-expired claim). observations.py is
 # outside this PR's allowed paths, so the worker keeps the closed extended
 # enum locally and writes those two codes through its own claim-fenced CAS
 # helper; the 3A service still validates its original RENDER_ERROR_CODES.
@@ -358,8 +358,9 @@ class ObservationConsumer:
                 OBSERVATION_WAKE.wait(timeout=OBSERVATION_CONSUMER_POLL_SECONDS)
 
     def _recover_interrupted_claims(self) -> None:
-        lease = int(self._settings.visual.observation_claim_lease_sec)
-        cutoff = _now_utc() - timedelta(seconds=lease)
+        claim_window = int(
+            self._settings.visual.observation_claim_window_sec)
+        cutoff = _now_utc() - timedelta(seconds=claim_window)
         with self._session_factory() as session:
             rows = (
                 session.query(VisualObservationRender)
@@ -379,9 +380,10 @@ class ObservationConsumer:
                 )
 
     def _claim_next(self) -> tuple[int, str] | None:
-        lease = int(self._settings.visual.observation_claim_lease_sec)
+        claim_window = int(
+            self._settings.visual.observation_claim_window_sec)
         with self._session_factory() as session:
-            cutoff = _now_utc() - timedelta(seconds=lease)
+            cutoff = _now_utc() - timedelta(seconds=claim_window)
             row = (
                 session.query(VisualObservationRender.id)
                 .filter(
@@ -399,7 +401,7 @@ class ObservationConsumer:
             if row is None:
                 return None
             render_id = int(row[0])
-            token = claim_render(session, render_id, lease)
+            token = claim_render(session, render_id, claim_window)
             if not token:
                 return None
             return render_id, token

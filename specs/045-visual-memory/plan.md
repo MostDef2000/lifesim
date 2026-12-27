@@ -7,7 +7,7 @@
 - **До PR-3:** визуальная подсистема M6 имеет `VisualAsset`, `AssetStore`, транспорт `FluxTransport`/`StubFluxTransport`/`HttpFluxTransport`, descriptor портретов/сцен и роуты `app/api/visual_routes.py`. В PR-3 эти файлы только расширены аддитивно: `store.py` получил observation-хелперы, `transports.py` — `generate_with_metadata`/`extract_effective_metadata` (legacy `generate` сохранён), `deploy/comfy_adapter.py` — provenance-заголовки (PNG-тело не меняется).
 - **Новые модули PR-3:** `observation_snapshot.py` (снимок/хеши/видимость), `observations.py` (резервирование, claim/finalize/fail/unavailable, staleness, deletion), `observation_worker.py` (off-loop consumer), `observation_prompt.py` (шаблон + опциональный Qwen-бюджет), `observation_routes.py` (5 роутов под флагом).
 - **Схема:** в `models.py` добавлены `VisualObservationRender`, `VisualObservation`, колонки `WorldObject.visual_instance_id`/`appearance_version`, partial unique-index и `ensure_world_object_visual_columns`. `SchemaMeta` остаётся `0.15.0`; счётчик таблиц `55 → 57` (пины обновлены).
-- **Конфиг:** `VisualConfig` — `observations_enabled` (False), `observation_model` ("flux"), `observation_lora` (""), `observation_image_size` ("512x512"), `observation_timeout_sec` (240), `observation_rpm` (3), `observation_max_pending` (16), `observation_max_pending_per_user` (2), `observation_max_bytes_per_user` (268435456), `observation_max_result_bytes` (16777216), `observation_claim_lease_sec` (600). `LlmConfig` — `visual_prompt_enabled` (False), `visual_prompt_model` (None), `visual_prompt_timeout_sec` (20, validator 15..30), `visual_prompt_max_per_day` (200), `visual_prompt_max_per_user_per_day` (30).
+- **Конфиг:** `VisualConfig` — `observations_enabled` (False), `observation_model` ("flux"), `observation_lora` (""), `observation_image_size` ("512x512"), `observation_timeout_sec` (240), `observation_rpm` (3), `observation_max_pending` (16), `observation_max_pending_per_user` (2), `observation_max_bytes_per_user` (268435456), `observation_max_result_bytes` (16777216), `observation_claim_window_sec` (600). `LlmConfig` — `visual_prompt_enabled` (False), `visual_prompt_model` (None), `visual_prompt_timeout_sec` (20, validator 15..30), `visual_prompt_max_per_day` (200), `visual_prompt_max_per_user_per_day` (30).
 - **Wiring:** `create_app` регистрирует observation-роуты рядом с visual-роутами; lifespan поднимает `ObservationConsumer` только при `observations_enabled` и останавливает на shutdown; `app.state.observation_consumer` = `None` до старта (роуты отдают 503, если consumer недоступен). Account deletion (`_delete_user_cascade`) вызывает `delete_observer_observations` для каждого удаляемого персонажа внутри транзакции и unlink'ает возвращённые пути после коммита.
 - **Наблюдаемая проверка кода:** `uv run pytest -q tests/visual_memory` → **59 passed**; `+ tests/db/test_bootstrap.py tests/m186/test_partnership.py` → **77 passed**; `git diff --check` → clean. Targeted ruff по PR-3 файлам → **7 ошибок только в `tests/visual_memory/test_api_integration.py`** (см. §8).
 
@@ -38,7 +38,7 @@
 ### 2.3 Сервис (`observations.py`)
 
 - `reserve_observation(session, snapshot_bundle, observer)` — валидирует bundle (обязательные поля, world/observer match, dedupe 64, target kind, int `captured_game_ts`), захватывает stripe-lock, ищет существующую observation `(world, observer, dedupe)` → возвращает её и render с `reused=True`; иначе ищет render `(world, scope, dedupe)` или создаёт `pending` (nested savepoint + обработка `IntegrityError`), затем создаёт observation (nested savepoint + конфликт → перечитать победителя). Коммитит; возвращает `(observation, render, reused)`.
-- `claim_render(session, render_id, lease_sec)` — условный UPDATE только `pending` с отсутствующим/просроченным claim; uuid-токен; увеличивает `attempt` при перехвате существующего claim; коммит; возвращает токен или `None`.
+- `claim_render(session, render_id, claim_window_sec)` — условный UPDATE только `pending` с отсутствующим/просроченным claim; uuid-токен; увеличивает `attempt` при перехвате существующего claim; коммит; возвращает токен или `None`.
 - `finalize_render(session, render_id, claim_token, storage_path, content_sha256, size_bytes, provenance_patch=None)` — валидирует аргументы; требует совпадения `claim_token` и `status == pending`; CAS-update в `ready` с merged provenance, очисткой claim и `completed_at`; иначе rollback + `False`.
 - `fail_render` / `mark_unavailable` — те же CAS-правила; закрытые enum'ы (`RENDER_ERROR_CODES` для 3A; worker расширяет локально `WORKER_ERROR_CODES`); `mark_unavailable` принимает опциональный `claim_token` (без токена — любой pending).
 - `compute_staleness(session, observation)` — если `stale_at` уже стоит, возвращает сохранённые значения; иначе `_find_stale_reason` по таблице приоритетов (см. `spec.md` R4), при причине коммитит `stale_at` (naive UTC) + `stale_reason`; возвращает `(is_current, stale_reason, stale_at)`.
@@ -64,7 +64,7 @@
 
 - `ObservationConsumer(settings, session_factory, *, flux_transport_factory=None, llm_transport_factory=None)`: daemon-thread `vl1-observation-consumer`; `start()`; `stop(timeout=10)` ставит stop и wake и join'ит.
 - `_run`: стартовая `_recover_interrupted_claims()` (просроченные claim'ы → `unavailable`/`interrupted`), далее цикл: clear wake → `_step()` → при простое `OBSERVATION_WAKE.wait(2.0)`. Исключение шага логируется и цикл продолжается. `wake_observation_consumer()` ставит `OBSERVATION_WAKE`.
-- `_claim_next`: выбирает самый ранний `pending` без live-claim в `world_id`, вызывает `claim_render` с lease `observation_claim_lease_sec`.
+- `_claim_next`: выбирает самый ранний `pending` без live-claim в `world_id`, вызывает `claim_render` с claim window `observation_claim_window_sec`.
 - `_process_claimed`:
   1. Читает render в короткой сессии; проверяет `status=pending` и `claim_token`; забирает snapshot/provenance/world_id/dedupe/visible_hash. seed — из provenance или `seed_from_dedupe`.
   2. Промпт: если в provenance уже есть замороженный `prompt` — использует его, `negative`, source, model (retry не вызывает Qwen); иначе `reserve_prompt_attempt` (под claim; коммит до сети) → `run_prompt` (шаблон или Qwen).
@@ -100,7 +100,7 @@
 
 ### 2.9 Config fields
 
-- `VisualConfig` (все с дефолтами, см. §1): `observations_enabled=False`, `observation_model="flux"`, `observation_lora=""`, `observation_image_size="512x512"`, `observation_timeout_sec=240`, `observation_rpm=3`, `observation_max_pending=16`, `observation_max_pending_per_user=2`, `observation_max_bytes_per_user=268435456`, `observation_max_result_bytes=16777216`, `observation_claim_lease_sec=600`.
+- `VisualConfig` (все с дефолтами, см. §1): `observations_enabled=False`, `observation_model="flux"`, `observation_lora=""`, `observation_image_size="512x512"`, `observation_timeout_sec=240`, `observation_rpm=3`, `observation_max_pending=16`, `observation_max_pending_per_user=2`, `observation_max_bytes_per_user=268435456`, `observation_max_result_bytes=16777216`, `observation_claim_window_sec=600`.
 - `LlmConfig`: `visual_prompt_enabled=False`, `visual_prompt_model=None`, `visual_prompt_timeout_sec=20` (validator: 15..30), `visual_prompt_max_per_day=200`, `visual_prompt_max_per_user_per_day=30`.
 - `config/default.yaml` не включает флаги (проверено `test_visual_config.py::test_visual_and_llm_config_defaults`).
 
@@ -143,7 +143,7 @@
 | Устаревший claim перезаписывает результат | Средняя | Высокий | Claim-token CAS в claim/finalize/fail/unavailable; тесты claim expiry, stale token |
 | Сеть держит DB-транзакцию / блокирует tick | Средняя | Высокий | Off-loop daemon-thread, отдельные сессии, резервирование бюджета до сети, no open tx across FLUX |
 | Qwen расходует бюджет без ограничений / повторно на retry | Средняя | Средний | `visual_prompt_enabled` AND `llm.enabled`, UTC-дневные лимиты global+user, `prompt_attempted_at` под claim, freeze prompt в provenance |
-| Зависший или упавший generator оставляет pending навсегда | Средняя | Средний | Claim lease + startup recovery `interrupted`, transport error → failed, retry route; лимиты pending |
+| Зависший или упавший generator оставляет pending навсегда | Средняя | Средний | Claim window + startup recovery `interrupted`, transport error → failed, retry route; лимиты pending |
 | Pre-#472 БД без visual-колонок | Средняя | Высокий | `ensure_world_object_visual_columns` реализован/протестирован, но **не подключён** в lifespan — см. §8; флаг OFF по умолчанию |
 | Файлы-сироты при удалении аккаунта/финализации | Низкая | Средний | `delete_observer_observations` + unlink после коммита; при проигранном CAS файл удаляется |
 | Path traversal в именах файлов | Низкая | Высокий | uuid4-токен regex + `_resolve` guard; тесты store через интеграцию |
