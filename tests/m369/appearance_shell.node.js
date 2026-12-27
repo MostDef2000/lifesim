@@ -12,6 +12,8 @@ const bounds = [
   ["function svgIcon(", "/* ---------- world view"],
   ["function gameSectionNav(", "/* #289: the world panel chip"],
   ["function weatherLabel(", "// #313: compact contextual header"],
+  ["function selectCurrentTask(", "/* #304: the caption formatter"],
+  ["function chatInitials(", "async function viewChat("],
   ["function inventoryContextText(", "function refreshInventoryContext("],
   ["/* ---------- #65:", "/* ---------- #173"],
 ];
@@ -22,6 +24,7 @@ function extract(a, b) {
   return source.slice(start, end);
 }
 const prelude = `
+const window = {}, currentTaskId = null, latestTaskSnapshot = null;
 class Node {
   constructor(tag) {
     this.tagName = tag; this.nodeType = 1; this.attrs = {}; this.className = "";
@@ -97,7 +100,6 @@ function api(p, opts = {}) {
 function toast(msg) { toasts.push(String(msg)); }
 function clockPendingLabel() { return "…"; }
 function placeTaskHostNode() { return el("span", { class: "muted" }, "Данные о делах недоступны"); }
-function worldWeatherChipText() { return S.weather && S.weather.enabled ? " · " + S.weather.description : ""; }
 async function wearToggle() { await viewAppearance(); }
 async function fetchPortraitBlob() { return {}; }
 const URL = { createObjectURL: () => "blob:portrait" };
@@ -115,7 +117,7 @@ return (async () => {
   check(app.childNodes.length === 1
     && app.childNodes[0].className.includes("appearance-game-shell"), "loading shell");
   check(all(app, n => n.className === "world-pill").length === 1, "loading dock");
-  check(all(app, n => n.className === "topbar").length === 0, "no legacy topbar rendered");
+  check(all(app, n => n.className.split(" ").includes("topbar")).length === 0, "no legacy topbar rendered");
   check(app.textContent.includes("Загрузка"), "loading text");
   check(all(app, n => n.attrs.id === "clock").length === 1, "one live clock");
   await pending;

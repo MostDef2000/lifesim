@@ -10,6 +10,7 @@ const S = {
   invSellPrice: {},
 };
 let navEpoch = 0;
+const currentTaskId = null, latestTaskSnapshot = null;
 let mode = "hold";
 let releaseInventory = null;
 const calls = [];
@@ -28,6 +29,9 @@ async function api(path, opts = {}) {
   }
   if (path === "/market/offers?status=active") return [];
   if (path === "/locations/1") return {id: 1, name: "Дом"};
+  if (path === "/visual/characters/c1/portrait") {
+    throw Object.assign(Error("No canonical portrait in this fixture"), {status: 404});
+  }
   throw Error("Unexpected fixture path: " + path);
 }
 function toast() {}

@@ -80,6 +80,9 @@ let navEpoch = 0;
    focus, scene). The legacy transient composer/chat fields ride along: the
    live binding S.chatDraft keeps its m175 semantics WITHIN a session. */
 function resetGameUiContext() {
+  clearCanonicalPortrait();
+  mmoWeatherRead = null;
+  S.weather = null;
   // #308: session teardown drops the raster tile layer, every decoded object
   // URL and every in-flight tile request with the rest of the session state.
   disposeTerrain();
@@ -259,11 +262,13 @@ function ensureConnBanner() {
     document.body.append(b);
   }
   b.classList.remove("hidden");
+  refreshMmoConnection();
 }
 
 function hideConnBanner() {
   const b = document.getElementById("conn-banner");
   if (b) b.classList.add("hidden");
+  refreshMmoConnection();
 }
 
 async function api(path, opts = {}) {
@@ -275,7 +280,7 @@ async function api(path, opts = {}) {
   // while the GET flew) must not deauthenticate the NEW session. A CURRENT
   // flight's genuine 401 keeps the fail-closed deauth + reroute.
   const { worldBootstrap: bootstrapFlight, feedPoll: feedPollFlight,
-    taskFlight: taskPollFlight, ...fetchOpts } = opts;
+    taskFlight: taskPollFlight, portraitFlight, weatherBootstrap, ...fetchOpts } = opts;
   // #269: /world GETs join the pending cold-entry bootstrap flight for the
   // SAME session context (one GET during a route handoff, S17/S18); with no
   // bootstrap in flight every caller still fetches fresh (existing loader
@@ -320,7 +325,9 @@ async function api(path, opts = {}) {
         || worldFeedNavGen !== feedPollFlight.navGen))
       || (taskPollFlight && (taskPollFlight.gen !== taskSessionGeneration
         || S.user !== taskPollFlight.userRef
-        || !S.character || S.character.id !== taskPollFlight.charId));
+        || !S.character || S.character.id !== taskPollFlight.charId))
+      || (portraitFlight && (!portraitFlight.required || !canonicalPortraitCurrent(portraitFlight)))
+      || (weatherBootstrap && !mmoWeatherCurrent(weatherBootstrap));
     if (!stale) {
       S.user = null;
       // #311: fail-closed — a 401 just proved this session dead, so mark it
@@ -1757,6 +1764,45 @@ async function fetchPortraitBlob(path, opts = {}) {
   return await r.blob();
 }
 
+let canonicalPortrait = null;
+
+function clearCanonicalPortrait() {
+  if (canonicalPortrait && canonicalPortrait.url) URL.revokeObjectURL(canonicalPortrait.url);
+  canonicalPortrait = null;
+}
+
+function canonicalPortraitCurrent(entry) {
+  return canonicalPortrait === entry && S.user === entry.user && S.character?.id === entry.charId;
+}
+
+function canonicalPortraitUrl(required = false) {
+  if (canonicalPortrait && canonicalPortraitCurrent(canonicalPortrait)
+    && (!required || !canonicalPortrait.missing)) {
+    canonicalPortrait.required ||= required;
+    return canonicalPortrait.promise;
+  }
+  clearCanonicalPortrait();
+  const entry = { user: S.user, charId: S.character.id, required, url: null };
+  canonicalPortrait = entry;
+  entry.promise = (async () => {
+    const asset = await api(`/visual/characters/${S.character.id}/portrait`, { portraitFlight: entry });
+    if (!canonicalPortraitCurrent(entry)) return null;
+    S.canonicalPortraitId = asset.id;
+    const blob = await fetchPortraitBlob(`/visual/assets/${asset.id}/file`);
+    if (!canonicalPortraitCurrent(entry)) return null;
+    entry.url = URL.createObjectURL(blob);
+    return entry.url;
+  })().catch((e) => {
+    if (canonicalPortraitCurrent(entry)) {
+      if (e?.status === 404) entry.missing = true;
+      else canonicalPortrait = null;
+      throw e;
+    }
+    return null;
+  });
+  return entry.promise;
+}
+
 async function generatePortrait(container, force) {
   const status = container.querySelector(".portrait-status");
   if (status) status.textContent = "Генерация…";
@@ -1797,6 +1843,9 @@ async function generatePortrait(container, force) {
           { method: "POST", body: { canonical: true } });
         S.canonicalPortraitId = r.asset.id;
         S.visualDisabled = false;
+        clearCanonicalPortrait();
+        const avatar = document.getElementById("m3-avatar");
+        if (avatar) loadMmoPortrait(avatar);
       } catch (e) { /* best effort */ }
     }
     const blob = await fetchPortraitBlob(`/visual/assets/${r.asset.id}/file`);
@@ -1900,13 +1949,12 @@ function portraitBlock() {
     let hasCanonical = false;
     if (!S.visualDisabled) {
       try {
-        const asset = await api(`/visual/characters/${S.character.id}/portrait`);
-        S.canonicalPortraitId = asset.id;
-        const blob = await fetchPortraitBlob(`/visual/assets/${asset.id}/file`);
-        const url = URL.createObjectURL(blob);
-        box.insertBefore(
-          el("img", { class: "portrait-img", src: url, alt: "Портрет" }), status);
-        hasCanonical = true;
+        const url = await canonicalPortraitUrl(true);
+        if (url) {
+          box.insertBefore(
+            el("img", { class: "portrait-img", src: url, alt: "Портрет" }), status);
+          hasCanonical = true;
+        }
       } catch (e) {
         if (e && e.status === 503) {
           S.visualDisabled = true;
@@ -2504,9 +2552,194 @@ async function submitSceneAct(refreshScene = true, textOverride = null, extras =
 /* ---------- topbar ---------- */
 
 function weatherLabel() {
-  if (!S.weather || !S.weather.enabled) return "";
-  return "Погода: " + S.weather.description + (S.weather.source === "historical"
-    ? " (реальная " + S.weather.real_date + ")" : "");
+  const short = worldWeatherShort();
+  if (!short) return "Погода: н/д";
+  const temp = S.weather.temperature;
+  return "Погода: " + short + (Number.isFinite(temp) && !short.includes("°C")
+    ? ` · ${temp} °C` : "");
+}
+
+function mmoPlaceLabel() {
+  const loc = S.mapLocations.find((l) => String(l.id) === String(S.character?.location_id));
+  return loc?.name || "Место не уточнено";
+}
+
+function mmoConnectionLabel() {
+  return S.connLost ? "Нет связи с островом" : "Сбой связи не обнаружен";
+}
+
+function refreshMmoConnection() {
+  const dot = document.getElementById("m3-connection");
+  if (!dot) return;
+  dot.classList.toggle("lost", S.connLost);
+  dot.setAttribute("aria-label", mmoConnectionLabel());
+  dot.setAttribute("title", mmoConnectionLabel());
+}
+
+function mmoTopPill() {
+  return el("div", { class: "m3-toppill" },
+    el("span", { id: "m3-place" }, mmoPlaceLabel()),
+    el("span", { id: "clock" }, S.world ? dayTime(S.world.game_timestamp) : clockPendingLabel()),
+    el("span", { id: "weather" }, weatherLabel()),
+    el("span", { id: "m3-connection", class: S.connLost ? "lost" : "",
+      role: "img", "aria-label": mmoConnectionLabel(), title: mmoConnectionLabel() }),
+    el("span", { class: "m3-lens-slot", hidden: "hidden" }));
+}
+
+let mmoWeatherRead = null;
+
+function mmoWeatherCurrent(read) {
+  return read === mmoWeatherRead && S.user === read.user && S.character?.id === read.charId;
+}
+
+function deferMmoWeather(chrome, active) {
+  // The World and Place loaders already fetch weather for their own snapshots.
+  if (!chrome || active === "#/world" || S.weather != null || typeof queueMicrotask !== "function") return;
+  const { user, character } = S;
+  queueMicrotask(async () => {
+    if (!chrome.isConnected || S.user !== user || S.character?.id !== character.id
+      || S.weather != null || (mmoWeatherRead && mmoWeatherCurrent(mmoWeatherRead))) return;
+    const read = { user, charId: character.id };
+    mmoWeatherRead = read;
+    try {
+      const weather = await api("/weather", { weatherBootstrap: read });
+      if (!weather || !mmoWeatherCurrent(read) || S.weather != null) return;
+      S.weather = weather;
+      updateMmoText("weather", weatherLabel());
+      updateMmoText("shell-weather-mirror", inventoryWeatherText());
+    } catch { /* Leave weather honestly unavailable; no repeated reads on re-render. */ }
+  });
+}
+
+let mmoFps = "—";
+let mmoFramesRunning = false;
+
+function mmoViewportLabel() {
+  return Number.isFinite(window.innerWidth) && Number.isFinite(window.innerHeight)
+    ? `${window.innerWidth}×${window.innerHeight}` : "—";
+}
+
+function mmoDiagnostics(active) {
+  if (!mmoFramesRunning && typeof window.requestAnimationFrame === "function") {
+    mmoFramesRunning = true;
+    let start, frames = 0;
+    function sample(now) {
+      if (start === undefined) start = now;
+      else if (now - start >= 1000) {
+        const fps = document.getElementById("m3-fps");
+        if (!fps) {
+          mmoFramesRunning = false;
+          mmoFps = "—";
+          return;
+        }
+        mmoFps = String(Math.round(++frames * 1000 / (now - start)));
+        if (fps.textContent !== mmoFps) fps.textContent = mmoFps;
+        start = now;
+        frames = 0;
+      } else frames++;
+      window.requestAnimationFrame(sample);
+    }
+    window.requestAnimationFrame(sample);
+  }
+  return el("div", { class: "m3-diag", "aria-label": "Диагностика" },
+    "FPS ", el("span", { id: "m3-fps" }, mmoFps), " · DOM · ",
+    el("span", { id: "m3-viewport" }, mmoViewportLabel()), " · ",
+    location.hash || active);
+}
+
+function mmoHeroActivity() {
+  const entry = selectCurrentTask();
+  if (entry?.label && !isTerminalTaskStatus(entry.serverStatus)) return entry.label;
+  if (S.character?.control_mode === "AUTONOMOUS") return "Автономный режим";
+  return latestTaskSnapshot == null ? "Дела: н/д" : "Нет активных дел";
+}
+
+function mmoHeroVitals() {
+  return [["Здоровье", S.character?.health?.health], ["Энергия", S.character?.needs?.energy]]
+    .map(([label, raw]) => {
+      const value = Number.isFinite(raw) ? Math.min(100, Math.max(0, Math.round(raw))) : null;
+      return el("div", { class: "m3-vital" }, label, " ", value === null ? "—" : `${value}%`,
+        value === null ? null : el("span", { "aria-hidden": "true" },
+          el("i", { style: `width:${value}%` })));
+    });
+}
+
+function loadMmoPortrait(avatar) {
+  const user = S.user;
+  const charId = S.character?.id;
+  Promise.resolve().then(async () => {
+    if (!avatar.isConnected || !user || charId == null || S.visualDisabled
+      || user !== S.user || charId !== S.character?.id) return;
+    const url = await canonicalPortraitUrl();
+    if (!url || !avatar.isConnected || canonicalPortrait?.url !== url) return;
+    const img = el("img", { alt: "" });
+    img.addEventListener("error", () => img.remove());
+    img.setAttribute("src", url);
+    avatar.querySelector("img")?.remove();
+    avatar.append(img);
+  }).catch(() => { /* An optional portrait never blocks the HUD. */ });
+}
+
+function mmoHeroCard() {
+  const ch = S.character;
+  const name = ch?.name || [ch?.first_name, ch?.last_name].filter(Boolean).join(" ") || "Персонаж";
+  const avatar = el("span", { id: "m3-avatar", "aria-hidden": "true" }, chatInitials(name));
+  loadMmoPortrait(avatar);
+  return el("div", { class: "m3-hero" }, avatar,
+    el("div", { class: "m3-hero-meta" },
+      el("strong", {}, name), el("span", { id: "m3-activity" }, mmoHeroActivity()),
+      el("div", { id: "m3-vitals" }, mmoHeroVitals())));
+}
+
+function mmoCompass() {
+  return el("div", { class: "m3-compass", role: "img", "aria-label": "Север" },
+    el("span", { "aria-hidden": "true" }, "С"),
+    el("span", { class: "m3-needle", "aria-hidden": "true" }));
+}
+
+let mmoLayoutObserver = null;
+
+function observeMmoLayout(chrome) {
+  if (typeof window.ResizeObserver !== "function" || typeof queueMicrotask !== "function") return;
+  queueMicrotask(() => {
+    if (!chrome.isConnected) return;
+    if (mmoLayoutObserver) mmoLayoutObserver.disconnect();
+    const panel = chrome.parentElement.querySelector(":scope > .world-panel");
+    const tabs = chrome.parentElement.matches(".topbar") ? chrome.parentElement.querySelector(".tabs") : null;
+    const pill = chrome.querySelector(".m3-toppill");
+    const observer = new window.ResizeObserver(measure);
+    mmoLayoutObserver = observer;
+    function measure() {
+      if (!chrome.isConnected) {
+        observer.disconnect();
+        return;
+      }
+      if (panel) chrome.style.setProperty("--m3-panel-end", `${panel.offsetTop + panel.offsetHeight}px`);
+      if (tabs) app.style.setProperty("--m3-tabs-height", `${tabs.offsetHeight}px`);
+      app.style.setProperty("--m3-pill-height", `${pill.offsetHeight}px`);
+    }
+    for (const node of [panel, tabs, pill]) if (node) observer.observe(node);
+    measure();
+  });
+}
+
+function mmoHudChrome(active) {
+  if (!S.user || !S.character) return null;
+  const chrome = el("div", { class: "m3-chrome" },
+    mmoTopPill(), mmoDiagnostics(active), mmoHeroCard(), mmoCompass());
+  observeMmoLayout(chrome);
+  return chrome;
+}
+
+function updateMmoText(id, text) {
+  const node = document.getElementById(id);
+  if (node) node.textContent = text;
+}
+
+function updateMmoClock(text) {
+  updateMmoText("clock", text);
+  updateMmoText("world-clock-mirror", text);
+  updateMmoText("shell-clock-mirror", text);
 }
 
 function topbar(active) {
@@ -2516,17 +2749,15 @@ function topbar(active) {
   if (["admin", "developer", "moderator"].includes(S.user.role)) {
     tabs.push(["#/admin", "Админ"]);
   }
-  const weatherSpan = S.weather && S.weather.enabled
-    ? el("span", { id: "weather", class: "muted" }, weatherLabel())
-    : null;
-  return el("div", { class: "topbar" },
+  const chrome = mmoHudChrome(active);
+  deferMmoWeather(chrome, active);
+  return el("div", { class: "topbar m3-hud" },
     el("h1", {}, "ВЛ1: Рейнеке"),
-    el("span", { id: "clock", class: "muted" },
+    chrome || el("span", { id: "clock", class: "muted" },
       S.world ? dayTime(S.world.game_timestamp) : clockPendingLabel()),
-    weatherSpan,
-    el("span", { class: "spacer" }),
     el("div", { class: "tabs" },
       tabs.map(([h, label]) => el("button", {
+        type: "button",
         class: h === active ? "active" : "", onclick: () => { location.hash = h; },
       }, label))),
   );
@@ -2535,17 +2766,11 @@ function topbar(active) {
 // #313: compact contextual header — reuses the topbar() registry nodes.
 function ctxTopbar(back, title, tb, extraClass) {
   const tabs = tb.querySelector(".tabs");
-  // #313 fix (m269 s10/s18): the clock span must survive the ctx header —
-  // the location/chat screens keep their live #clock node from topbar().
-  const clock = tb.querySelector("#clock");
-  // #313 R1: carry the remaining topbar() children too — h1 and the weather
-  // span (absent → null; el()/appendKids() drop null children) must not be
-  // silently discarded on the place/chat routes.
-  const h1 = tb.querySelector("h1");
-  const weather = tb.querySelector("#weather");
+  const chrome = tb.querySelector(".m3-chrome") || tb.querySelector("#clock");
   return el("div", { class: "ctx-topbar" + (extraClass ? " " + extraClass : "") },
-    back, title, h1, clock, weather,
-    el("details", { class: "ctx-sections" }, el("summary", {}, "Разделы"), tabs));
+    back, title, tb.querySelector("h1"),
+    el("details", { class: "ctx-sections" }, el("summary", {}, "Разделы"), tabs),
+    chrome);
 }
 
 /* #269: cold-entry world bootstrap for the topbar clock. One fire-and-
@@ -2611,23 +2836,19 @@ function hydrateWorldClock() {
       || S.character.id !== charId) return;
     S.world = world;
     presenceReconcile();  // #399 PR4 A4: the flag rides the world snapshot
-    const clock = document.getElementById("clock");
-    if (clock) clock.textContent = dayTime(world.game_timestamp);
+    updateMmoClock(dayTime(world.game_timestamp));
   }, () => {
     if (worldGet !== flight) return;
     worldGet = null;
     if (S.world || S.user !== user || !S.character
       || S.character.id !== charId) return;
     worldFailure = flight;
-    const clock = document.getElementById("clock");
-    if (clock) clock.textContent = "н/д";
+    updateMmoClock("н/д");
   });
 }
 
-/* ---------- #289: world screen canon v3 — floating nav pill + inline icons ----------
-   The world screen uses the pill INSTEAD of the topbar (other screens keep
-   topbar() unchanged). Icons are inline SVG (stroke 1.75, 24px box, §27) —
-   no external assets, no emoji. */
+/* ---------- #289: floating nav pill + inline icons ----------
+   Icons are inline SVG (stroke 1.75, 24px box, §27). */
 
 /* Static-path SVG builder. DOM only via createElementNS/setAttribute — never
    raw HTML string injection (XSS discipline), and the path data below is a
@@ -2697,8 +2918,7 @@ function gameSectionNav(active) {
     }, svgIcon(icon), el("span", {}, label))));
 }
 
-/* #289: the world panel chip shows the bare description — the «Погода: »
-   prefix stays a topbar-only affordance (weatherLabel() is untouched). */
+/* #289: the world panel chip keeps the bare description; the HUD adds a label. */
 function worldWeatherShort() {
   if (!S.weather || !S.weather.enabled) return "";
   return S.weather.description + (S.weather.source === "historical"
@@ -3483,8 +3703,10 @@ function buildLivingMap(locs, cardW, cardH) {
         ...qualityButtons, reducedToggle)),
     mapCard,
     el("div", { class: "map-status muted" },
-      `${S.mapLod === "island" ? "Остров" : S.mapLod === "region" ? "Район" : "Локально"} · ${dayTime((S.world && S.world.game_timestamp) || 0)}`,
-      S.weather && S.weather.enabled ? ` · ${S.weather.description}` : "",
+      S.mapLod === "island" ? "Остров" : S.mapLod === "region" ? "Район" : "Локально",
+      el("span", { class: "m3-world-mirror" },
+        ` · ${dayTime((S.world && S.world.game_timestamp) || 0)}`,
+        S.weather && S.weather.enabled ? ` · ${S.weather.description}` : ""),
       S.mapQuality === "low-mobile" ? ` · markers ${markerCount}/${MAP_LOW_MARKER_BUDGET}` : ""),
   );
 }
@@ -4627,10 +4849,8 @@ function renderWorld(locs, tasksData) {
   const currentLocationLabel = currentLoc && currentLoc.name ? currentLoc.name : "—";
   const autonomous = ch.control_mode === "AUTONOMOUS" && !presenceFlagOn();
 
-  // #289: left context panel — header (name/money, location · job, time/weather
-  // chip), needs, island events. The chip's #clock/#weather ids are the poller
-  // targets (hydrateWorldClock + pollEvents update them in place; they used to
-  // target the topbar spans). Privileged Admin stays reachable in the footer.
+  // #289: keep the panel chip as a mirror of the shared HUD clock/weather.
+  // Privileged Admin stays reachable in the footer.
   const privileged = ["admin", "developer", "moderator"].includes(S.user.role);
   const worldPanel = el("aside", { class: "world-panel" },
     el("header", { class: "world-panel-head" },
@@ -4640,10 +4860,10 @@ function renderWorld(locs, tasksData) {
       el("p", { class: "world-sub" },
         `${currentLocationLabel} · ${ch.job ? codeLabel(JOB_TITLES_RU, ch.job) : "работы нет"}`),
       el("div", { class: "world-chip" },
-        svgIcon(ICON_DROP),
-        el("span", {},
-          el("b", { id: "clock" }, S.world ? dayTime(S.world.game_timestamp) : clockPendingLabel()),
-          el("span", { id: "weather" }, worldWeatherChipText())))),
+        el("span", { class: "m3-world-mirror" }, svgIcon(ICON_DROP)),
+        el("span", { class: "m3-world-mirror" },
+          el("b", { id: "world-clock-mirror" }, S.world ? dayTime(S.world.game_timestamp) : clockPendingLabel()),
+          el("span", { id: "world-weather-mirror" }, worldWeatherChipText())))),
     // #301 World HUD: «Сейчас» sits directly under the header — the one
     // glanceable line (current deed / autonomy mode) that stays visible in
     // the mobile compact band; everything below folds into the collapsible.
@@ -4705,6 +4925,7 @@ function renderWorld(locs, tasksData) {
         el("div", { class: "poi-card-host", id: "poi-card-host" })),
       worldPanel,
       worldPill,
+      mmoHudChrome("#/world"),
       // Below-fold blocks (travel, actions, journal, portrait, scene) —
       // preserved under the map fold, restyled to the warm canon.
       el("section", { class: "world-below" },
@@ -5126,6 +5347,8 @@ function taskSubmitLineText() {
    origin-screen effects never resurrect a view that is not on screen
    (guard (b) — no stale toast/callback/scene redraw after navigation). */
 function refreshTaskPresentationHosts() {
+  const activity = document.getElementById("m3-activity");
+  if (activity) activity.textContent = mmoHeroActivity();
   const worldHost = document.getElementById("world-now-task-host");
   if (worldHost) worldHost.replaceChildren(taskStatusHostNode());
   const inventoryHost = document.getElementById("inventory-now-task");
@@ -7068,10 +7291,15 @@ async function pollEvents() {
     const locs = await api("/locations");
     if (!worldFeedFlightCurrent(flight)) return;  // #311: stale flight
     if (previousDay !== world.day) {
-      try { S.weather = await api("/weather"); } catch { /* keep last readable weather */ }
-      // F3: day-boundary refetch must update the panel chip in place, not wait for a full re-render.
-      const weatherEl = document.getElementById("weather");
+      try {
+        const weather = await api("/weather");
+        if (worldFeedFlightCurrent(flight)) S.weather = weather;
+      } catch { /* keep last readable weather */ }
+      if (!worldFeedFlightCurrent(flight)) return;
+      updateMmoText("weather", weatherLabel());
+      const weatherEl = document.getElementById("world-weather-mirror");
       if (weatherEl) weatherEl.textContent = worldWeatherChipText();
+      updateMmoText("shell-weather-mirror", inventoryWeatherText());
     }
     S.character = { ...S.character, ...character };
     // #302: scene invalidation on authoritative movement — the scene is tied
@@ -7090,6 +7318,9 @@ async function pollEvents() {
     if (!S.mapFocusManual && character.location_id != null) S.mapFocusLocationId = character.location_id;
     S.mapLocations = locs;
     refreshInventoryContext();
+    updateMmoText("m3-place", mmoPlaceLabel());
+    const vitals = document.getElementById("m3-vitals");
+    if (vitals) vitals.replaceChildren(...mmoHeroVitals());
     // #305: apply this tick's chat presence verdict from the fresh reads —
     // a stale token (a newer revalidation, render, navigation, session or
     // target) discards itself inside chatApplyValidation.
@@ -7099,8 +7330,7 @@ async function pollEvents() {
     // clock keeps the newer time too.
     if (!S.world || world.game_timestamp >= S.world.game_timestamp) {
       S.world = world;
-      const clock = document.getElementById("clock");
-      if (clock) clock.textContent = dayTime(world.game_timestamp);
+      updateMmoClock(dayTime(world.game_timestamp));
       // #441 PR4a: the poll is the only revalidation clock for thoughts.
       thoughtsMaybeReload();
     }
@@ -9509,26 +9739,26 @@ function refreshInventoryContext() {
   const host = document.getElementById("inventory-character-context");
   if (!host) return;
   host.textContent = inventoryContextText();
-  const weather = document.getElementById("weather");
-  if (weather) weather.textContent = inventoryWeatherText();
+  updateMmoText("shell-weather-mirror", inventoryWeatherText());
 }
 
 function inventoryGameShell(content) {
   const privileged = S.user && ["admin", "developer", "moderator"].includes(S.user.role);
+  const chrome = mmoHudChrome("#/inventory");
   const head = el("header", { class: "inventory-shell-header game-panel" },
     el("h1", {}, "ВЛ1: Рейнеке"),
     el("p", { id: "inventory-character-context", class: "game-header-meta" },
       inventoryContextText()),
     el("div", { class: "inventory-shell-meta" },
-      el("span", { id: "clock" },
+      el("span", { id: chrome ? "shell-clock-mirror" : "clock" },
         S.world ? dayTime(S.world.game_timestamp) : clockPendingLabel()),
-      el("span", { id: "weather" }, inventoryWeatherText())),
+      el("span", { id: chrome ? "shell-weather-mirror" : "weather" }, inventoryWeatherText())),
     el("p", { class: "inventory-shell-now" }, "Сейчас: ",
       el("span", { id: "inventory-now-task" }, placeTaskHostNode())),
     privileged ? el("a", { class: "inventory-shell-admin", href: "#/admin" },
       "Админ") : null);
   return el("main", { class: "game-shell inventory-game-shell" },
-    el("div", { class: "inventory-shell-scroll" }, head, content),
+    el("div", { class: "inventory-shell-scroll" }, chrome, head, content),
     gameSectionNav("#/inventory"));
 }
 
@@ -9814,16 +10044,15 @@ const APPEARANCE_OUTFIT_CHIPS = [
 
 /* #369: «Образ» adopts the shared game shell (#367 pattern). The context is
    a read projection of authoritative state — no fetch, no game action. The
-   legacy topbar call supplies only its live #clock/#weather nodes (the
-   ctxTopbar reuse, #313); the tab strip itself is replaced by the shared
-   destination dock. */
+   legacy topbar call supplies its shared HUD; the tab strip itself is
+   replaced by the shared destination dock. */
 function appearanceGameShell(content, tb) {
   const privileged = S.user && ["admin", "developer", "moderator"].includes(S.user.role);
-  const clock = (tb && tb.querySelector("#clock"))
-    || el("span", { id: "clock" },
-      S.world ? dayTime(S.world.game_timestamp) : clockPendingLabel());
-  const weather = (tb && tb.querySelector("#weather"))
-    || el("span", { id: "weather", class: "muted" }, inventoryWeatherText());
+  const chrome = tb?.querySelector(".m3-chrome") || mmoHudChrome("#/appearance");
+  const clock = el("span", { id: chrome ? "shell-clock-mirror" : "clock" },
+    S.world ? dayTime(S.world.game_timestamp) : clockPendingLabel());
+  const weather = el("span", { id: chrome ? "shell-weather-mirror" : "weather", class: "muted" },
+    inventoryWeatherText());
   const head = el("header", { class: "appear-shell-header game-panel" },
     el("h1", {}, "ВЛ1: Рейнеке"),
     el("p", { id: "appearance-character-context", class: "game-header-meta" },
@@ -9835,7 +10064,7 @@ function appearanceGameShell(content, tb) {
       "Админ") : null,
     el("a", { class: "appear-shell-back", href: "#/world" }, "← На карту"));
   return el("main", { class: "game-shell appearance-game-shell" },
-    el("div", { class: "appear-shell-scroll" }, head, content),
+    el("div", { class: "appear-shell-scroll" }, chrome, head, content),
     gameSectionNav("#/appearance"));
 }
 
@@ -11900,6 +12129,9 @@ function renderProfile() {
       locChipV.classList.remove("muted");
       locValue.textContent = name;
       locValue.classList.remove("muted");
+      if (loc?.name && S.character === ch && locChipV.isConnected) {
+        updateMmoText("m3-place", name);
+      }
     }).catch(() => {
       locChipV.textContent = "недоступно";
       locValue.textContent = "недоступно";
@@ -12448,6 +12680,7 @@ async function adminAction(path, body = {}) {
 // surfaces that read it. The OS sample is never persisted.
 loadSettings();
 applyStoredSettings();
+document.body?.classList?.add("m3");
 const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
 motionQuery.addEventListener("change", () => {
   S.mapReducedMotion = motionQuery.matches
@@ -12469,6 +12702,7 @@ function applyChatViewportBudget() {
 // #308: layout-only resize — re-project markers against the live card box
 // (the object-fit:cover crop changes with the viewport aspect ratio).
 function onViewportResize() {
+  updateMmoText("m3-viewport", mmoViewportLabel());
   applyChatViewportBudget();
   recomputeMapPositions();
   reconcileTerrain("resize");

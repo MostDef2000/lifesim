@@ -80,7 +80,11 @@ def test_inventory_shell_in_chromium(tmp_path, width, height):
     parts = [
         _between(js, "function appendKids(", "/* ---------- routing"),
         _between(js, "const RETRY_HINT", "/* ---------- #306"),
+        _between(js, "async function fetchPortraitBlob(", "async function generatePortrait("),
+        _between(js, "function weatherLabel(", "function topbar("),
         _between(js, "function svgIcon(", "/* ---------- world view"),
+        _between(js, "function selectCurrentTask(", "/* #304: the caption formatter"),
+        _between(js, "function chatInitials(", "async function viewChat("),
         _between(js, "const INV_WEARABLE_TYPES", "/* ---------- #65: «Образ и одежда»"),
     ]
     fixture = (HERE / "inventory_shell.browser-fixture.js").read_text(encoding="utf-8")
@@ -96,7 +100,7 @@ def test_inventory_shell_in_chromium(tmp_path, width, height):
         '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         '<link rel="stylesheet" href="style.css"></head>'
-        '<body><div id="app"></div><script src="probe.js"></script></body></html>',
+        '<body class="m3"><div id="app"></div><script src="probe.js"></script></body></html>',
         encoding="utf-8",
     )
     profile = tmp_path / "chrome"
