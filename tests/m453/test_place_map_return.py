@@ -125,7 +125,8 @@ def vm_results(tmp_path_factory):
         for case in ("lod", "consumed", "unrelated", "movement", "stale", "session")
     ]), encoding="utf-8")
     run = subprocess.run(
-        ["node", harness, APP, scenarios], capture_output=True, text=True, timeout=30
+        ["node", "--experimental-vm-modules", harness, APP, scenarios],
+        capture_output=True, text=True, timeout=30,
     )
     assert run.returncode == 0, run.stderr
     return {entry["name"]: entry for entry in json.loads(run.stdout)}
@@ -176,7 +177,7 @@ def chromium(tmp_path):
 <div id="app"></div><div id="toast" class="toast hidden"></div>
 <script>window.placeFixtures = {fixtures};</script>
 <script src="/place_return.browser.js"></script>
-<script src="/static/app.js"></script>
+<script type="module" src="/static/app.js"></script>
 </html>""", encoding="utf-8")
     (tmp_path / FIXTURE_JS.name).write_bytes(FIXTURE_JS.read_bytes())
     with ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(WEB, tmp_path)) as server:

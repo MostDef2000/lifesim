@@ -8,8 +8,8 @@ import pytest
 from tests.m307.journey_harness import CATALOG, CHAR1, CHAR1_AUTONOMOUS
 from tests.m383.test_settings_browser import WEB
 from tests.m440.test_goal_tasks_browser import _button, _enter
+from tests.m441 import test_thoughts_browser as browser
 from tests.m441.test_thoughts_browser import OFFER, _advance, _calls, _offer_is, _reply, _writes
-from tests.m441.test_thoughts_browser import open_page as open_page
 
 COORDS = json.loads((WEB / "static/map/coords.json").read_text())["locations"]
 PLACES = [{**loc, **COORDS[loc["type"]]} for loc in CATALOG]
@@ -17,6 +17,21 @@ SHOP = PLACES[1]
 MOVE = ["POST", "/actions", {
     "character_id": CHAR1["id"], "action_type": "MOVE", "params": {"location_id": SHOP["id"]},
 }]
+
+thoughts_page = browser.open_page
+
+
+@pytest.fixture
+def open_page(monkeypatch, request):
+    monkeypatch.setattr(browser, "ENTRY_SUFFIX", b"\nexport { presenceClient };\n")
+    return request.getfixturevalue("thoughts_page")
+
+
+def _presence_epoch(page):
+    return page.js(
+        "(async () => (await import('/static/app.js')).presenceClient.epoch)()",
+        await_promise=True,
+    )
 
 
 def _world(open_page, width=1440, height=900, *, flag=True, char=CHAR1, places=PLACES):
@@ -114,7 +129,7 @@ def test_autonomous_actions_and_confirmed_move_follow_presence(open_page, flag):
     if flag:
         # api/app.py:1461-1472 requires both authority fields for the confirmed command
         # described in specs/026-living-personality/spec.md §7.
-        epoch = page.js("presenceClient.epoch")
+        epoch = _presence_epoch(page)
         assert type(epoch) is int, f"expected a live presence epoch, got {epoch!r}"
     _click(page, _button("Пойти сюда", "#poi-card"))
     if flag:
@@ -140,7 +155,7 @@ def test_autonomous_actions_and_confirmed_move_follow_presence(open_page, flag):
 
 def test_two_confirmed_moves_to_same_poi_in_one_epoch_use_distinct_keys(open_page):
     page = _world(open_page)
-    epoch = page.js("presenceClient.epoch")
+    epoch = _presence_epoch(page)
     assert type(epoch) is int
     _zoom(page, "Район")
     for submitted in range(2):

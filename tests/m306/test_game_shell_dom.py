@@ -1,7 +1,7 @@
 """Issue #306 — game-shell DOM semantics: the helpers are EXECUTED, not grepped.
 
-Harness: the #306 helper block + el()/appendKids are extracted verbatim from
-backend/app/web/app.js, embedded in a temp JS file with a minimal DOM stub
+Harness: the #306 helper block is extracted verbatim from app.js and
+embedded in a temp module that imports dom.js and installs a minimal DOM stub
 (whose innerHTML setter throws — any write is a test failure), run under
 `node` via subprocess, and the JSON description of every returned node is
 asserted in Python. Follows the m121 (node via subprocess) + m270 (source
@@ -21,7 +21,7 @@ APP_JS_PATH = ROOT / "backend" / "app" / "web" / "app.js"
 CSS_PATH = ROOT / "backend" / "app" / "web" / "style.css"
 
 HARNESS = """\
-"use strict";
+import { el } from __DOM_URL__;
 /* ---- minimal DOM stub (harness only; extracted source is verbatim) ---- */
 class Node {
   constructor(tag) {
@@ -41,16 +41,12 @@ class Node {
   }
   set innerHTML(v) { throw new Error("innerHTML write: " + v); }
 }
-const document = {
+globalThis.document = {
   createElement: (tag) => new Node(tag),
   createTextNode: (data) => ({ nodeType: 3, data: String(data) }),
 };
 
 /* ---- extracted verbatim from backend/app/web/app.js ---- */
-__APPEND_KIDS__
-
-__EL__
-
 __GAME_SHELL_BLOCK__
 
 /* ---- exercise every helper with sample args ---- */
@@ -90,45 +86,6 @@ def _js():
     return APP_JS_PATH.read_text(encoding="utf-8")
 
 
-def _function_source(js, name):
-    """The full `function name(...) { ... }` source, paren+brace-matched.
-
-    The body brace is the first `{` AFTER the parameter list's closing `)`
-    (default params like `attrs = {}` carry their own braces).
-    """
-    start = js.index(f"function {name}(")
-    depth, quote = 1, None
-    j = js.index("(", start) + 1  # the opening paren is already counted
-    while j < len(js):
-        c = js[j]
-        if quote:
-            quote = None if c == quote else quote
-        elif c in "\"'`":
-            quote = c
-        elif c == "(":
-            depth += 1
-        elif c == ")":
-            depth -= 1
-            if depth == 0:
-                break
-        j += 1
-    k = js.index("{", j)
-    depth, quote = 1, None
-    for j in range(k + 1, len(js)):  # the opening brace is already counted
-        c = js[j]
-        if quote:
-            quote = None if c == quote else quote
-        elif c in "\"'`":
-            quote = c
-        elif c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-            if depth == 0:
-                return js[start : j + 1]
-    raise AssertionError(f"unbalanced braces in function {name!r}")
-
-
 def _game_shell_block(js):
     """The #306 helper section, from its banner comment to the #295 comment."""
     start = js.index("/* ---------- #306: game-shell primitives")
@@ -146,11 +103,10 @@ def harness_out(tmp_path_factory):
     js = _js()
     harness = (
         HARNESS
-        .replace("__APPEND_KIDS__", _function_source(js, "appendKids"))
-        .replace("__EL__", _function_source(js, "el"))
+        .replace("__DOM_URL__", json.dumps(APP_JS_PATH.with_name("dom.js").as_uri()))
         .replace("__GAME_SHELL_BLOCK__", _game_shell_block(js))
     )
-    path = tmp_path_factory.mktemp("m306") / "harness.js"
+    path = tmp_path_factory.mktemp("m306") / "harness.mjs"
     path.write_text(harness, encoding="utf-8")
     result = subprocess.run(["node", str(path)], capture_output=True, text=True,
                             check=False)

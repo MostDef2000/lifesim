@@ -7,7 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname, "../../backend/app/web/app.js"), "utf8");
 const bounds = [
-  ["function appendKids(", "/* ---------- routing"],
+  ["function dayTime(", "/* ---------- routing"],
   ["const RETRY_HINT", "/* ---------- #306"],
   ["function svgIcon(", "/* ---------- world view"],
   ["function gameSectionNav(", "/* #289: the world panel chip"],
@@ -257,5 +257,8 @@ return (async () => {
 })();
 `;
 
-new Function(prelude + bounds.map(([a, b]) => extract(a, b)).join("\n") + scenario)()
+import("../../backend/app/web/dom.js")
+  .then(({ el, appendKids }) => new Function("el", "appendKids",
+    prelude + "\nglobalThis.document = document;\n" +
+    bounds.map(([a, b]) => extract(a, b)).join("\n") + scenario)(el, appendKids))
   .then(result => console.log(result), error => { console.error(error); process.exitCode = 1; });

@@ -93,7 +93,7 @@ window.fetch = async (input, init) => {
   });
 };
 </script>
-<script src="/static/app.js"></script>
+<script type="module" src="/static/app.js"></script>
 </body></html>
 """
 

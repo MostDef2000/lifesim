@@ -2,6 +2,10 @@
    XSS-гигиена: рендер данных API только через textContent/createTextNode. */
 "use strict";
 
+/* R2 (#500): entry -> session; entry -> views -> scene;
+   entry/views/scene -> shared DOM helpers; helpers import nothing. */
+import { el } from "./dom.js";
+
 const app = document.getElementById("app");
 const toastEl = document.getElementById("toast");
 const S = { user: null, character: null, world: null, ws: null, wsTries: 0,
@@ -366,27 +370,6 @@ async function api(path, opts = {}) {
     throw new Error("некорректный ответ мира");
   }
   return data;
-}
-
-function appendKids(node, child) {
-  if (child === null || child === undefined || typeof child === "boolean") return;
-  if (Array.isArray(child)) {
-    for (const item of child) appendKids(node, item);
-    return;
-  }
-  node.append(child.nodeType ? child : document.createTextNode(String(child)));
-}
-
-function el(tag, attrs = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k === "class") node.className = v;
-    else if (k === "onclick") node.onclick = v;
-    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
-    else node.setAttribute(k, v);
-  }
-  for (const child of children) appendKids(node, child);
-  return node;
 }
 
 function dayTime(ts) {

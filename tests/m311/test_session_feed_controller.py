@@ -45,7 +45,10 @@ import vm from "vm";
 
 const appJsPath = process.argv[2];
 const scenariosPath = process.argv[3];
-const appSrc = fs.readFileSync(appJsPath, "utf-8");
+const { pathToFileURL, fileURLToPath } = await import("node:url");
+const appUrl = pathToFileURL(appJsPath);
+const domPath = fileURLToPath(new URL("./dom.js", appUrl));
+const { runEntryModule } = await import(new URL("../../../tests/m500/vm_loader.mjs", appUrl));
 const scenarios = JSON.parse(fs.readFileSync(scenariosPath, "utf-8"));
 
 // unhandled rejections are a first-class observable.
@@ -870,9 +873,9 @@ async function runPhase(name, spec) {
        })();`,
       context,
     );
-    vm.runInContext(appSrc + EXPOSE, context, { filename: "app.js" });
-    const wrapped = `(async () => { ${spec.driver} return globalThis.__result; })();`;
-    const promise = vm.runInContext(wrapped, context, { filename: "driver.js" });
+    const promise = runEntryModule({
+      context, appPath: appJsPath, domPath, expose: EXPOSE, driver: spec.driver,
+    });
     return promise.then(
       (result) => ({
         ok: true,
@@ -1426,7 +1429,7 @@ def _run_harness():
     with open(scen_path, "w", encoding="utf-8") as f:
         json.dump(SCENARIOS, f, ensure_ascii=False)
     proc = subprocess.run(
-        ["node", harness_path, APP_JS, scen_path],
+        ["node", "--experimental-vm-modules", harness_path, APP_JS, scen_path],
         capture_output=True, text=True, timeout=180,
     )
     assert proc.returncode == 0, (

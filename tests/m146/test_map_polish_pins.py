@@ -41,7 +41,9 @@ def test_map_polish_lane_a_pins():
     assert js.count('classList.add("touched")') == 1
     assert js.count("onpointerdown: markTouchedAnchor") == 1
     # el() byte-pins untouched (m22:190 / m121:89).
-    assert "for (const item of child) appendKids(node, item);" in js
+    assert "for (const item of child) appendKids(node, item);" in _read(
+        os.path.join(ROOT, "backend/app/web/dom.js")
+    )
     assert 'el("div", { class: "tabs" },' in js
     # houses keep their visible label suppressed (m21 aria-label path)
     assert '"aria-label": l.name' in js

@@ -82,7 +82,7 @@ window.fetch = async (input, init) => {
   });
 };
 </script>
-<script src="/static/app.js"></script>
+<script type="module" src="/static/app.js"></script>
 </body></html>
 """
 
@@ -123,6 +123,9 @@ def _api(flag):
     }
 
 
+ENTRY_SUFFIX = b""
+
+
 @pytest.fixture
 def open_page(tmp_path):
     chrome = _chromium_binary()
@@ -143,6 +146,8 @@ def open_page(tmp_path):
             ):
                 return connection.respond(HTTPStatus.NOT_FOUND, "Not found")
             body, media = asset.read_bytes(), guess_type(asset.name)[0]
+            if path == "/static/app.js":
+                body += ENTRY_SUFFIX
         headers = Headers({"Content-Type": media or "application/octet-stream",
                            "Content-Length": str(len(body)), "Connection": "close"})
         return Response(200, "OK", headers, body)

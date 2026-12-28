@@ -150,8 +150,9 @@ def test_lane_b_invariants():
     assert "MAP_LOW_MARKER_BUDGET = 120" in js
     assert js.count("markerCount = houseSpans.length + locationAnchors.length") == 1
     # el() byte-pins untouched (m22/m121/m146/m147).
-    assert "for (const item of child) appendKids(node, item);" in js
-    assert 'else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);' in js
+    dom = _read(os.path.join(ROOT, "backend/app/web/dom.js"))
+    assert "for (const item of child) appendKids(node, item);" in dom
+    assert 'else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);' in dom
 
 
 def test_lane_b_syntax_gate():

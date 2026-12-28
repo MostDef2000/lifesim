@@ -8,7 +8,10 @@ import json
 import shutil
 import subprocess
 import time
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from urllib.request import urlopen
 
 import pytest
@@ -78,7 +81,7 @@ def test_inventory_shell_in_chromium(tmp_path, width, height):
 
     js = (WEB / "app.js").read_text(encoding="utf-8")
     parts = [
-        _between(js, "function appendKids(", "/* ---------- routing"),
+        _between(js, "function dayTime(", "/* ---------- routing"),
         _between(js, "const RETRY_HINT", "/* ---------- #306"),
         _between(js, "async function fetchPortraitBlob(", "async function generatePortrait("),
         _between(js, "function weatherLabel(", "function topbar("),
@@ -89,18 +92,21 @@ def test_inventory_shell_in_chromium(tmp_path, width, height):
     ]
     fixture = (HERE / "inventory_shell.browser-fixture.js").read_text(encoding="utf-8")
     (tmp_path / "probe.js").write_text(
-        fixture + "\n".join(parts)
+        'import { el, appendKids } from "/static/dom.js";\n' + fixture + "\n".join(parts)
         + "\nprobe().then(r => window.__report = r,"
         + " e => window.__report = {ok:false,error:String(e.stack || e)});",
         encoding="utf-8",
     )
     shutil.copyfile(WEB / "style.css", tmp_path / "style.css")
+    (tmp_path / "static").mkdir()
+    shutil.copyfile(WEB / "dom.js", tmp_path / "static/dom.js")
     page = tmp_path / "index.html"
     page.write_text(
         '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         '<link rel="stylesheet" href="style.css"></head>'
-        '<body class="m3"><div id="app"></div><script src="probe.js"></script></body></html>',
+        '<body class="m3"><div id="app"></div>'
+        '<script type="module" src="probe.js"></script></body></html>',
         encoding="utf-8",
     )
     profile = tmp_path / "chrome"
@@ -114,6 +120,11 @@ def test_inventory_shell_in_chromium(tmp_path, width, height):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=tmp_path)
+    )
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
     try:
         port = _wait_for_port(profile / "DevToolsActivePort", process)
         with urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5) as response:
@@ -124,7 +135,9 @@ def test_inventory_shell_in_chromium(tmp_path, width, height):
                 "width": width, "height": height, "deviceScaleFactor": 1,
                 "mobile": False,
             })
-            _cdp(sock, "Page.navigate", {"url": page.as_uri() + "#/inventory"})
+            _cdp(sock, "Page.navigate", {
+                "url": f"http://127.0.0.1:{server.server_port}/#/inventory",
+            })
             deadline = time.monotonic() + 15
             report = None
             while time.monotonic() < deadline:
@@ -165,6 +178,9 @@ def test_inventory_shell_in_chromium(tmp_path, width, height):
             png = _cdp(sock, "Page.captureScreenshot", {"format": "png"})
             (tmp_path / f"inventory-{width}.png").write_bytes(base64.b64decode(png["data"]))
     finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
         process.terminate()
         try:
             process.wait(timeout=5)

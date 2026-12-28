@@ -46,10 +46,22 @@ window.__checkpoint = null;""",
     )
     assert "window.__wire.push" in template and "if (reply.abort)" in template
     monkeypatch.setattr(browser, "PAGE_HTML", template)
+    monkeypatch.setattr(
+        browser, "ENTRY_SUFFIX",
+        b"\nexport { commonTimeFlight, doAction, navEpoch, S, presenceClient, "
+        b"commandMemory, resetGameUiContext, returnRuntime };\n",
+    )
     return request.getfixturevalue("thoughts_page")
 
 
 thoughts_page = browser.open_page
+
+
+def _entry(expression):
+    return (
+        "(async () => { const entry = await import('/static/app.js');"
+        f" return ({expression}); }})()"
+    )
 
 
 def _summary(state, *, through=12, cursor=None, more=False, events=(), completed=()):
@@ -71,7 +83,7 @@ def _no_presence(page):
 
 
 def _idle(page):
-    page.wait_js("commonTimeFlight === null")
+    page.wait_js(_entry("entry.commonTimeFlight === null"), await_promise=True)
     assert page.errors_since() == []
 
 
@@ -107,7 +119,7 @@ def test_lost_response_after_backend_commit_recovers_on_reload(open_page, api):
         f"GET {summary}": browser._reply(first, hold=True),
         "POST /actions": {**browser._reply({}, hold=True), "abort": True},
     })
-    page.js("void doAction('SLEEP')")
+    page.js(_entry("void entry.doAction('SLEEP')"), await_promise=True)
     page.wait_js("!!window.__held['POST /actions']")
     [send] = _wire(page, "POST /actions")
     key = send["token"]
@@ -152,20 +164,20 @@ def test_lost_response_after_backend_commit_recovers_on_reload(open_page, api):
     try:
         page.wait_js(f"window.__checkpoint === {snapshot['through']}", timeout=5)
     except AssertionError as error:
-        details = page.js(f"""({{
+        details = page.js(_entry(f"""{{
           override: window.__m481Overrides?.['GET {summary}'],
           fixture: window.__api?.['GET {summary}'],
           held: Object.keys(window.__held),
-          flight: commonTimeFlight?.nav, current: navEpoch,
-          summary: returnRuntime.summary,
-        }})""")
+          flight: entry.commonTimeFlight?.nav, current: entry.navEpoch,
+          summary: entry.returnRuntime.summary,
+        }}"""), await_promise=True)
         raise AssertionError((details, page.errors_since())) from error
     _idle(page)
     [lookup] = _wire(page, f"GET {receipt_path}")
     assert lookup["cache"] == "no-store"
     assert not _wire(page, "POST /actions")
     assert not _inspect_pending(page)
-    assert page.js("S.cursor") == 0
+    assert page.js(_entry("entry.S.cursor"), await_promise=True) == 0
     _no_presence(page)
     with env.factory() as session:
         assert session.query(CommandReceipt).filter_by(idempotency_key=key).count() == 1
@@ -323,7 +335,10 @@ def test_fenced_scene_key_is_opaque_and_does_not_send_a_header(open_page):
     page, _ = open_page(1440, 900, flag=True, overrides={
         f"POST {SCENE}": browser._reply({"ok": True}, hold=True),
     })
-    page.wait_js("presenceClient.joined && !!document.querySelector('#thoughts-bubble')")
+    page.wait_js(
+        _entry("entry.presenceClient.joined && !!document.querySelector('#thoughts-bubble')"),
+        await_promise=True,
+    )
     browser._press(page, "Своя команда")
     page.call("Input.insertText", {"text": "Свой текст команды"})
     browser._press(page, "Отправить")
@@ -368,14 +383,14 @@ def test_storage_denied_keeps_recovery_in_the_owning_session(open_page, reset_se
         "state": "committed", "http_status": 200, "result": {"ok": True},
     }))
     if reset_session:
-        assert page.js("commandMemory.size") == 1
-        page.js("resetGameUiContext()")
-        assert page.js("commandMemory.size") == 0
+        assert page.js(_entry("entry.commandMemory.size"), await_promise=True) == 1
+        page.js(_entry("entry.resetGameUiContext()"), await_promise=True)
+        assert page.js(_entry("entry.commandMemory.size"), await_promise=True) == 0
     page.js(f"window.__held['POST {SCENE}']()")
     page.wait_js("!document.getElementById('scene-act-go').disabled")
     if reset_session:
         # A late response from the previous session must not restore its row.
-        assert page.js("commandMemory.size") == 0
+        assert page.js(_entry("entry.commandMemory.size"), await_promise=True) == 0
     _trigger(page)
     _idle(page)
     assert len(_wire(page, f"GET {path}")) == (0 if reset_session else 1)
