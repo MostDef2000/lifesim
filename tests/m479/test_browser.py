@@ -66,6 +66,7 @@ def chromium(tmp_path):
             proc = subprocess.Popen(
                 [_chromium_binary(), "--headless=new", "--no-sandbox", "--disable-dev-shm-usage",
                  "--disable-background-networking", "--no-first-run", "--no-default-browser-check",
+                 "--enable-unsafe-swiftshader",
                  "--remote-debugging-port=0", f"--user-data-dir={profile}", "about:blank"],
                 stdout=subprocess.DEVNULL, stderr=stderr,
             )
