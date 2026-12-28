@@ -217,8 +217,9 @@ def test_autonomous_ui_gate_pins():
     assert js.count('classList.add("touched")') == 1
 
     # ---------- el() byte-pins untouched (m22/m121/m146) ----------
-    assert "for (const item of child) appendKids(node, item);" in js
-    assert 'else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);' in js
+    dom = _read(os.path.join(ROOT, "backend/app/web/dom.js"))
+    assert "for (const item of child) appendKids(node, item);" in dom
+    assert 'else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);' in dom
 
     # ---------- invariants still hold (m121/m146 counts) ----------
     assert js.count('location.hash = "#/profile";') == 3

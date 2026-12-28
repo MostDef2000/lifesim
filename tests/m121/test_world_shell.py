@@ -150,7 +150,9 @@ def test_world_shell_pins():
     # Map asset contour: the island map URL appears exactly once in app.js.
     assert js.count('"/static/static/map/world-island.jpg"') == 1
     # el()/api()/topbar byte-pins.
-    assert "for (const item of child) appendKids(node, item);" in js
+    assert "for (const item of child) appendKids(node, item);" in _read(
+        "backend/app/web/dom.js"
+    )
     assert 'if (path !== "/auth/me") route();' in js
     assert 'el("div", { class: "tabs" },' in js
     # Living map internals untouched (pinned blocks stay byte-identical).

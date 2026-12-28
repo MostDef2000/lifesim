@@ -81,7 +81,10 @@ import vm from "vm";
 
 const appJsPath = process.argv[2];
 const scenariosPath = process.argv[3];
-const appSrc = fs.readFileSync(appJsPath, "utf-8");
+const { pathToFileURL, fileURLToPath } = await import("node:url");
+const appUrl = pathToFileURL(appJsPath);
+const domPath = fileURLToPath(new URL("./dom.js", appUrl));
+const { runEntryModule } = await import(new URL("../../../tests/m500/vm_loader.mjs", appUrl));
 const scenarios = JSON.parse(fs.readFileSync(scenariosPath, "utf-8"));
 
 // Expose the lexical top-level bindings (const S/app/routes) to the driver.
@@ -641,11 +644,9 @@ function runScenarioAsync(name, spec) {
        })();`,
       context,
     );
-    vm.runInContext(appSrc + EXPOSE, context, { filename: "app.js" });
-    // wrap the driver so its returned promise is captured; the driver body
-    // sets globalThis.__result, which we return here.
-    const wrapped = `(async () => { ${spec.driver} return globalThis.__result; })();`;
-    const promise = vm.runInContext(wrapped, context, { filename: "driver.js" });
+    const promise = runEntryModule({
+      context, appPath: appJsPath, domPath, expose: EXPOSE, driver: spec.driver,
+    });
     return promise.then(
       (result) => ({ name, ok: true, result: result === undefined ? null : result }),
       (e) => ({ name, ok: false, error: String(e && e.stack || e) }),
@@ -1068,7 +1069,7 @@ def _run_harness(harness_js, harness_name, target_js, scenarios, scen_name):
     with open(scen_path, "w", encoding="utf-8") as f:
         json.dump(scenarios, f)
     proc = subprocess.run(
-        [_node(), harness_path, target_js, scen_path],
+        [_node(), "--experimental-vm-modules", harness_path, target_js, scen_path],
         capture_output=True, text=True, timeout=180,
     )
     assert proc.returncode == 0, (

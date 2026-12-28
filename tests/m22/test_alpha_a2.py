@@ -184,6 +184,8 @@ def test_a2_frontend_contract_pins():
 
     # #122: el() must recurse into array children (topbar tabs, admin/inventory
     # tables) and silently skip boolean children (auth page `isReg && ...`).
-    assert "for (const item of child) appendKids(node, item);" in js
-    assert 'typeof child === "boolean"' in js
+    with open("backend/app/web/dom.js", encoding="utf-8") as f:
+        dom = f.read()
+    assert "for (const item of child) appendKids(node, item);" in dom
+    assert 'typeof child === "boolean"' in dom
     assert 'el("div", { class: "tabs" },' in js

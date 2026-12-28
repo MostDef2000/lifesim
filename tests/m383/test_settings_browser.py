@@ -34,6 +34,7 @@ skips when the binary is present). Follows the tests/m367 real-Chromium
 pattern (``--remote-debugging-port=0`` + ``DevToolsActivePort``, real CDP
 Tab for ``:focus-visible``).
 """
+import io
 import json
 import shutil
 import subprocess
@@ -96,7 +97,7 @@ PAGE_HTML = """<!doctype html>
 <div id="app"><noscript>Нужен JavaScript.</noscript></div>
 <div id="toast" class="toast hidden"></div>
 <script>__STUB__</script>
-<script src="/static/app.js"></script>
+<script type="module" src="/static/app.js"></script>
 </body></html>
 """
 
@@ -182,18 +183,19 @@ class _CDP:
                 return reply.get("result", {})
             self.events.append(reply)
 
-    def js(self, expression):
+    def js(self, expression, *, await_promise=False):
         result = self.call("Runtime.evaluate",
-                           {"expression": expression, "returnByValue": True})
+                           {"expression": expression, "returnByValue": True,
+                            "awaitPromise": await_promise})
         details = result.get("exceptionDetails")
         if details:
             raise AssertionError(f"JS threw: {json.dumps(details)[:500]}")
         return result.get("result", {}).get("value")
 
-    def wait_js(self, expression, timeout=20):
+    def wait_js(self, expression, timeout=20, *, await_promise=False):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if self.js(expression):
+            if self.js(expression, await_promise=await_promise):
                 return True
             time.sleep(0.05)
         raise AssertionError(f"timed out waiting for: {expression}")
@@ -241,7 +243,7 @@ def _product_errors(errors):
     ]
 
 
-def _make_handler(web_root, fs_root):
+def _make_handler(web_root, fs_root, *, entry_suffix=b""):
     class Handler(SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(fs_root), **kwargs)
@@ -253,6 +255,16 @@ def _make_handler(web_root, fs_root):
                 # /static/app.js) — serve the REAL working-tree bytes
                 return str(web_root / clean[len("/static/"):].lstrip("/"))
             return str(fs_root / clean.lstrip("/"))
+
+        def send_head(self):
+            if entry_suffix and self.path == "/static/app.js":
+                body = (web_root / "app.js").read_bytes() + entry_suffix
+                self.send_response(200)
+                self.send_header("Content-Type", "text/javascript")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                return io.BytesIO(body)
+            return super().send_head()
 
         def log_message(self, *args):
             pass
@@ -373,7 +385,13 @@ def test_settings_screen_in_chromium(tmp_path, width, height):
     webroot.mkdir()
     (webroot / "index.html").write_text(PAGE_HTML, encoding="utf-8")
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(WEB, webroot))
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        _make_handler(
+            WEB, webroot,
+            entry_suffix=b"\nexport { S, gameUiContext };\nexport { ctxBackHash };\n",
+        ),
+    )
     threading.Thread(target=server.serve_forever, daemon=True).start()
     origin = f"http://127.0.0.1:{server.server_address[1]}"
 
@@ -557,7 +575,10 @@ def test_settings_screen_in_chromium(tmp_path, width, height):
             link = sess.js(RETURN_LINK_JS)
             assert link is not None, "return link missing"
             assert link["text"] == "← Вернуться на карту", link
-            back_hash = sess.js("ctxBackHash()")
+            back_hash = sess.js(
+                "(async () => (await import('/static/app.js')).ctxBackHash())()",
+                await_promise=True,
+            )
             assert back_hash == "#/world", back_hash
             assert link["href"] == back_hash, link
             assert link["height"] >= 44, (width, link)
@@ -575,14 +596,18 @@ def test_settings_screen_in_chromium(tmp_path, width, height):
             # navigation-only proof: LOD + POI are pre-set to sentinels, no
             # movement command may be issued by the control itself
             assert sess.js(
-                "S.mapLod = 'region'; gameUiContext.selectedPoiId = 7;"
-                "window.__net = []; true") is True
+                "(async () => { const { S, gameUiContext } = await import('/static/app.js');"
+                " S.mapLod = 'region'; gameUiContext.selectedPoiId = 7;"
+                " window.__net = []; return true; })()", await_promise=True,
+            ) is True
             sess.press("Enter", "Enter", 13)
             sess.wait_js(f"location.hash === {json.dumps(back_hash)}")
             after = sess.js(
-                "({hash: location.hash, lod: S.mapLod,"
+                "(async () => { const { S, gameUiContext } = await import('/static/app.js');"
+                " return {hash: location.hash, lod: S.mapLod,"
                 " poi: gameUiContext.selectedPoiId,"
-                " net: window.__net.slice()})")
+                " net: window.__net.slice()}; })()", await_promise=True,
+            )
             assert after["hash"] == back_hash, after
             assert after["lod"] == "region", after
             assert after["poi"] == 7, after

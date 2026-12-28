@@ -143,11 +143,11 @@ class TestAuthGate:
 
 class TestXsshYgiene:
     def test_no_innerhtml_for_data(self):
-        """AE5'''''': app.js renders API data via textContent only."""
-        path = os.path.join(
-            os.path.dirname(__file__), "../../backend/app/web/app.js"
-        )
-        src = open(path, encoding="utf-8").read()
-        assert "innerHTML" not in src
-        assert "document.write" not in src
-        assert "insertAdjacentHTML" not in src
+        """AE5'''''': app.js and its DOM helpers render API data as text."""
+        for name in ("app.js", "dom.js"):
+            path = os.path.join(os.path.dirname(__file__), "../../backend/app/web", name)
+            with open(path, encoding="utf-8") as f:
+                src = f.read()
+            assert "innerHTML" not in src, name
+            assert "document.write" not in src, name
+            assert "insertAdjacentHTML" not in src, name

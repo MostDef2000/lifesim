@@ -1,0 +1,84 @@
+{
+  "world": {
+    "api": [
+      "GET /auth/me",
+      "GET /characters/1",
+      "GET /characters/1",
+      "GET /characters/1/return-summary",
+      "GET /characters/1/tasks",
+      "GET /characters/1/tasks",
+      "GET /characters/by-user/1",
+      "GET /locations",
+      "GET /locations",
+      "GET /visual/characters/1/portrait",
+      "GET /visual/characters/1/portrait",
+      "GET /visual/references",
+      "GET /weather",
+      "GET /world",
+      "GET /world"
+    ],
+    "hashListeners": 1,
+    "static": [
+      "/static/app.js",
+      "/static/static/landing/concierge-cat-ref-face-tail.jpg",
+      "/static/static/landing/concierge-cat-ref-loaf.jpg",
+      "/static/static/map/tiles/lod1/0-0.webp",
+      "/static/static/map/tiles/lod1/0-1.webp",
+      "/static/static/map/tiles/lod1/0-2.webp",
+      "/static/static/map/tiles/lod1/1-0.webp",
+      "/static/static/map/tiles/lod1/1-1.webp",
+      "/static/static/map/tiles/lod1/1-2.webp",
+      "/static/static/map/tiles/manifest.json",
+      "/static/static/map/world-island.jpg",
+      "/static/style.css"
+    ]
+  },
+  "inventory": {
+    "api": [
+      "GET /auth/me",
+      "GET /characters/1/inventory",
+      "GET /characters/1/return-summary",
+      "GET /characters/by-user/1",
+      "GET /market/offers?status=active",
+      "GET /visual/characters/1/portrait",
+      "GET /world"
+    ],
+    "hashListeners": 1,
+    "static": ["/static/app.js", "/static/style.css"]
+  },
+  "appearance": {
+    "api": [
+      "GET /auth/me",
+      "GET /characters/1",
+      "GET /characters/1/inventory",
+      "GET /characters/1/return-summary",
+      "GET /characters/by-user/1",
+      "GET /visual/characters/1/portrait",
+      "GET /visual/characters/1/portrait",
+      "GET /weather",
+      "GET /world"
+    ],
+    "hashListeners": 1,
+    "static": ["/static/app.js", "/static/style.css"]
+  },
+  "anonymous": {
+    "api": ["GET /auth/me"],
+    "hashListeners": 1,
+    "static": [
+      "/static/app.js",
+      "/static/static/landing/concierge-cat-hero.webp",
+      "/static/style.css"
+    ]
+  },
+  "no_character": {
+    "api": [
+      "GET /auth/me",
+      "GET /characters/by-user/1",
+      "GET /characters/by-user/1",
+      "GET /personality/presets",
+      "GET /personality/presets"
+    ],
+    "hashListeners": 1,
+    "static": ["/static/app.js", "/static/style.css"]
+  }
+}

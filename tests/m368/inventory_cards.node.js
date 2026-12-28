@@ -12,7 +12,7 @@ const source = fs.readFileSync(path.join(__dirname, "../../backend/app/web/app.j
 // two recon slices plus the middle chunk between them (invSelectedPanel
 // calls invDetail, which lives there).
 const bounds = [
-  ["function appendKids(", "/* ---------- routing"],
+  ["function dayTime(", "/* ---------- routing"],
   ["const RETRY_HINT", "/* ---------- #306"],
   ["function weatherLabel(", "function topbar("],
   ["function svgIcon(", "/* ---------- world view"],
@@ -319,5 +319,8 @@ return (async () => {
   return "PASS: selection, filters, unknown type, sell draft, double-submit, stale guards, pinned shell";
 })();
 `;
-new Function(prelude + bounds.map(([a, b]) => extract(a, b)).join("\n") + scenario)()
+import("../../backend/app/web/dom.js")
+  .then(({ el, appendKids }) => new Function("el", "appendKids",
+    prelude + "\nglobalThis.document = document;\n" +
+    bounds.map(([a, b]) => extract(a, b)).join("\n") + scenario)(el, appendKids))
   .then(result => console.log(result), error => { console.error(error); process.exitCode = 1; });

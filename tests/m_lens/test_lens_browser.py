@@ -17,9 +17,10 @@ import json
 import os
 from pathlib import Path
 
+import pytest
 from tests.m440.test_goal_tasks_browser import _button
+from tests.m441 import test_thoughts_browser as browser
 from tests.m441.test_thoughts_browser import _calls, _reply
-from tests.m441.test_thoughts_browser import open_page as open_page
 from tests.m452.test_living_map_wave4 import PLACES, _world
 
 OBS = "/visual/observations"
@@ -30,6 +31,14 @@ MAP_POINT = ".map-card .m3-lens-point"
 SOURCE_RECT = ".m3-lens-source .m3-lens-rect"
 ISLAND = "/static/static/map/world-island.jpg"
 DETAIL = "/static/static/map/tiles/lod3/1-2.webp"
+
+thoughts_page = browser.open_page
+
+
+@pytest.fixture
+def open_page(monkeypatch, request):
+    monkeypatch.setattr(browser, "ENTRY_SUFFIX", b"\nexport { rerenderLivingMap };\n")
+    return request.getfixturevalue("thoughts_page")
 
 
 def _shot(page, name):
@@ -133,7 +142,10 @@ def test_world_point_poll_nested_rect_and_unavailable_retry(open_page):
         && parseFloat(point.style.left) === {area["x"] / 100}
         && parseFloat(point.style.top) === {area["y"] / 100};
     }})()""")
-    page.js("rerenderLivingMap()")
+    page.js(
+        "(async () => (await import('/static/app.js')).rerenderLivingMap())()",
+        await_promise=True,
+    )
     assert page.js(f"!!document.querySelector('{MAP_POINT}')?.checkVisibility()")
     _shot(page, "lens-world-1920x1080.png")
 
