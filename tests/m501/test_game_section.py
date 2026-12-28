@@ -11,7 +11,6 @@ from tests.m441.test_thoughts_browser import _api, _reply
 from tests.m501.support import (
     CHAR,
     ITEMS,
-    SCRATCH,
     SEMANTIC_TREE_JS,
     WEATHER,
     calls,
@@ -44,11 +43,11 @@ def snapshot(page, route):
 
 @pytest.mark.parametrize(("width", "height"), VIEWPORTS)
 @pytest.mark.parametrize("route", READY)
-def test_ready_matches_baseline(open_page, width, height, route):
+def test_ready_matches_baseline(open_page, tmp_path, width, height, route):
     page = open_page(width, height, route=route)
     actual = snapshot(page, route)
     key = f"{width}x{height}"
-    (SCRATCH / f"candidate-{route}-{key}.json").write_text(
+    (tmp_path / f"candidate-{route}-{key}.json").write_text(
         json.dumps(actual, ensure_ascii=False, indent=2)
     )
     screenshot(page, f"{route}-{key}.png")
