@@ -45,10 +45,11 @@ def test_bootstrap_tables(tmp_path):
     # #399 PR4 A1: presence_runtime_state (runtime generation singleton): 53 -> 54.
     # #400 W2-A: character_wishes (additive wish layer): 54 -> 55.
     # #472 PR-3A: visual_observation_renders + visual_observations: 55 -> 57.
+    # #481 PR-2A: command_receipts + character_return_checkpoints: 57 -> 59.
     assert "character_wishes" in tables, "wish table must exist after #400"
     assert "visual_observation_renders" in tables
     assert "visual_observations" in tables
-    assert len(tables) == 57, f"Expected 57 tables, found {len(tables)}: {tables}"
+    assert len(tables) == 59, f"Expected 59 tables, found {len(tables)}: {tables}"
 
     # Check basic rows
     cursor.execute("SELECT id, seed FROM worlds")

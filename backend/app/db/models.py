@@ -1019,6 +1019,43 @@ class CharacterCommandReceipt(Base):
     )
 
 
+# #481 PR-2A: common idempotency receipt for player commands. Additive only:
+# create_all creates it, SchemaMeta stays 0.15.0, no backfill. Same
+# (character_id, idempotency_key) replays the recorded HTTP outcome; a
+# different payload hash is a conflict. No automatic deletion/TTL.
+class CommandReceipt(Base):
+    __tablename__ = "command_receipts"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    character_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    world_id = Column(String, ForeignKey("worlds.id"), nullable=False)
+    idempotency_key = Column(String, nullable=False)
+    payload_hash = Column(String, nullable=False)
+    route = Column(String, nullable=False)
+    http_status = Column(Integer, nullable=False)
+    outcome_json = Column(Text, nullable=False)
+    game_timestamp = Column(Integer, nullable=False)
+    event_cursor = Column(Integer, nullable=False)
+    created_at = Column(Float, nullable=False)  # UTC seconds
+    __table_args__ = (
+        UniqueConstraint("character_id", "idempotency_key"),
+        Index("ix_command_receipts_owner_character", "owner_id", "character_id"),
+    )
+
+
+# #481 PR-2A: durable acknowledged return-snapshot checkpoint (one row per
+# character). The OFF-mode return boundary is the last checkpoint acknowledged
+# by the client, never an inferred disconnect instant. Additive only.
+class CharacterReturnCheckpoint(Base):
+    __tablename__ = "character_return_checkpoints"
+    character_id = Column(String, ForeignKey("characters.id"), primary_key=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    world_id = Column(String, ForeignKey("worlds.id"), nullable=False)
+    event_id = Column(Integer, nullable=False)
+    game_timestamp = Column(Integer, nullable=False)
+    acknowledged_at = Column(Float, nullable=False)  # UTC seconds
+
+
 # #399 PR4 A1: durable runtime-generation singleton. ONE row (id=1) holds the
 # currently published runtime generation; the ticker flock owner is the only
 # writer (ticker._publish_runtime_generation). Additive only: create_all

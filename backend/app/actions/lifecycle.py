@@ -1078,7 +1078,7 @@ def complete_task(
     log_event(
         session, world_id, game_timestamp, EventType.TASK_COMPLETED,
         actor_id=character.id,
-        payload={"task_type": task_type}
+        payload={"task_type": task_type, "task_id": task.id}
     )
     session.flush()
 

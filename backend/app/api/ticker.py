@@ -68,41 +68,6 @@ class _FixedPresenceClock:
         return 0.0
 
 
-def _live_presence_holds(session) -> bool:
-    """#399 PR4 A3b (C3): any live PRESENT lease in this world?
-
-    Live means PRESENT with a real-time TTL in the future of the presence
-    clock (the same clock the lease service uses). Read-only; the caller
-    owns the transaction.
-
-    C2a (#441): inside a live tick the driver pins ONE UTC authority instant
-    on ``session.info`` -- this check reads it instead of sampling again, so
-    the pause decision uses the same instant as the expiry sweep. Outside a
-    tick the key is absent and the real clock is used.
-    """
-    from app.actions import arbiter
-    from app.db.models import CharacterPresence
-    from app.presence import lease as presence_lease
-
-    authority_now = session.info.get(presence_lease.AUTHORITY_NOW_INFO)
-    now = (
-        float(authority_now)
-        if authority_now is not None
-        else arbiter.utc_now(None)
-    )
-    return (
-        session.query(CharacterPresence)
-        .filter(
-            CharacterPresence.state == presence_lease.STATE_PRESENT,
-            CharacterPresence.expires_at.isnot(None),
-            CharacterPresence.expires_at > now,
-        )
-        .first()
-        is not None
-    )
-
-
-
 def _ensure_character_health(session, world_id: str) -> None:
     """Data-integrity self-heal before the tick's health phase.
 
@@ -197,15 +162,12 @@ def step_world_live_in_session(session, settings, carry: float) -> float:
         if expired:
             session.info[presence_lease.PRESENCE_MUTATED_INFO] = True
     if bool(row.is_paused):
-        # #399 PR4 A3b (C3/A02/A09): under presence authority the pause only
-        # holds while a live PRESENT lease exists (real-time TTL). After the
-        # last leave or a real-time expiry the next tick resumes AI even
-        # though WorldClock.is_paused is set. Flag OFF keeps the legacy skip.
-        if (
-            not settings.world.presence_authority_enabled
-            or _live_presence_holds(session)
-        ):
-            return carry  # paused: skip ticking, keep the task alive
+        # #481 PR-2A: the world clock pause freezes EVERY flag mode. The
+        # presence expiry sweep above still runs and records real-time lease
+        # expiry, but no simulation step (and no downtime replay) happens until
+        # an administrative resume clears WorldClock.is_paused. The fractional
+        # carry is preserved across the pause unchanged.
+        return carry  # paused: skip ticking, keep the task alive
     due = carry + float(row.time_scale) * (
         settings.world.live_tick_interval_s / 60.0
     )

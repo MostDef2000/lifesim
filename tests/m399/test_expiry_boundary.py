@@ -60,7 +60,8 @@ def test_paused_subminute_tick_commits_only_flag_on_expiry(tick_env, monkeypatch
         utc = Mock(wraps=env.clock.now_utc)
         monkeypatch.setattr(env.clock, "now_utc", utc)
         settings = env.settings if flag else _flag_off(env)
-        assert _tick(env, settings=_with_tick_interval(settings)) == (0.25 if flag else 0)
+        # Administrative pause freezes simulation carry in both modes.
+        assert _tick(env, settings=_with_tick_interval(settings)) == 0.0
 
     state, now, loss = _presence_at_tick(env)
     assert now == G

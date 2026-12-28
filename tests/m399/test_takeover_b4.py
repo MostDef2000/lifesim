@@ -11,9 +11,8 @@ Takeover (C3, spec §7 A01/A02/A04/A06/A09):
 * Player work is not backdated (A09): a planned player task activated after
   join is dated at the current game clock, never at a pre-join chain end.
 * After the last leave or a real-time lease expiry (TTL is real time,
-  A02/A09) the AI resumes on the next tick, including a paused world: the
-  tick body is driven directly with ``WorldClock.is_paused`` set and must
-  still advance the character's AI at the current game timestamp.
+  A02/A09) the AI resumes on the next unpaused tick. An administrative
+  pause freezes simulation, not real-time expiry.
 
 B4 legacy mixed queue (C5):
 * With the flag ON a mixed queue keeps advancing legitimate ``planned`` work
@@ -53,6 +52,7 @@ from app.db.models import (
     Character,
     CharacterHealth,
     CharacterNeeds,
+    CharacterPresenceEvent,
     CharacterTask,
     WorldClock,
 )
@@ -153,9 +153,9 @@ def _tick(env, *, settings=None, carry=0.0):
     )
 
 
-def _set_paused(env):
+def _set_paused(env, paused=True):
     with env.factory() as session:
-        session.get(WorldClock, env.world_id).is_paused = True
+        session.get(WorldClock, env.world_id).is_paused = paused
         session.commit()
 
 
@@ -328,10 +328,10 @@ def test_flag_on_joined_player_work_is_not_backdated(tick_env):
 
 
 # ---------------------------------------------------------------------------
-# C3/A02/A09: AI resumes after leave/expiry, even while the ticker is paused
+# C3/A02/A09: AI resumes after leave/expiry once administrative pause clears
 # ---------------------------------------------------------------------------
 
-def test_flag_on_paused_tick_resumes_ai_after_last_leave(tick_env):
+def test_flag_on_ai_after_last_leave_waits_for_resume(tick_env):
     env = tick_env
     with _joined(env) as joined:
         response = joined.client.post(
@@ -341,13 +341,16 @@ def test_flag_on_paused_tick_resumes_ai_after_last_leave(tick_env):
 
     _set_paused(env)
     _paused_tick(env)
+    assert not _active_tasks(env)
+    _set_paused(env, False)
+    _tick(env)
 
     assert _active_tasks(env), (
         "AI did not resume on the first tick after the last leave"
     )
 
 
-def test_flag_on_paused_tick_resumes_ai_after_real_time_expiry(tick_env):
+def test_flag_on_ai_after_real_time_expiry_waits_for_resume(tick_env):
     env = tick_env
     with _joined(env):
         # TTL is 45 s of REAL time; the game clock never moves here.
@@ -355,6 +358,13 @@ def test_flag_on_paused_tick_resumes_ai_after_real_time_expiry(tick_env):
         _set_paused(env)
         _paused_tick(env)
 
+    assert not _active_tasks(env)
+    with env.factory() as session:
+        assert session.query(CharacterPresenceEvent).filter_by(
+            character_id=CHARACTER, reason="expire",
+        ).count() == 1
+    _set_paused(env, False)
+    _tick(env)
     assert _active_tasks(env), (
         "AI did not resume after the lease expired in real time"
     )

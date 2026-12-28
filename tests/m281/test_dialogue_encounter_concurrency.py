@@ -1,56 +1,64 @@
 """#281 — dialogue encounter concurrency: two concurrent POSTs, same pair.
 
-Investigation-first slice: pin the ACTUAL behavior of two concurrent
-``POST /dialogue/{sid}/message`` requests for the same (character, npc) pair.
-The explore analysis (GPT-6.1 Terra) predicted the race does NOT exist because
-the endpoint's user-message INSERT+flush (app.py:2110-2115) acquires SQLite's
-single-writer lock BEFORE the hook's cooldown check (dialogue.py:129-149),
-serializing the two requests. This test verifies that empirically and pins the
-OBSERVED behavior (never the prediction).
+Pin the ACTUAL behavior of two concurrent ``POST /dialogue/{sid}/message``
+requests for the same (character, npc) pair under PR-2A's two-phase dialogue
+execution. The test verifies the observed behavior, not a predicted race.
 
 OBSERVED behavior (both cases, deterministic across repeated runs):
 
 The endpoint is a sync ``def`` → FastAPI runs it in a threadpool, so two
 concurrent requests run in two worker threads, each with its own DB session /
 connection from the production engine factory (WAL + synchronous NORMAL +
-foreign_keys ON + 15s busy timeout, check_same_thread=False). The endpoint's
-statement ordering (app.py:2098-2163) is:
+foreign_keys ON + 15s busy timeout, check_same_thread=False). PR-2A separates
+generation from the write critical section:
 
-    reads → safety_check → session.get x2 → _world_now
-    → session.add(user msg) + session.flush()   ← INSERT: acquires writer lock
-    → build_context → history → llm_reply → fallback → suggested
-    → apply_dialogue_encounter (the hook: cooldown check + delta + event)
-    → session.add(npc msg) → session.commit()   ← releases writer lock
+    generation (outside the writer transaction):
+      reads → safety_check → build_context → history
+      → llm_reply → fallback → suggested responses
+    write (command_receipts.execute_command):
+      BEGIN IMMEDIATE → revalidate → user-message flush
+      → apply_dialogue_encounter (cooldown check + delta + event)
+      → NPC message → receipt → commit
+
+The initial validation writer transaction is rolled back before generation;
+the write critical section is the transaction opened by execute_command.
+Thus build_context/llm_reply do not hold SQLite's single-writer lock.
 
 The coordination (threading.Event, NOT a barrier — a correct single-writer
 implementation would deadlock on a barrier that requires both to hold progress
 simultaneously) forces the interleaving:
 
-    A: INSERT+flush (acquires writer lock) → build_context (signals a_flushed)
-       → hook (waits for b_pre_insert, then a short window-widening sleep)
-       → real hook (cooldown check sees only A's own flushed user message,
-         excluded by ID → applied) → delta + event → commit (releases lock).
-    B: (started only after a_flushed) reads → safety_check (signals
-       b_pre_insert, records B's thread ident) → INSERT+flush (BLOCKS on A's
-       writer lock — the 15s busy timeout makes it wait, not raise)
-       → [unblocks after A's commit]
+    A: generation → execute_command BEGIN IMMEDIATE (wins the writer lock)
+       → user-message flush → wrapped hook signals a_flushed
+       → waits for B's first BEGIN IMMEDIATE attempt
+       → window-widening sleep → real hook (cooldown check sees only A's own
+         flushed user message, excluded by ID → applied) → delta + event
+       → NPC message → commit (releases lock).
+    B: (started only after a_flushed) safety_check records B's thread ident
+       → first BEGIN IMMEDIATE (initial validation writer_txn) BLOCKS on A's
+         writer lock — the 15s busy timeout makes it wait, not raise
+       → [unblocks after A's commit] → generation → second BEGIN IMMEDIATE
        → hook (cooldown check now sees A's COMMITTED user message:
          game_timestamp == now_ts > now_ts - 30, not excluded by ID
          → applied: False) → commit.
 
-DIRECT PROOF OF BLOCKING (the mechanism, not just the outcome): the test
-measures the wall-clock duration of B's FIRST session.flush() — the
-user-message INSERT at app.py:2115 that contends with A's writer lock — via
-SQLAlchemy before_flush/after_flush listeners on the Session class (guarded by
-B's thread ident + a one-shot flag so B's later flushes — the hook's
-log_event flush and the commit flush — never overwrite the first measurement).
-A holds the writer lock for ~OVERLAP_SLEEP (0.3s) after b_pre_insert, and B's
-first flush starts right after b_pre_insert, so an uncontended flush (~1-5ms)
-is impossible in this window: the measured duration >= 0.15s is only reachable
-if B's flush actually WAITED on A's lock. That flush-duration assertion is the
-mechanism pin; the outcome assertions below pin the contract. B's cooldown
-check runs strictly AFTER A's commit — it sees A's committed message and
-skips. No double-apply, no double-event, no "database is locked" error.
+DIRECT PROOF OF CONTENTION AND ORDERING (the mechanism, not just the
+outcome): the test measures the wall-clock duration of B's FIRST
+``BEGIN IMMEDIATE`` via SQLAlchemy engine before_cursor_execute/
+after_cursor_execute listeners, guarded by B's thread ident + a one-shot flag
+so B's later transaction never overwrites the first measurement. A holds the
+writer lock for ~OVERLAP_SLEEP (0.3s) after B attempts its first BEGIN
+IMMEDIATE, so an uncontended begin (~1-5ms) is impossible in this window: the
+measured duration >= 0.15s is only reachable if B actually WAITED on A's lock.
+That first-begin duration proves contention during the overlap. A second
+engine timestamp records B's SECOND BEGIN IMMEDIATE — the execute_command
+write transaction immediately before B's cooldown check — and a one-shot
+Session after_commit listener records A's commit time. The ordering assertion
+requires B's second begin to start at/after A's commit, proving B's write
+section began only after A committed. The outcome assertions below pin the
+single-event/single-row contract. B's cooldown check runs strictly AFTER A's
+commit — it sees A's committed message and skips. No double-apply, no
+double-event, no "database is locked" error.
 
 Pinned here (the OBSERVED contract — do not redesign):
 
@@ -66,17 +74,21 @@ Pinned here (the OBSERVED contract — do not redesign):
   ``{"applied": false}`` with null milestones. No RELATIONSHIP_FORMED.
 - Both requests return 200 (the 15s busy timeout absorbs the lock wait — B
   never surfaces a sqlite3.OperationalError).
-- B's first flush (the user-message INSERT) is measured to take >= 0.15s —
-  the direct proof it blocked on A's writer lock (an uncontended flush is
-  ~1-5ms; the window-widening sleep holds A's lock ~0.3s).
+- B's first BEGIN IMMEDIATE is measured to take >= 0.15s — the direct proof
+  it contended with A's writer lock during the overlap (an uncontended begin
+  is ~1-5ms; the window-widening sleep holds A's lock ~0.3s).
+- B's second BEGIN IMMEDIATE starts at/after A's recorded commit time — the
+  direct proof that B's execute_command write section, immediately before its
+  cooldown check, began only after A committed.
 
 The LLM reply path is left at its deterministic fallback (llm off by default —
 the m195 baseline); the hook runs once after the source resolves, so fallback
 parity is the deterministic path. No cooldown logic is mocked: the real
 ``apply_dialogue_encounter`` runs for both requests. The only monkeypatches are
-synchronization seams (safety_check / build_context / the hook wrapper) that
-call the REAL functions and add Event signaling + a window-widening sleep —
-they change no behavior.
+synchronization seams (safety_check / the hook wrapper) that call the REAL
+functions and add Event signaling + a window-widening sleep — they change no
+behavior. The engine listeners and Session after_commit listener are
+measurement-only.
 """
 
 import os
@@ -110,8 +122,8 @@ from app.world.social_seed import seed_social  # noqa: E402
 
 SETTINGS = None
 
-# Window-widener: A's hook sleeps this long (after B has started its
-# INSERT+flush) so B's flush is provably in-flight (blocked on A's writer
+# Window-widener: A's hook sleeps this long after B has attempted its first
+# BEGIN IMMEDIATE, so that begin is provably in-flight (blocked on A's writer
 # lock) before A commits. This is a window-widener on top of the Event
 # coordination (the m189 slow-transport pattern), not the coordination itself.
 OVERLAP_SLEEP = 0.3
@@ -235,35 +247,45 @@ def _start(client, npc_id):
 def run_concurrent_pair(client, sid, monkeypatch, overlap_sleep=OVERLAP_SLEEP):
     """Drive two concurrent POST /dialogue/{sid}/message requests with a
     coordinated interleaving (see module docstring). Returns
-    (response_a, response_b, b_first_flush_duration) where responses are the
-    raw starlette Response objects (check .status_code / .json()) and
-    b_first_flush_duration is the measured wall-clock duration (seconds) of
-    B's FIRST session.flush() — the user-message INSERT at app.py:2115 that
-    contends with A's writer lock. A duration >= the window-widening sleep
-    proves B's flush blocked on A's lock (an uncontended flush is ~1-5ms).
+    (response_a, response_b, b_begin_duration, a_commit_time,
+    b_second_begin_start) where responses are the raw starlette Response
+    objects (check .status_code / .json()). b_begin_duration measures B's
+    FIRST BEGIN IMMEDIATE and proves contention during the overlap;
+    a_commit_time is A's commit timestamp; b_second_begin_start is the start
+    of B's SECOND BEGIN IMMEDIATE, the execute_command write transaction that
+    precedes B's cooldown check. The ordering assertion proves that write
+    section began only after A committed.
 
     The monkeypatches are synchronization seams only: each wrapper calls the
     REAL function and adds Event signaling (and, for A's hook, a
-    window-widening sleep). The SQLAlchemy before_flush/after_flush listeners
-    are measurement-only (they record B's first-flush duration and change no
-    behavior). No cooldown logic is mocked.
+    window-widening sleep). The SQLAlchemy engine cursor listeners and the
+    Session after_commit listener are measurement-only. No cooldown logic is
+    mocked.
     """
     real_safety_check = dialogue_mod.safety_check
-    real_build_context = dialogue_mod.build_context
     real_hook = dialogue_mod.apply_dialogue_encounter
+    engine = client.app.state.session_factory.kw["bind"]
 
-    a_flushed = threading.Event()    # A completed INSERT+flush (holds lock)
-    b_pre_insert = threading.Event()  # B is about to INSERT+flush
+    a_flushed = threading.Event()  # A is inside the writer txn after user flush
+    b_lock_attempted = threading.Event()  # B is attempting its first BEGIN
     lock = threading.Lock()
-    counts = {"safety_check": 0, "build_context": 0, "hook": 0}
+    counts = {"safety_check": 0, "hook": 0}
 
-    # B's thread ident + first-flush measurement. b_ident is written on B's
-    # thread (in wrapped_safety_check) and read by the flush callbacks; the
-    # ident + one-shot flag isolate B's FIRST flush from every other flush.
+    # A's thread ident and commit timestamp are captured in the real hook and
+    # the one-shot Session after_commit listener, respectively.
+    a_ident = None
+    a_commit_time = None
+    a_commit_recorded = False
+
+    # B's thread ident + begin measurements. b_ident is written on B's thread
+    # (in wrapped_safety_check) and read by the cursor callbacks. The begin
+    # index isolates the first validation begin from the second write begin.
     b_ident = None
-    b_flush_start = None
-    b_flush_duration = None
-    b_first_flush_measured = False
+    b_begin_count = 0
+    b_begin_start = None
+    b_begin_duration = None
+    b_begin_measured = False
+    b_second_begin_start = None
 
     def wrapped_safety_check(content):
         nonlocal b_ident
@@ -273,75 +295,86 @@ def run_concurrent_pair(client, sid, monkeypatch, overlap_sleep=OVERLAP_SLEEP):
         result = real_safety_check(content)
         if n == 2:  # B's call (A's is first — A is started first)
             b_ident = threading.get_ident()
-            b_pre_insert.set()
-        return result
-
-    def wrapped_build_context(session, world_id, user_char, npc):
-        with lock:
-            counts["build_context"] += 1
-            n = counts["build_context"]
-        result = real_build_context(session, world_id, user_char, npc)
-        if n == 1:  # A's call (first build_context = A; it runs right after
-            # A's INSERT+flush, so A holds the writer lock here)
-            a_flushed.set()
         return result
 
     def wrapped_hook(session, world_id, session_row, now_ts, settings):
+        nonlocal a_ident
         with lock:
             counts["hook"] += 1
             n = counts["hook"]
-        if n == 1:  # A's hook (first hook = A; B's hook is after B's flush,
-            # which is after A's commit)
-            # A holds the writer lock from its INSERT+flush. Wait until B has
-            # started its INSERT+flush (b_pre_insert), then widen the window
-            # so B's flush is provably in-flight (blocked on A's lock) before
-            # A commits.
-            assert b_pre_insert.wait(timeout=10), \
-                "B never reached its INSERT+flush (b_pre_insert not set)"
+        if n == 1:  # A's hook: inside execute_command's writer transaction,
+            # after A's user-message flush and before the real cooldown check.
+            a_ident = threading.get_ident()
+            a_flushed.set()
+            # A holds the writer lock here. Wait until B actually attempts its
+            # first BEGIN IMMEDIATE, then widen the window so that begin is
+            # provably blocked on A's lock before A commits.
+            assert b_lock_attempted.wait(timeout=10), \
+                "B never attempted BEGIN IMMEDIATE (b_lock_attempted not set)"
             time.sleep(overlap_sleep)
         return real_hook(session, world_id, session_row, now_ts, settings)
 
-    # Measurement-only: record the wall-clock duration of B's FIRST flush
-    # (the user-message INSERT at app.py:2115). Class-level listeners fire for
-    # every session; the ident + one-shot guard isolate B's first flush so the
-    # hook's log_event flush and the commit flush never overwrite it.
-    def _before_flush(session, flush_context, instances):
-        nonlocal b_flush_start
-        if (b_ident is not None and threading.get_ident() == b_ident
-                and not b_first_flush_measured):
-            b_flush_start = time.perf_counter()
+    # Measurement-only: record B's first-begin duration and the start of its
+    # second begin (the execute_command write transaction). Engine-level
+    # listeners fire for every connection; the ident and begin index isolate
+    # the two transactions.
+    def _before_begin(conn, cursor, statement, parameters, context, executemany):
+        nonlocal b_begin_count, b_begin_start, b_second_begin_start
+        if not (statement.strip().upper() == "BEGIN IMMEDIATE"
+                and b_ident is not None and threading.get_ident() == b_ident):
+            return
+        b_begin_count += 1
+        if b_begin_count == 1:
+            if not b_begin_measured and b_begin_start is None:
+                b_begin_start = time.perf_counter()
+                b_lock_attempted.set()
+        elif b_begin_count == 2 and b_second_begin_start is None:
+            b_second_begin_start = time.perf_counter()
 
-    def _after_flush(session, flush_context):
-        nonlocal b_flush_duration, b_first_flush_measured
-        if (b_ident is not None and threading.get_ident() == b_ident
-                and not b_first_flush_measured and b_flush_start is not None):
-            b_flush_duration = time.perf_counter() - b_flush_start
-            b_first_flush_measured = True
+    def _after_begin(conn, cursor, statement, parameters, context, executemany):
+        nonlocal b_begin_duration, b_begin_measured
+        if (statement.strip().upper() == "BEGIN IMMEDIATE"
+                and b_ident is not None and threading.get_ident() == b_ident
+                and b_begin_count == 1 and not b_begin_measured
+                and b_begin_start is not None):
+            b_begin_duration = time.perf_counter() - b_begin_start
+            b_begin_measured = True
+
+    # Measurement-only: A's commit timestamp, captured once on A's thread.
+    def _after_commit(session):
+        nonlocal a_commit_time, a_commit_recorded
+        if (a_ident is not None and threading.get_ident() == a_ident
+                and not a_commit_recorded):
+            a_commit_time = time.perf_counter()
+            a_commit_recorded = True
 
     monkeypatch.setattr(dialogue_mod, "safety_check", wrapped_safety_check)
-    monkeypatch.setattr(dialogue_mod, "build_context", wrapped_build_context)
     monkeypatch.setattr(dialogue_mod, "apply_dialogue_encounter", wrapped_hook)
-    event.listen(Session, "before_flush", _before_flush)
-    event.listen(Session, "after_flush", _after_flush)
+    event.listen(engine, "before_cursor_execute", _before_begin)
+    event.listen(engine, "after_cursor_execute", _after_begin)
+    event.listen(Session, "after_commit", _after_commit)
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
             fut_a = pool.submit(
                 client.post, f"/dialogue/{sid}/message", json={"content": "Привет!"})
-            # Wait until A has completed its INSERT+flush (holds the writer
-            # lock), THEN start B — so B's INSERT+flush is guaranteed to
-            # contend with A.
+            # Wait until A is inside its writer critical section after the
+            # user-message flush, THEN start B — so B's first BEGIN IMMEDIATE
+            # is guaranteed to contend with A.
             assert a_flushed.wait(timeout=10), \
-                "A never completed its INSERT+flush (a_flushed not set)"
+                "A never entered its writer critical section (a_flushed not set)"
             fut_b = pool.submit(
                 client.post, f"/dialogue/{sid}/message", json={"content": "Привет!"})
             resp_a = fut_a.result(timeout=30)
             resp_b = fut_b.result(timeout=30)
     finally:
-        # Class-level listeners are GLOBAL — remove them so nothing leaks into
-        # other tests.
-        event.remove(Session, "before_flush", _before_flush)
-        event.remove(Session, "after_flush", _after_flush)
-    return resp_a, resp_b, b_flush_duration
+        # Engine and Session listeners are GLOBAL — remove them so nothing
+        # leaks into other tests.
+        event.remove(engine, "before_cursor_execute", _before_begin)
+        event.remove(engine, "after_cursor_execute", _after_begin)
+        event.remove(Session, "after_commit", _after_commit)
+    return (
+        resp_a, resp_b, b_begin_duration, a_commit_time, b_second_begin_start,
+    )
 
 
 # ---------- (a) Creation: no canonical row ----------
@@ -359,18 +392,30 @@ def test_concurrent_creation_single_event_single_row(tmp_path, monkeypatch):
     before = _event_ids(factory, wid)
     sid = _start(client, npc)
 
-    resp_a, resp_b, b_flush = run_concurrent_pair(client, sid, monkeypatch)
+    resp_a, resp_b, b_begin_duration, a_commit_time, b_second_begin_start = \
+        run_concurrent_pair(client, sid, monkeypatch)
 
     # Both requests succeed — the 15s busy timeout absorbs B's lock wait, so
     # B never surfaces a sqlite3.OperationalError ("database is locked").
     assert resp_a.status_code == 200, resp_a.text
     assert resp_b.status_code == 200, resp_b.text
-    # MECHANISM: B's first flush (the user-message INSERT) was measured — and
-    # it took >= 0.15s, only reachable if it WAITED on A's writer lock (an
-    # uncontended flush is ~1-5ms; A holds the lock ~0.3s after b_pre_insert).
-    assert b_flush is not None, "B's first flush was not measured"
-    assert b_flush >= 0.15, \
-        f"B's first flush too fast ({b_flush:.3f}s) — it did not block on A's lock"
+    # MECHANISM: B's first BEGIN IMMEDIATE was measured — and it took >= 0.15s,
+    # only reachable if it WAITED on A's writer lock (an uncontended begin is
+    # ~1-5ms; A holds the lock ~0.3s after b_lock_attempted).
+    assert b_begin_duration is not None, \
+        "B's first BEGIN IMMEDIATE was not measured"
+    assert b_begin_duration >= 0.15, \
+        f"B's first BEGIN IMMEDIATE too fast ({b_begin_duration:.3f}s) — " \
+        "it did not block on A's lock"
+    # ORDERING: B's second BEGIN IMMEDIATE is execute_command's write
+    # transaction immediately before B's cooldown check. It must start at or
+    # after A's commit; the first-begin duration alone does not prove this.
+    assert a_commit_time is not None, "A's commit time was not recorded"
+    assert b_second_begin_start is not None, \
+        "B's second BEGIN IMMEDIATE was not measured"
+    assert b_second_begin_start >= a_commit_time, \
+        "B's write transaction began before A committed " \
+        f"({b_second_begin_start:.6f} < {a_commit_time:.6f})"
 
     body_a = resp_a.json()
     body_b = resp_b.json()
@@ -424,16 +469,28 @@ def test_concurrent_band_crossing_single_event(tmp_path, monkeypatch):
     before_rel_events = _rel_event_count(factory, wid)
     sid = _start(client, npc)
 
-    resp_a, resp_b, b_flush = run_concurrent_pair(client, sid, monkeypatch)
+    resp_a, resp_b, b_begin_duration, a_commit_time, b_second_begin_start = \
+        run_concurrent_pair(client, sid, monkeypatch)
 
     assert resp_a.status_code == 200, resp_a.text
     assert resp_b.status_code == 200, resp_b.text
-    # MECHANISM: B's first flush (the user-message INSERT) was measured — and
-    # it took >= 0.15s, only reachable if it WAITED on A's writer lock (an
-    # uncontended flush is ~1-5ms; A holds the lock ~0.3s after b_pre_insert).
-    assert b_flush is not None, "B's first flush was not measured"
-    assert b_flush >= 0.15, \
-        f"B's first flush too fast ({b_flush:.3f}s) — it did not block on A's lock"
+    # MECHANISM: B's first BEGIN IMMEDIATE was measured — and it took >= 0.15s,
+    # only reachable if it WAITED on A's writer lock (an uncontended begin is
+    # ~1-5ms; A holds the lock ~0.3s after b_lock_attempted).
+    assert b_begin_duration is not None, \
+        "B's first BEGIN IMMEDIATE was not measured"
+    assert b_begin_duration >= 0.15, \
+        f"B's first BEGIN IMMEDIATE too fast ({b_begin_duration:.3f}s) — " \
+        "it did not block on A's lock"
+    # ORDERING: B's second BEGIN IMMEDIATE is execute_command's write
+    # transaction immediately before B's cooldown check. It must start at or
+    # after A's commit; the first-begin duration alone does not prove this.
+    assert a_commit_time is not None, "A's commit time was not recorded"
+    assert b_second_begin_start is not None, \
+        "B's second BEGIN IMMEDIATE was not measured"
+    assert b_second_begin_start >= a_commit_time, \
+        "B's write transaction began before A committed " \
+        f"({b_second_begin_start:.6f} < {a_commit_time:.6f})"
 
     body_a = resp_a.json()
     body_b = resp_b.json()
