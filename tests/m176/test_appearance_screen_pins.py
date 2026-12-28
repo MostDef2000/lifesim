@@ -5,15 +5,12 @@ backend/app/web/app.js + backend/app/web/style.css, in the
 m157/m170/m173/m175 house style (exact literal counts — update
 deliberately, never weaken):
 
-- Navigation: "#/appearance" registered in the routes registry exactly once
-  (that entry IS the dispatch target of route()'s (routes[hash] || viewWorld)
-  call), topbar tab «Образ» exactly once as the LAST base tab, and the
+- Navigation: #499 exercises actual route dispatch and the shared shell.
+  Keep the legacy topbar tab «Образ» exactly once as the LAST base tab, and the
   role-gated «Админ» tab still pushed AFTER it (appearance before admin).
-- Screen structure: viewAppearance + renderAppearance each once;
-  viewAppearance re-reads the AUTHORITATIVE character (GET
-  /characters/${cid}, bare template literal) before the inventory read; the
-  five zone headings («Текущий образ» / «Режим одежды» / «Сохранённые
-  образы» / «Гардероб» / «Примерка») are present as text literals.
+- Screen structure: #499 checks authoritative read order and explicit retry.
+  Keep the five zone headings («Текущий образ» / «Режим одежды» /
+  «Сохранённые образы» / «Гардероб» / «Примерка») as text-literal pins.
 - Honest states (#65 = no fake capability): saved outfits are NOT offered —
   «Сохранённые образы пока недоступны» and NO «Сохранить образ»-like button
   anywhere in app.js; the worn list shows the honest empty «Ничего не
@@ -75,10 +72,6 @@ def _inventory_block():
     return _slice(JS, "function renderInventory(", APPEARANCE_MARK)
 
 
-def _view_appearance_block():
-    return _slice(JS, "async function viewAppearance()", "function renderAppearance(")
-
-
 def _wear_toggle_block():
     return _slice(JS, "async function wearToggle(", "function invSellRow(")
 
@@ -89,21 +82,8 @@ def _chips_block():
 
 # ---------- 1: route + tab + dispatch ----------
 
-def test_appearance_route_and_tab_pins():
-    # Route + tab + view, each exactly once — same shape as the m170/m173
-    # route pins; direct hash navigation must resolve #/appearance.
-    assert JS.count('"#/appearance": viewAppearance') == 1
+def test_legacy_appearance_tab_order_pins():
     assert JS.count('["#/appearance", "Образ"]') == 1
-    assert JS.count("async function viewAppearance()") == 1
-    assert JS.count("function renderAppearance(") == 1
-    assert JS.count('location.hash = "#/appearance";') == 1
-    # Loader + final render share the same active-tab bar: 2 call sites.
-    assert JS.count('topbar("#/appearance")') == 2
-    # Dispatch: the entry sits INSIDE the routes registry object — that is
-    # what route()'s (routes[hash] || viewWorld)() dispatches through.
-    routes_def = JS.index("const routes = {")
-    routes_end = JS.index("};", routes_def)
-    assert routes_def < JS.index('"#/appearance": viewAppearance') < routes_end
     # Tab order (#65): «Образ» closes the BASE tabs array, and the
     # role-gated «Админ» tab is pushed strictly AFTER that position —
     # appearance before admin, and admin is still appended at all.
@@ -119,18 +99,6 @@ def test_appearance_route_and_tab_pins():
 
 def test_appearance_structure_and_zone_pins():
     block = _appearance_block()
-    assert JS.count("async function viewAppearance()") == 1
-    assert JS.count("function renderAppearance(") == 1
-    # Authoritative read: viewAppearance re-reads the character (bare GET
-    # /characters/${cid}) BEFORE the inventory, then merges into S — the
-    # profile selector's outfit_mode and the /visual/preview sex+age
-    # contract must not run on stale state.
-    vblock = _view_appearance_block()
-    assert vblock.count("api(`/characters/${S.character.id}`)") == 1
-    assert vblock.count("api(`/characters/${S.character.id}/inventory`)") == 1
-    assert vblock.index("api(`/characters/${S.character.id}`)") < vblock.index("/inventory`")
-    # #93 transient failure keeps the retry affordance (m175 pattern).
-    assert vblock.count("loadRetryNode(loading, () => viewAppearance());") == 1
     # Five zones as text literals, each exactly once, all inside the block.
     for zone in ('"Текущий образ"', '"Сохранённые образы"', '"Гардероб"',
                  '"Примерка"'):

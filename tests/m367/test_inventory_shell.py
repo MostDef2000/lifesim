@@ -15,12 +15,8 @@ def test_inventory_shell_behavior():
     assert "PASS: navigation" in result.stdout
 
 
-def test_world_and_inventory_reuse_dock():
-    js = (ROOT / "backend/app/web/app.js").read_text(encoding="utf-8")
-    assert 'const worldPill = gameSectionNav("#/world");' in js
-    assert 'gameSectionNav("#/inventory")' in js
-    assert js.count('class: "world-pill"') == 1
-    assert js.count('class: "panel inv-shell"') == 1
+def test_inventory_dock_css_layout():
+    # #499 counts the rendered dock/panel on real routes; keep the CSS layout pin.
     css = (ROOT / "backend/app/web/style.css").read_text(encoding="utf-8")
     assert ".inventory-game-shell .world-pill {" in css
     assert "grid-template-rows: minmax(0, 1fr) auto;" in css
