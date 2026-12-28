@@ -61,6 +61,10 @@ def chromium(web, profile):
 
     def http(connection, request):
         path = urlsplit(request.path).path
+        if path == "/favicon.ico":
+            return Response(
+                HTTPStatus.NO_CONTENT, "No Content", Headers({"Connection": "close"}), b"",
+            )
         if path == "/ws":
             return None
         if path != "/" and not path.startswith("/static/"):
