@@ -1,24 +1,36 @@
 import * as T from "../vendor/three/three.webgpu.js";
 import * as N from "../vendor/three/three.tsl.js";
+import { CAMERA_INITIAL, createCamera } from "./camera.js";
+import { createInputController } from "./input.js";
+import { createOverlay, expandRect } from "./overlay.js";
 import { bandVisibility } from "./lod.js";
 import { createMaterialPalette, formDescriptors, scatterItems } from "./materials.js";
 import { ISLAND_PLANE, terrain } from "./terrain.js";
 
 const clamp = (n, low, high) => Math.max(low, Math.min(high, n));
-const initialYaw = 0.45;
 const heroRadius = 1.05;
 const heroAxes = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 // CI headless GPU adapter requests can hang; retry explicitly with labeled WebGL2.
 const INIT_TIMEOUT_MS = 8000;
-const hudSelector = ".m3-hero, .world3d-diag, .world-pill, .m3-toppill, .world3d-compass";
+// HUD/card obstacles excluded from label fitting and card placement.
+const hudSelector = ".m3-hero, .world3d-diag, .world-pill, .m3-toppill, .world3d-compass,"
+  + " .world3d-help-btn, .world3d-help, .world-panel, .welcome-card, .place-context,"
+  + " .place-topbar, .world3d-chat-dock";
 const intersects = (a, b) => a.left < b.right && a.right > b.left
   && a.top < b.bottom && a.bottom > b.top;
+const keyKind = (key) => {
+  const text = String(key || "");
+  const cut = text.indexOf(":");
+  return cut >= 0 ? text.slice(0, cut) : "";
+};
 
-export function createRenderer(host, { onSelect, onFailure }) {
+export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelContext, onFailure }) {
   let renderer, canvas, post;
-  const overlay = document.createElement("div");
-  overlay.className = "world3d-anchors";
-  host.append(overlay);
+  const overlay = createOverlay(host, {
+    onSelectEntity: (key) => onSelectEntity?.(key),
+    onMoveLocation: (locationId) => onMoveLocation?.(locationId),
+    onCloseCard: () => onCancelContext?.(),
+  });
 
   const scene = new T.Scene();
   scene.background = new T.Color(0xa6aa9a);
@@ -29,8 +41,7 @@ export function createRenderer(host, { onSelect, onFailure }) {
   scene.add(sun);
 
   const camera = new T.PerspectiveCamera(42, 1, 0.2, 650);
-  const target = new T.Vector3(-26, 0, 0);
-  let yaw = initialYaw, pitch = 0.94, distance = 115;
+  const cam = createCamera({ initial: CAMERA_INITIAL });
   let width = 0, height = 0, scale = 1;
   const { H, floor, trail } = terrain({});
   const { w, h, cx, cz, segments } = ISLAND_PLANE;
@@ -142,7 +153,7 @@ export function createRenderer(host, { onSelect, onFailure }) {
     canvas.tabIndex = 0;
     canvas.setAttribute("aria-label", "Трёхмерная карта острова. Стрелки: сдвиг, плюс и минус: масштаб.");
     canvas.setAttribute("role", "img");
-    overlay.before(canvas);
+    overlay.el.before(canvas);
     post = new T.PostProcessing(renderer);
     // The WebGL2 TSL compiler rejects the Harbor vec3-to-scalar pow overload.
     post.outputNode = N.vec4(rgb, 1);
@@ -154,7 +165,7 @@ export function createRenderer(host, { onSelect, onFailure }) {
   const projected = new T.Vector3();
   const ray = new T.Raycaster();
   const ground = new T.Plane(new T.Vector3(0, 1, 0));
-  let drag = null, suppressClick = false, previousCatalog, anchorsByKey = new Map();
+  let previousCatalog, anchorsByKey = new Map();
   let heroLabel = null, heroKey, heroName, heroPose = null, heroClusterTop = null;
   let heroRoofTop = null, heroSurfaceY = null, heroBounds = null;
   let avatarScreens = new Map();
@@ -168,18 +179,16 @@ export function createRenderer(host, { onSelect, onFailure }) {
   let scatterBuilt = false;
   let scatterCounts = { trees: 0, rocks: 0 };
   let overlayDirty = false;
+  let selectedKey = null;
+  const objectFocusNodes = new Map();
 
-  // Fit the same island width on narrow screens without changing saved zoom.
-  const aspectCompensation = () => Math.max(1, 0.98 / camera.aspect);
-  const effectiveDistance = () => distance * aspectCompensation();
+  const aspectCompensation = () => cam.aspectCompensation();
+  const effectiveDistance = () => cam.effectiveDistance();
   function updateCamera() {
-    const d = effectiveDistance();
-    camera.position.set(
-      target.x + d * Math.cos(pitch) * Math.sin(yaw),
-      target.y + d * Math.sin(pitch),
-      target.z + d * Math.cos(pitch) * Math.cos(yaw),
-    );
-    camera.lookAt(target);
+    const position = cam.position();
+    const center = cam.targetCenter();
+    camera.position.set(position.x, position.y, position.z);
+    camera.lookAt(center.x, center.y, center.z);
     camera.updateMatrixWorld();
   }
 
@@ -188,6 +197,7 @@ export function createRenderer(host, { onSelect, onFailure }) {
     height = h;
     scale = Math.min(window.devicePixelRatio || 1, 1.5);
     camera.aspect = w / h;
+    cam.setAspect(camera.aspect);
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(scale);
     renderer.setSize(w, h, false);
@@ -205,89 +215,44 @@ export function createRenderer(host, { onSelect, onFailure }) {
 
   function shift(from, to) {
     if (!from || !to) return;
-    target.x = clamp(target.x + from.x - to.x, -100, 54);
-    target.z = clamp(target.z + from.z - to.z, -85, 85);
-    updateCamera();
+    if (cam.panGround(from, to)) updateCamera();
   }
 
   function zoom(factor, x, y) {
     const before = x === undefined ? null : pointOnGround(x, y);
-    distance = clamp(distance * factor, 24 / aspectCompensation(), 215);
+    const changed = cam.zoom(factor);
     updateCamera();
-    if (before) shift(before, pointOnGround(x, y));
+    if (before && changed) shift(before, pointOnGround(x, y));
+    return changed;
   }
 
-  listen(host, "keydown", (ev) => {
-    if (ev.target !== canvas) return;
-    const arrows = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] };
-    const offset = arrows[ev.key];
-    if (offset) {
-      const rect = canvas.getBoundingClientRect();
-      const x = rect.left + width / 2, y = rect.top + height / 2;
-      shift(pointOnGround(x, y), pointOnGround(x + offset[0], y + offset[1]));
-    } else if (ev.key === "+" || ev.key === "-") {
-      zoom(ev.key === "+" ? 0.85 : 1 / 0.85);
-    } else return;
-    ev.preventDefault();
+  // Input controller (gesture arbitration: modal > card > scene).
+  const input = createInputController({
+    host,
+    getCanvas: () => canvas,
+    overlay,
+    isCardOpen: () => Boolean(overlay.getCard())
+      || Boolean(host.ownerDocument.getElementById?.("poi-card")),
+    handlers: {
+      screenToGround: (x, y) => (canvas ? pointOnGround(x, y) : null),
+      panGround: shift,
+      rotate(dx, dy) {
+        cam.rotate(dx, dy);
+        updateCamera();
+      },
+      zoomAt: (factor, x, y) => zoom(factor, x, y),
+      keyPan(dx, dy) {
+        if (!canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        const x = rect.left + width / 2, y = rect.top + height / 2;
+        shift(pointOnGround(x, y), pointOnGround(x + dx, y + dy));
+      },
+      keyZoom: (factor) => zoom(factor),
+      pickEntity: (x, y) => pickEntity(x, y),
+      onPickEntity: (key) => onSelectEntity?.(key),
+      cancelContext: () => onCancelContext?.(),
+    },
   });
-  listen(host, "pointerdown", (ev) => {
-    if (!canvas || drag || (ev.button !== 0 && ev.button !== 2)
-        || (ev.target !== canvas
-          && !ev.target.closest(".world3d-anchor, .world3d-event-marker"))) return;
-    suppressClick = false;
-    drag = { id: ev.pointerId, button: ev.button, x: ev.clientX, y: ev.clientY, moved: false };
-  });
-  listen(window, "pointermove", (ev) => {
-    if (drag?.id !== ev.pointerId) return;
-    const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
-    if (!drag.moved && Math.hypot(dx, dy) < 5) return;
-    if (!drag.moved) canvas.setPointerCapture(ev.pointerId);
-    drag.moved = true;
-    if (drag.button === 0) {
-      shift(pointOnGround(drag.x, drag.y), pointOnGround(ev.clientX, ev.clientY));
-    } else {
-      yaw -= dx * 0.008;
-      pitch = clamp(pitch + dy * 0.007, 0.33, 1.51);
-      updateCamera();
-    }
-    drag.x = ev.clientX;
-    drag.y = ev.clientY;
-  });
-  function endDrag(ev) {
-    if (drag?.id !== ev.pointerId) return;
-    suppressClick = drag.moved;
-    drag = null;
-  }
-  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) listen(window, type, endDrag);
-  listen(host, "click", (ev) => {
-    if (!suppressClick || !ev.detail) return;
-    suppressClick = false;
-    ev.stopPropagation();
-    ev.preventDefault();
-  }, { capture: true });
-  listen(host, "contextmenu", (ev) => {
-    if (ev.target === canvas || ev.target.closest(".world3d-anchor")) ev.preventDefault();
-  });
-  listen(host, "wheel", (ev) => {
-    if (ev.target !== canvas) return;
-    ev.preventDefault();
-    const pixels = ev.deltaY * (ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? height : 1);
-    zoom(Math.exp(clamp(pixels * 0.0015, -0.6, 0.6)), ev.clientX, ev.clientY);
-  }, { passive: false });
-  listen(overlay, "click", (ev) => {
-    const label = ev.target.closest(".world3d-location");
-    if (label && !label.hidden) onSelect?.(label.dataset.anchor.slice("location:".length));
-  });
-
-  function label(key, text, kind = "location") {
-    const node = document.createElement(kind === "location" ? "button" : "span");
-    if (kind === "location") node.type = "button";
-    node.className = `world3d-anchor world3d-${kind}`;
-    node.dataset.anchor = key;
-    node.textContent = text;
-    node.hidden = true;
-    return node;
-  }
 
   function syncOverlay() {
     if (!overlayDirty) return;
@@ -297,7 +262,8 @@ export function createRenderer(host, { onSelect, onFailure }) {
     for (const rec of characterMeshes.values()) kids.push(rec.label);
     if (heroLabel) kids.push(heroLabel);
     for (const marker of eventMarkersState.values()) kids.push(marker.node);
-    overlay.replaceChildren(...kids);
+    for (const node of objectFocusNodes.values()) kids.push(node);
+    overlay.sync(kids);
   }
 
   function applyBandToScene() {
@@ -523,7 +489,7 @@ export function createRenderer(host, { onSelect, onFailure }) {
         let rec = anchorsByKey.get(key);
         if (!rec) {
           const id = String(data.id);
-          const node = label(key, data.name || `#${id}`);
+          const node = overlay.createLabel(key, data.name || `#${id}`);
           const pin = document.createElement("span");
           pin.className = "world3d-pin";
           pin.dataset.pin = key;
@@ -558,7 +524,8 @@ export function createRenderer(host, { onSelect, onFailure }) {
           const detail = new T.Mesh(detailGeo, materials.gold);
           const base = new T.Mesh(detailGeo, materials.npc);
           base.scale.setScalar(0.57);
-          rec = { mesh, base, detail, data, label: label(key, data.name, "occupant") };
+          rec = { mesh, base, detail, data,
+            label: overlay.createLabel(key, data.name, "occupant") };
           avatarGroup.add(mesh, base);
           detailGroup.add(detail);
           characterMeshes.set(key, rec);
@@ -575,6 +542,7 @@ export function createRenderer(host, { onSelect, onFailure }) {
         rec.detail.material = rec.mesh.material;
         rec.detail.scale.setScalar(size);
         rec.label.textContent = data.name;
+        rec.label.setAttribute("aria-label", `Житель: ${data.name}`);
         rec.data = data;
         placeOccupant(rec);
       } else if (key.startsWith("object:")) {
@@ -584,6 +552,12 @@ export function createRenderer(host, { onSelect, onFailure }) {
             objectGroup.remove(rec.mesh);
             objectDetail.remove(rec.edge);
             objectMeshes.delete(key);
+          }
+          const focus = objectFocusNodes.get(key);
+          if (focus) {
+            focus.remove();
+            objectFocusNodes.delete(key);
+            overlayDirty = true;
           }
           continue;
         }
@@ -602,6 +576,15 @@ export function createRenderer(host, { onSelect, onFailure }) {
           rec.mesh.material = objectMaterialFor(data.objectType);
         }
         rec.data = data;
+        let focus = objectFocusNodes.get(key);
+        if (!focus) {
+          focus = overlay.createObjectFocus(key, data.name || data.objectType || key);
+          objectFocusNodes.set(key, focus);
+          overlayDirty = true;
+        }
+        focus.textContent = data.name || data.objectType || key;
+        focus.setAttribute("aria-label",
+          `Предмет: ${data.name || data.objectType || key}`);
         const s = data.objectType?.includes("shed") ? 0.95 : 0.74;
         rec.mesh.scale.set(s, s * 1.15, s);
         rec.edge.visible = data.objectType?.includes("crate") || false;
@@ -657,7 +640,9 @@ export function createRenderer(host, { onSelect, onFailure }) {
       heroLabel?.remove();
       heroName = name;
       heroKey = self?.id;
-      heroLabel = self ? label(`character:${heroKey}`, name, "character") : null;
+      if (heroKey !== undefined) hero.userData.entityKey = `character:${heroKey}`;
+      heroLabel = self
+        ? overlay.createLabel(`character:${heroKey}`, name, "character") : null;
       if (heroLabel) overlayDirty = true;
     }
     heroPose = pose;
@@ -771,7 +756,7 @@ export function createRenderer(host, { onSelect, onFailure }) {
 
   function heroBoundsOnPage() {
     if (!heroBounds) return null;
-    const view = overlay.getBoundingClientRect();
+    const view = overlay.el.getBoundingClientRect();
     return {
       left: view.left + heroBounds.left * view.width / width,
       right: view.left + heroBounds.right * view.width / width,
@@ -789,9 +774,10 @@ export function createRenderer(host, { onSelect, onFailure }) {
   }
 
   function exclusionRects() {
-    const rect = overlay.getBoundingClientRect();
+    const rect = overlay.el.getBoundingClientRect();
     const sx = width / rect.width, sy = height / rect.height;
-    return [...(host.closest(".world-shell") || host).querySelectorAll(hudSelector)]
+    const root = host.closest(".world-shell, .place-shell, .world3d-conversation-shell") || host;
+    return [...root.querySelectorAll(hudSelector)]
       .map(node => node.getBoundingClientRect())
       .filter(r => r.width && r.height)
       .map(r => ({
@@ -831,6 +817,63 @@ export function createRenderer(host, { onSelect, onFailure }) {
       return { x, y };
     }
     return null;
+  }
+
+  function projectEntityPosition(key) {
+    if (!key) return null;
+    if (key.startsWith("location:")) {
+      const rec = anchorsByKey.get(key);
+      if (!rec || !anchorsVisible) return null;
+      return project(rec.position);
+    }
+    if (key.startsWith("character:")) {
+      if (hero.visible && heroKey !== undefined && key === `character:${heroKey}`) {
+        return project(hero.position);
+      }
+      const rec = characterMeshes.get(key);
+      return rec ? project(rec.mesh.position) : null;
+    }
+    if (key.startsWith("object:")) {
+      const rec = objectMeshes.get(key);
+      return rec ? project(rec.mesh.position) : null;
+    }
+    return null;
+  }
+
+  function pickEntity(clientX, clientY) {
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    ray.setFromCamera({
+      x: (clientX - rect.left) / rect.width * 2 - 1,
+      y: 1 - (clientY - rect.top) / rect.height * 2,
+    }, camera);
+    const meshes = [];
+    if (hero.visible && heroKey !== undefined) meshes.push(hero);
+    for (const rec of characterMeshes.values()) {
+      if (rec.mesh.visible && avatarGroup.visible) meshes.push(rec.mesh);
+    }
+    for (const rec of objectMeshes.values()) {
+      if (rec.mesh.visible && objectGroup.visible) meshes.push(rec.mesh);
+    }
+    const hits = ray.intersectObjects(meshes, false);
+    if (hits.length) {
+      const key = hits[0].object.userData?.entityKey;
+      if (key) return key;
+    }
+    // Screen-space anchor fallback (the label itself is a DOM button too).
+    const localX = (clientX - rect.left) * width / rect.width;
+    const localY = (clientY - rect.top) * height / rect.height;
+    let best = null;
+    if (anchorsVisible) {
+      for (const [key, rec] of anchorsByKey) {
+        const point = project(rec.position);
+        if (!point) continue;
+        const d = Math.hypot(point.x - localX, point.y - localY);
+        if (d <= 20 && (!best || d < best.d)) best = { key, d };
+      }
+    }
+    return best ? best.key : null;
   }
 
   function render() {
@@ -890,6 +933,35 @@ export function createRenderer(host, { onSelect, onFailure }) {
     for (const { label, pos } of occupantPlacements) place(label, pos);
     for (const [id, marker] of eventMarkersState) {
       place(marker.node, fitMarker(fittedLabels.get(id), occupied));
+    }
+    // Card placement (#479 PR-4C): the POI card (owned by app.js) or the
+    // overlay entity card picks an unobstructed side of the selected entity;
+    // mobile falls back to a docked sheet. Hero bounds + HUD rects are the
+    // obstacles so the card never covers the hero face/hands area.
+    const card = overlay.getCard()
+      || (selectedKey ? host.ownerDocument.getElementById?.("poi-card") : null);
+    const cardKey = overlay.getCard() ? overlay.getCardKey() : selectedKey;
+    const anchorPoint = cardKey ? projectEntityPosition(cardKey) : null;
+    if (card && anchorPoint) {
+      overlay.placeCard(card, {
+        anchorRect: {
+          left: anchorPoint.x - 6, right: anchorPoint.x + 6,
+          top: anchorPoint.y - 6, bottom: anchorPoint.y + 6,
+        },
+        anchorKind: keyKind(cardKey),
+        cardSize: { width: card.offsetWidth || 280, height: card.offsetHeight || 96 },
+        hudRects: hud,
+        heroRect: heroBounds,
+        viewport: { width, height },
+        mobile: (host.clientWidth || width) <= 720,
+      });
+    }
+    // #479 PR-4C near-band thoughts bubble: anchored to the hero projection
+    // (not the DOM #player-marker, which does not exist in 3D mode).
+    const thoughts = host.querySelector(".world3d-thoughts");
+    if (thoughts && heroPoint && heroBounds) {
+      thoughts.style.left = `${Math.round(heroPoint.x)}px`;
+      thoughts.style.top = `${Math.round(heroBounds.top)}px`;
     }
     return {
       width: canvas.width, height: canvas.height, scale,
@@ -989,31 +1061,95 @@ export function createRenderer(host, { onSelect, onFailure }) {
   }
 
   const ready = initialize();
+  const groundPoint = new T.Vector3();
   return {
     ready, resize, render, applyEntityOps, applyHero, applyEventMarkers,
     applyLodBand, entitySummary, effectiveDistance,
     get renderer() { return renderer; },
-    cameraState: () => ({
-      target: { x: target.x, y: target.y, z: target.z }, yaw, pitch, distance,
-      effectiveDistance: effectiveDistance(),
-    }),
+    cameraState: () => cam.snapshot(),
     heroElevation: () => hero.visible
       ? { center: hero.position.y, bottom: hero.position.y - heroRadius,
           clusterTop: heroClusterTop, surfaceY: heroSurfaceY, roofTop: heroRoofTop,
           screenBounds: heroBoundsOnPage() } : null,
-    north() { yaw = 0; updateCamera(); },
+    north() { cam.north(); updateCamera(); },
     focusHero() {
       if (!hero.visible) return;
-      target.set(hero.position.x, 0, hero.position.z);
-      distance = Math.min(distance, 72);
+      if (cam.focusOn(hero.position.x, hero.position.z, 72)) updateCamera();
+    },
+    retargetCamera(x, z) {
+      if (!cam.retarget(x, z)) return false;
       updateCamera();
+      return true;
+    },
+    /* Place view: target the place anchor and dolly to the near-band cap
+       (yaw/pitch preserved; the world origin — including distance — is
+       restored only through the validated return). */
+    placeCamera(x, z, maxDistance = 40) {
+      if (!cam.focusOn(x, z, maxDistance)) return false;
+      updateCamera();
+      return true;
+    },
+    saveCameraOrigin() { return cam.saveOrigin(); },
+    restoreCameraOrigin(consume = true) {
+      if (!cam.restoreOrigin(consume)) return false;
+      updateCamera();
+      return true;
+    },
+    dropCameraOrigin() { cam.dropOrigin(); },
+    setSelectionKey(key) { selectedKey = key || null; },
+    getSelectionKey: () => selectedKey,
+    showEntityCard(spec) { return overlay.showCard(spec); },
+    hideEntityCard() { overlay.hideCard(); },
+    isCardOpen: () => Boolean(overlay.getCard()),
+    toggleHelp() { overlay.toggleHelp(); },
+    closeHelp() { overlay.closeHelp(); },
+    isHelpOpen: () => overlay.isHelpOpen(),
+    getInteractionFrame() {
+      return {
+        ...input.getInteractionFrame(),
+        camera: cam.snapshot(),
+        zoom: {
+          distance: cam.snapshot().distance,
+          effectiveDistance: cam.effectiveDistance(),
+          atLimit: cam.atDistanceLimit(),
+        },
+      };
+    },
+    /* Projected screen point (overlay-local px) of an entity key. */
+    projectEntity(key) { return projectEntityPosition(key); },
+    /* Projected screen point (overlay-local px) of a ground point (y=0). */
+    projectGround(x, z) {
+      groundPoint.set(x, 0, z);
+      return project(groundPoint);
+    },
+    entityData(key) {
+      if (key?.startsWith("location:")) {
+        const rec = anchorsByKey.get(key);
+        return rec ? { key, kind: "location", id: rec.id, name: rec.name } : null;
+      }
+      if (key?.startsWith("character:")) {
+        if (heroKey !== undefined && key === `character:${heroKey}`) {
+          return { key, kind: "character", id: heroKey, name: heroName || "",
+            role: "hero", locationId: heroPose?.locId ?? null };
+        }
+        const rec = characterMeshes.get(key);
+        return rec ? { key, kind: "character", id: rec.data.id, name: rec.data.name || "",
+          role: rec.data.role, locationId: rec.data.locationId ?? null } : null;
+      }
+      if (key?.startsWith("object:")) {
+        const rec = objectMeshes.get(key);
+        return rec ? { key, kind: "object", id: rec.data.id,
+          name: rec.data.name || rec.data.objectType || "",
+          objectType: rec.data.objectType || "",
+          locationId: rec.data.locationId ?? null } : null;
+      }
+      return null;
     },
     dispose() {
-      if (drag && canvas.hasPointerCapture(drag.id)) canvas.releasePointerCapture(drag.id);
-      drag = null;
+      input.dispose();
       events.abort();
       canvas?.remove();
-      overlay.remove();
+      overlay.dispose();
       post?.dispose();
       pass.dispose();
       for (const item of scatterGeos) item.geo.dispose();

@@ -12,8 +12,14 @@ export function mount(host, options = {}) {
   let width = 0, height = 0, pixelRatio = 0;
   let backendLabel = "", frameData = {};
   let view = "world", context = {};
+  let selfLocationId = null;
   const events = new AbortController();
-  const stage = createRenderer(host, { onSelect: options.onSelect, onFailure: fail });
+  const stage = createRenderer(host, {
+    onSelectEntity: selectEntity,
+    onMoveLocation: (locationId) => options.onMoveLocation?.(locationId),
+    onCancelContext: cancelContext,
+    onFailure: fail,
+  });
   const diagnostics = createDiagnosticsPanel(host, {
     backendLabel: "Запуск 3D…",
     buildId: "#479-pr4b",
@@ -58,6 +64,7 @@ export function mount(host, options = {}) {
     if (disposed) return;
     const list = Array.isArray(locations) ? locations : [];
     lastLocations = list;
+    selfLocationId = self?.location_id ?? null;
     mergeObjects(extras.objects);
     pruneObjects(list);
     const pose = heroPose(self, list, ownTasks, world?.game_timestamp, layoutPosition);
@@ -106,20 +113,105 @@ export function mount(host, options = {}) {
       : (/^\d+$/.test(id) ? Number(id) : id)));
   }
 
+  /* #479 PR-4C: entity selection (label click, canvas pick or keyboard
+     Enter/Space). In the World view a location keeps the existing #poi-card
+     flow (app.js selectPoi); every other entity — and any location outside
+     the World view — opens the overlay entity card with the same DOM-mode
+     actions (place link + «Пойти сюда» through the existing moveTo path). */
+  function selectEntity(key) {
+    if (disposed || !key) return;
+    const data = stage.entityData(key);
+    if (!data) return;
+    const idText = String(data.id);
+    if (data.kind === "location" && view === "world") {
+      stage.hideEntityCard();
+      stage.setSelectionKey(key);
+      options.onSelect?.(idText);
+      return;
+    }
+    const here = data.locationId !== null && data.locationId !== undefined
+      && selfLocationId !== null && String(data.locationId) === String(selfLocationId);
+    let title = data.name || `#${idText}`;
+    let subtitle;
+    if (data.kind === "location") {
+      const loc = lastLocations.find((l) => String(l.id) === idText);
+      subtitle = `${(loc && loc.type) || "место"}${here ? " · вы здесь" : " · другое место"}`;
+    } else if (data.kind === "character") {
+      const role = data.role === "hero" ? "герой"
+        : data.role === "player" ? "игрок" : "житель";
+      subtitle = `${role}${here ? " · вы здесь" : ""}`;
+    } else {
+      title = data.name || data.objectType || key;
+      subtitle = data.objectType || "предмет";
+    }
+    stage.setSelectionKey(key);
+    stage.showEntityCard({
+      key, title, subtitle,
+      locationId: data.locationId ?? null,
+      here,
+    });
+  }
+
+  function clearSelection() {
+    stage.setSelectionKey(null);
+    stage.hideEntityCard();
+  }
+
+  /* RMB click / Esc cancel: close the overlay card, deselect, then ask the
+     app to close its DOM POI card and clear any transient route-fix state.
+     Priority is modal > card > scene in input.js; the modal help dialog is
+     handled before this is reached. */
+  function cancelContext() {
+    if (disposed) return;
+    if (stage.isCardOpen()) stage.hideEntityCard();
+    stage.setSelectionKey(null);
+    options.onCancelContext?.();
+  }
+
   const handle = {
     applySnapshot,
     objectLocations,
-    setView(mode, nextContext = {}) {
-      if (disposed || !["world", "place", "conversation"].includes(mode)) return;
-      view = mode;
-      context = { ...nextContext };
+    selectEntity,
+    clearSelection,
+    setSelection(key) {
+      if (disposed) return;
+      stage.hideEntityCard();
+      stage.setSelectionKey(key || null);
     },
+    cancelContext,
+    getInteractionFrame: () => (disposed ? null : stage.getInteractionFrame()),
+    projectEntity: (key) => (disposed ? null : stage.projectEntity(key)),
+    projectGround: (x, z) => (disposed ? null : stage.projectGround(x, z)),
     getViewContext: () => ({
       view, ...stage.cameraState(), context: { ...context },
+      selection: stage.getSelectionKey(),
       heroElevation: stage.heroElevation(),
       band: lod.band, lodPending: lod.pending,
       entities: stage.entitySummary(),
     }),
+    /* #479 PR-4C: persistent views. World → Place saves a one-shot target
+       origin and retargets the camera to the place anchor (yaw/pitch/distance
+       preserved); Place → World restores the origin only through the
+       validated return (`options.restore` — the DOM mapOrigin analogue) and
+       consumes it; Conversation (dialogue overlay) never touches the camera. */
+    setView(mode, nextContext = {}) {
+      if (disposed || !["world", "place", "conversation"].includes(mode)) return;
+      if (mode !== view) {
+        stage.setSelectionKey(null);
+        stage.hideEntityCard();
+      }
+      if (mode === "place") {
+        stage.saveCameraOrigin();
+        const loc = lastLocations.find((l) => String(l.id) === String(nextContext.locationId));
+        const pos = loc ? layoutPosition(loc) : null;
+        if (pos) stage.placeCamera(pos.x, pos.z, 40);
+      } else if (mode === "world") {
+        if (nextContext.restore === false) stage.dropCameraOrigin();
+        else stage.restoreCameraOrigin(true);
+      }
+      view = mode;
+      context = { ...nextContext };
+    },
     focusHero: () => { if (!disposed) stage.focusHero(); },
     north: () => { if (!disposed) stage.north(); },
     get backendLabel() { return backendLabel; },
