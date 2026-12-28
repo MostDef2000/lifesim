@@ -5178,6 +5178,259 @@ body.m3 .map-attribution { bottom: 44px; }
 }
 .world3d-event-marker.critical { background: var(--w-critical, #A13D32); color: #fff; }
 .world3d-event-marker[hidden] { display: none; }
+.world3d-hold { position: fixed; inset: 0; visibility: hidden; pointer-events: none; z-index: -1; }
+.world3d-help-btn {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 4;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid var(--m3-edge);
+  border-radius: 999px;
+  background: var(--m3-enamel);
+  color: var(--m3-gold);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.world3d-help-btn:hover, .world3d-help-btn:focus-visible { border-color: var(--m3-gold); }
+.world3d-help-btn.active { background: var(--m3-gold); color: var(--m3-enamel); }
+.world3d-help {
+  position: absolute;
+  z-index: 40;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(24rem, calc(100% - 24px));
+  max-height: 70vh;
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--m3-edge);
+  border-radius: 12px;
+  background: var(--m3-enamel);
+  color: var(--m3-cream);
+  box-shadow: var(--m3-shadow);
+  font-size: .75rem;
+  line-height: 1.45;
+  pointer-events: auto;
+}
+.world3d-help[hidden] { display: none; }
+.world3d-help h2 { margin: 0 0 6px; font-size: .8125rem; color: var(--m3-gold); }
+.world3d-help ul { margin: 0; padding-left: 16px; display: grid; gap: 4px; }
+.world3d-help b { color: var(--m3-gold); font-weight: 600; }
+.world3d-card {
+  position: absolute;
+  z-index: 7;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--w-line);
+  border-radius: 10px;
+  background: var(--w-panel);
+  color: var(--w-text);
+  box-shadow: var(--w-shadow-panel);
+  font-size: .8125rem;
+  line-height: 1.35;
+  pointer-events: auto;
+}
+.world3d-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.world3d-card-title { margin: 0; font-size: .875rem; font-weight: 600; }
+.world3d-card-close {
+  padding: 0 2px;
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  background: none;
+  color: var(--w-dim, var(--m3-cream));
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.world3d-card-sub { color: var(--w-dim, var(--m3-cream)); }
+.world3d-card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.world3d-card-actions a, .world3d-card-actions button {
+  display: inline-flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid var(--w-line);
+  border-radius: 8px;
+  background: var(--w-panel);
+  color: var(--w-text);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.world3d-card-actions .world3d-card-go {
+  background: var(--w-warm);
+  border-color: var(--w-warm-line);
+  color: var(--w-accent);
+}
+.world3d-card-docked { max-width: none; }
+.world3d-object-focus {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+  pointer-events: none;
+}
+.world3d-object-focus:focus-visible,
+:is(.world3d-character, .world3d-occupant, .world3d-help-btn, .world3d-card-actions a,
+  .world3d-card-actions button, .world3d-card-close):focus-visible {
+  outline: 2px solid var(--m3-gold);
+  outline-offset: 2px;
+}
+.world3d-thoughts {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: auto;
+  transform: translate(-50%, calc(-100% - 10px));
+  z-index: 5;
+}
+.world3d-active .place-stage:has(> .world3d-host) {
+  position: relative;
+  min-height: 60vh;
+  min-height: 60dvh;
+  overflow: hidden;
+  padding: 0;
+}
+.world3d-active .place-stage:has(> .world3d-host) > :not(.world3d-host) { display: none; }
+.world3d-active.place-shell .world3d-diag {
+  top: 8px;
+  right: 8px;
+  bottom: auto;
+  width: min(13rem, calc(100% - 16px));
+  max-height: 180px;
+  overflow: auto;
+  padding: 6px 8px;
+  font-size: .6875rem;
+  line-height: 1.3;
+}
+.world3d-active.place-shell .world3d-diag .world3d-btn {
+  min-height: 28px;
+  padding: 2px 6px;
+  font-size: .625rem;
+}
+.world3d-active.place-shell .world3d-diag .world3d-diag-actions {
+  gap: 4px;
+  margin-top: 4px;
+}
+.world3d-active.place-shell .world3d-help-btn {
+  top: 8px;
+  left: 8px;
+  right: auto;
+  bottom: auto;
+}
+.world3d-active .place-stage .world3d-character {
+  min-width: 0;
+  min-height: 0;
+  padding: 2px 6px;
+  color: rgb(29, 21, 6);
+}
+.world3d-place-active .m3-hero,
+.world3d-place-active .world3d-compass { display: none; }
+.world3d-chat-active .m3-hero,
+.world3d-chat-active .world3d-compass,
+.world3d-chat-active .world3d-diag { display: none; }
+.world3d-conversation-shell { position: fixed; inset: 0; overflow: hidden; z-index: 1; }
+.world3d-conversation-shell > .ctx-topbar { position: relative; z-index: 5; }
+.world3d-conversation-shell > .ctx-topbar > a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  padding-inline: 10px;
+  white-space: nowrap;
+  border: 1px solid var(--m3-edge, rgba(232, 199, 137, 0.47));
+  border-radius: 10px;
+  background: var(--m3-enamel, #14202b);
+  color: #f3e9d2;
+  text-decoration: none;
+}
+.world3d-conversation-shell > .ctx-topbar > .ctx-sections { flex: 0 0 auto; }
+.world3d-chat-dock {
+  position: fixed;
+  top: 148px;
+  right: 12px;
+  bottom: 12px;
+  left: auto;
+  width: min(380px, calc(100vw - 24px));
+  z-index: 3;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid rgba(120, 96, 64, 0.35);
+  border-radius: 12px;
+  background: var(--w-bg);
+  box-shadow: var(--w-shadow-panel);
+}
+.world3d-chat-dock #chat-view {
+  width: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+}
+.world3d-chat-dock #chat-view > :not(.chatlog) { flex: 0 0 auto; }
+.world3d-chat-dock .chatlog {
+  flex: 1 1 auto;
+  min-height: 48px;
+  max-height: none !important;
+  overflow-y: auto;
+}
+.world3d-chat-dock .chat-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  flex: 0 0 auto;
+  background: var(--w-bg);
+  padding-top: 6px;
+}
+.world3d-chat-dock .chat-hero {
+  aspect-ratio: auto;
+  height: 110px;
+  max-height: 110px;
+}
+.world3d-chat-dock .chat-hero img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.world3d-chat-dock > .panel:not(#chat-view) { display: none; }
+.world3d-chat-dock .chat-backdrop { display: none; }
+@media (max-width: 720px) {
+  .world3d-help-btn { left: auto; right: 12px; bottom: 397px; }
+  .world3d-help { width: calc(100% - 16px); max-height: 70vh; }
+  .world3d-card { max-width: calc(100vw - 16px); }
+  .world3d-chat-dock {
+    top: auto;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    width: auto;
+    max-height: 62vh;
+  }
+}
 
 /* #175: connection banner — persistent offline signal driven by consecutive
    pollEvents failures (WS close is routine on navigation, never drives it).

@@ -1,0 +1,293 @@
+/* #479 PR-4C: input controller extracted from renderer.js.
+   Gesture arbitration lives here so renderer/runtime stay thin.
+
+   Input priority: MODAL > CARD > SCENE.
+     - modal: the help dialog (and, later, a conversation overlay) owns
+       keyboard/pointer capture; scene gestures are suppressed.
+     - card: an open entity/POI card owns Enter/Space/Escape on its controls;
+       scene pan/rotate/zoom still work around it (pointerdown on the card
+       never starts a drag).
+     - scene: LMB / one-finger drag pan, RMB drag rotate, wheel zoom-to-cursor,
+       two-finger pinch zoom + twist yaw, keyboard pan/zoom, LMB click / tap
+       pick, RMB click cancel.
+   Lens conflict prep (#491): the wheel at the near zoom limit is a no-op —
+   the lens is NOT opened in PR-4C; getInteractionFrame() exposes the stub. */
+
+export const INPUT_PRIORITY = Object.freeze(["modal", "card", "scene"]);
+const DRAG_THRESHOLD = 5;
+const KEY_PAN = 40;
+const PINCH_EPS = 0.002;
+const ANGLE_EPS = 0.002;
+
+export function createInputController({
+  host, getCanvas, overlay, handlers, isCardOpen,
+}) {
+  const doc = host.ownerDocument || document;
+  const win = doc.defaultView;
+  const events = new AbortController();
+  const listen = (node, type, fn, options) =>
+    node.addEventListener(type, fn, { ...options, signal: events.signal });
+  let drag = null;
+  let multi = null;
+  const pointers = new Map();
+  let suppressClick = false;
+
+  const modalOpen = () => Boolean(overlay?.isHelpOpen?.());
+  const cardOpen = () => Boolean(isCardOpen?.() || overlay?.getCard?.());
+
+  function onKeyDown(ev) {
+    if (ev.target !== getCanvas()) return;
+    if (modalOpen()) return;
+    const arrows = {
+      ArrowLeft: [KEY_PAN, 0], ArrowRight: [-KEY_PAN, 0],
+      ArrowUp: [0, KEY_PAN], ArrowDown: [0, -KEY_PAN],
+    };
+    const offset = arrows[ev.key];
+    if (offset) {
+      handlers.keyPan?.(offset[0], offset[1]);
+    } else if (ev.key === "+" || ev.key === "=" || ev.key === "-" || ev.key === "_") {
+      const zoomIn = ev.key === "+" || ev.key === "=";
+      handlers.keyZoom?.(zoomIn ? 0.85 : 1 / 0.85);
+    } else return;
+    ev.preventDefault();
+  }
+
+  function onGlobalKey(ev) {
+    const target = ev.target;
+    const tag = target?.tagName;
+    const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT"
+      || target?.isContentEditable === true;
+    if (ev.key === "Escape") {
+      // Modal first: Escape closes the help dialog and never reaches the
+      // scene or the app's card/navigation handler while modal is open.
+      if (modalOpen()) {
+        overlay.closeHelp();
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        return;
+      }
+      handlers.cancelContext?.();
+      return;
+    }
+    if (typing) return;
+    if (ev.key === "?" || ev.key === "h" || ev.key === "H"
+      || (ev.shiftKey && ev.key === "/")) {
+      if (!overlay?.toggleHelp) return;
+      overlay.toggleHelp();
+      ev.preventDefault();
+    }
+  }
+
+  function allowedTarget(target, canvas) {
+    if (target === canvas) return true;
+    if (target?.closest?.(".world3d-card, .world3d-help, .world3d-help-btn, .world3d-diag")) {
+      return false;
+    }
+    return Boolean(target?.closest?.(
+      ".world3d-anchor, .world3d-event-marker, .world3d-object-focus"));
+  }
+
+  function beginMulti() {
+    const entries = [...pointers.entries()].slice(0, 2);
+    if (entries.length < 2) return;
+    const [[idA, a], [idB, b]] = entries;
+    multi = {
+      ids: [idA, idB],
+      dist: Math.hypot(a.x - b.x, a.y - b.y),
+      angle: Math.atan2(b.y - a.y, b.x - a.x),
+    };
+    drag = null;
+  }
+
+  function onPointerDown(ev) {
+    if (modalOpen()) return;
+    const canvas = getCanvas();
+    if (!canvas) return;
+    const touch = ev.pointerType === "touch";
+    if (!touch && ev.button !== 0 && ev.button !== 2) return;
+    if (!allowedTarget(ev.target, canvas)) return;
+    pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY, touch });
+    if (pointers.size >= 2) {
+      // Second finger: pinch/zoom + twist replace the single-pointer drag
+      // and suppress any click on release.
+      suppressClick = true;
+      if (!multi) beginMulti();
+      return;
+    }
+    if (drag) return;
+    suppressClick = false;
+    drag = {
+      id: ev.pointerId, button: ev.button ?? 0, touch, tap: touch,
+      x: ev.clientX, y: ev.clientY, moved: false,
+    };
+  }
+
+  function moveMulti(ev) {
+    if (multi.ids[0] !== ev.pointerId && multi.ids[1] !== ev.pointerId) return;
+    const a = pointers.get(multi.ids[0]);
+    const b = pointers.get(multi.ids[1]);
+    if (!a || !b) return;
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    const angle = Math.atan2(b.y - a.y, b.x - a.x);
+    const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
+    if (dist > 0 && multi.dist > 0) {
+      // Pinch out (distance grows) zooms IN: ratio = previous/current distance.
+      const ratio = multi.dist / dist;
+      if (Math.abs(ratio - 1) > PINCH_EPS) handlers.zoomAt?.(ratio, midX, midY);
+    }
+    let delta = angle - multi.angle;
+    while (delta > Math.PI) delta -= Math.PI * 2;
+    while (delta < -Math.PI) delta += Math.PI * 2;
+    if (Math.abs(delta) > ANGLE_EPS) handlers.rotate?.(-delta / 0.008, 0);
+    multi.dist = dist;
+    multi.angle = angle;
+    suppressClick = true;
+  }
+
+  function onPointerMove(ev) {
+    if (pointers.has(ev.pointerId)) {
+      pointers.set(ev.pointerId, {
+        x: ev.clientX, y: ev.clientY,
+        touch: pointers.get(ev.pointerId)?.touch ?? ev.pointerType === "touch",
+      });
+    }
+    if (multi) {
+      moveMulti(ev);
+      return;
+    }
+    if (drag?.id !== ev.pointerId) return;
+    const canvas = getCanvas();
+    const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+    if (!drag.moved) {
+      try { canvas?.setPointerCapture?.(ev.pointerId); } catch { /* synthetic pointer */ }
+    }
+    drag.moved = true;
+    if (drag.button === 0) {
+      const from = handlers.screenToGround?.(drag.x, drag.y);
+      const to = handlers.screenToGround?.(ev.clientX, ev.clientY);
+      if (from && to) handlers.panGround?.(from, to);
+    } else {
+      handlers.rotate?.(dx, dy);
+    }
+    drag.x = ev.clientX;
+    drag.y = ev.clientY;
+  }
+
+  function endDrag(ev) {
+    if (multi) {
+      if (!multi.ids.includes(ev.pointerId)) {
+        // A third / untracked pointer ending during a pinch: drop only that
+        // id and keep the two-finger gesture alive.
+        pointers.delete(ev.pointerId);
+        return;
+      }
+      multi.ids = multi.ids.filter((id) => id !== ev.pointerId);
+      pointers.delete(ev.pointerId);
+      suppressClick = true;
+      if (!multi.ids.length) {
+        multi = null;
+        drag = null;
+        return;
+      }
+      // One finger lifted mid-gesture: the remaining finger continues as a
+      // single-pointer drag from its current position (no tap selection
+      // after a pinch; the movement threshold applies anew).
+      const remainingId = multi.ids[0];
+      const remaining = pointers.get(remainingId);
+      multi = null;
+      drag = remaining ? {
+        id: remainingId, button: 0, touch: remaining.touch ?? true,
+        tap: false, x: remaining.x, y: remaining.y, moved: false,
+      } : null;
+      return;
+    }
+    if (drag?.id !== ev.pointerId) {
+      pointers.delete(ev.pointerId);
+      return;
+    }
+    const finished = drag;
+    pointers.delete(ev.pointerId);
+    suppressClick = finished.moved;
+    drag = null;
+    if (ev.type !== "pointerup") return;
+    if (finished.touch && finished.tap && !finished.moved) {
+      // Touch tap = select (synthetic click after the tap is consumed).
+      const key = handlers.pickEntity?.(ev.clientX, ev.clientY);
+      if (key) {
+        handlers.onPickEntity?.(key);
+        suppressClick = true;
+      }
+      return;
+    }
+    // RMB click (no movement) cancels the current context:
+    // close overlay card -> deselect -> clear any route-fix state.
+    if (finished.button === 2 && !finished.moved) handlers.cancelContext?.();
+  }
+
+  function onClickCapture(ev) {
+    if (suppressClick && ev.detail) {
+      suppressClick = false;
+      ev.stopPropagation();
+      ev.preventDefault();
+      return;
+    }
+    if (ev.target !== getCanvas()) return;
+    if (modalOpen()) return;
+    const key = handlers.pickEntity?.(ev.clientX, ev.clientY);
+    if (key) handlers.onPickEntity?.(key);
+  }
+
+  function onContextMenu(ev) {
+    if (ev.target === getCanvas() || ev.target?.closest?.(
+      ".world3d-anchor, .world3d-object-focus, .world3d-card")) ev.preventDefault();
+  }
+
+  function onWheel(ev) {
+    if (ev.target !== getCanvas() || modalOpen()) return;
+    ev.preventDefault();
+    const canvas = getCanvas();
+    const height = canvas ? canvas.height : 0;
+    const pixels = ev.deltaY * (ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? height : 1);
+    const factor = Math.exp(Math.max(-0.6, Math.min(0.6, pixels * 0.0015)));
+    handlers.zoomAt?.(factor, ev.clientX, ev.clientY);
+  }
+
+  listen(host, "keydown", onKeyDown);
+  listen(win, "keydown", onGlobalKey, { capture: true });
+  listen(host, "pointerdown", onPointerDown);
+  listen(win, "pointermove", onPointerMove);
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    listen(win, type, endDrag);
+  }
+  listen(host, "click", onClickCapture, { capture: true });
+  listen(host, "contextmenu", onContextMenu);
+  listen(host, "wheel", onWheel, { passive: false });
+
+  return {
+    dispose() {
+      const canvas = getCanvas();
+      if (drag && canvas?.hasPointerCapture?.(drag.id)) {
+        canvas.releasePointerCapture(drag.id);
+      }
+      drag = null;
+      multi = null;
+      pointers.clear();
+      events.abort();
+    },
+    isDragging: () => Boolean(drag),
+    /* Lens hook stub (#491): reports who owns input and that the wheel never
+       opens a lens in 4C. */
+    getInteractionFrame() {
+      const modal = modalOpen();
+      const card = cardOpen();
+      return {
+        priority: modal ? "modal" : card ? "card" : "scene",
+        order: [...INPUT_PRIORITY],
+        modal, card, scene: !modal,
+        pointers: pointers.size, multi: Boolean(multi),
+        wheel: { lensOpen: false, lensHook: "stub" },
+      };
+    },
+  };
+}

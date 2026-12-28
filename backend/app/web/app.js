@@ -80,10 +80,18 @@ let observedPlayerLocId = null;
 let navEpoch = 0;
 
 let world3d = null;
-/* #479 PR-4B: bounded per-location object projection cache for the 3D view.
+/* #479 PR-4C: bounded per-location object projection cache for the 3D view.
    Keyed to one session identity; invalidated by object/item feed events
    (generic envelope only) and dropped with the runtime. */
 let world3dObjects = null;
+/* #479 PR-4C: persistent-scene plumbing. The world section (#/world,
+   #/location/{id}, #/chat conversation overlay) shares ONE 3D runtime;
+   world3dHold keeps the host connected while a loader swaps #app (the
+   runtime disposes itself when its host disconnects). world3dRestoreOrigin
+   carries the validated Place -> World return into renderWorld (the 3D
+   counterpart of the #453 map-origin snapshot). */
+let world3dHold = null;
+let world3dRestoreOrigin = false;
 
 function world3dOptIn(search) {
   return typeof search === "string" && search.slice(1).split("&").includes("view3d=1");
@@ -93,9 +101,121 @@ function disposeWorld3d() {
   const prev = world3d;
   world3d = null;
   world3dObjects = null;
+  world3dRestoreOrigin = false;
   prev?.runtime?.dispose();
   prev?.restore?.();
   prev?.host.remove();
+  if (world3dHold && world3dHold.isConnected) world3dHold.remove();
+  world3dHold = null;
+}
+
+/* #479 PR-4C: leaving the world section disposes the scene; every other
+   route inside it keeps the same runtime instance. */
+function world3dKeepsScene(hash) {
+  return hash === "#/world" || hash === "#/chat" || /^#\/location\/\d+$/.test(hash);
+}
+
+function holdWorld3dHost() {
+  if (!world3d?.host || !document.body) return;
+  if (!world3dHold) world3dHold = el("div", { class: "world3d-hold" });
+  if (!world3dHold.isConnected) document.body.append(world3dHold);
+  if (world3d.host.parentElement !== world3dHold) world3dHold.append(world3d.host);
+}
+
+/* Apply the 3D HUD chrome to the CURRENT screen: `.world3d-active` on its
+   shell, portrait/compass swaps (idempotent) and a restore hook. */
+function applyWorld3dChrome(session) {
+  const host = session?.host;
+  const runtime = session?.runtime;
+  if (!host?.isConnected || !runtime) return;
+  const shell = host.closest(".world-shell, .place-shell, .world3d-conversation-shell")
+    || host.parentElement;
+  if (!shell) return;
+  shell.classList.add("world3d-active");
+  // Place view scoping: the chrome (m3-hero / compass) lives in the sibling
+  // ctx-topbar, so the active flag rides the body for the :has-free scoped
+  // `.world3d-place-active ...` offsets.
+  document.body.classList.toggle("world3d-place-active",
+    Boolean(shell.matches?.(".place-shell")));
+  document.body.classList.toggle("world3d-chat-active",
+    Boolean(shell.matches?.(".world3d-conversation-shell")));
+  const root = document.getElementById("app") || shell;
+  const avatar = root.querySelector("#m3-avatar");
+  const compass = root.querySelector(".m3-compass");
+  if (avatar && !avatar.closest?.(".world3d-portrait")) {
+    const focus = el("button", { type: "button", class: "world3d-portrait",
+      "aria-label": "К персонажу", onclick: () => runtime.focusHero() });
+    avatar.replaceWith(focus);
+    focus.append(avatar);
+    session.focus = focus;
+    session.avatar = avatar;
+  }
+  if (compass && !compass.classList.contains("world3d-compass")) {
+    const north = el("button", { type: "button", class: "m3-compass world3d-compass",
+      "aria-label": "Повернуть карту на север", onclick: () => runtime.north() },
+      [...compass.cloneNode(true).childNodes]);
+    compass.replaceWith(north);
+    session.north = north;
+    session.compass = compass;
+  }
+  disposeTerrain();
+  session.restore = () => {
+    shell.classList.remove("world3d-active");
+    document.body.classList.remove("world3d-place-active");
+    document.body.classList.remove("world3d-chat-active");
+    if (session.focus?.isConnected) session.focus.replaceWith(session.avatar);
+    if (session.north?.isConnected) session.north.replaceWith(session.compass);
+  };
+}
+
+/* Switch the persistent runtime to a screen view and refresh the snapshot. */
+function world3dAttachScreen(host, mode, context) {
+  const session = world3d;
+  const runtime = session?.runtime;
+  if (!host || !runtime) return;
+  applyWorld3dChrome(session);
+  runtime.setView(mode, context || {});
+  syncWorld3d();
+}
+
+/* The runtime may become ready after a navigation already happened (mount is
+   an async dynamic import): re-sync the view with the CURRENT route. */
+function world3dRouteSync(session) {
+  if (!session?.runtime) return;
+  const hash = location.hash || "#/world";
+  if (hash === "#/chat") {
+    session.runtime.setView("conversation", {
+      locationId: S.character ? S.character.location_id : null,
+      npcId: S.chatNpcId,
+    });
+    return;
+  }
+  const place = /^#\/location\/(\d+)$/.exec(hash);
+  if (place) session.runtime.setView("place", { locationId: Number(place[1]) });
+  else session.runtime.setView("world", { restore: false });
+}
+
+function world3dPlaceAttach(stage, locId) {
+  const session = world3d;
+  if (!session?.host) return;
+  stage.append(session.host);
+  if (session.runtime) world3dAttachScreen(session.host, "place", { locationId: locId });
+}
+
+function world3dMoveToLocation(id) {
+  const loc = (S.mapLocations || []).find((l) => String(l.id) === String(id));
+  if (!loc) return;
+  const done = () => { if (world3d?.runtime) world3d.runtime.clearSelection(); };
+  Promise.resolve(moveTo(loc)).then(done, done);
+}
+
+/* RMB click / Esc on the 3D scene: close the DOM POI card (the existing
+   selection path); the runtime already cleared its overlay card/selection. */
+function world3dCancelContext() {
+  if (document.getElementById("poi-card")) {
+    gameUiContext.selectedPoiId = null;
+    rerenderLivingMap();
+  }
 }
 
 function world3dObjectCache() {
@@ -204,34 +324,27 @@ async function mountWorld3d(host) {
       onFailure: fallback,
       onReady() {
         if (!current()) return;
-        const shell = host.closest(".world-shell");
-        const avatar = shell.querySelector("#m3-avatar");
-        const compass = shell.querySelector(".m3-compass");
-        const focus = el("button", { type: "button", class: "world3d-portrait",
-          "aria-label": "К персонажу", onclick: () => session.runtime.focusHero() });
-        const north = el("button", { type: "button", class: "m3-compass world3d-compass",
-          "aria-label": "Повернуть карту на север", onclick: () => session.runtime.north() },
-        [...compass.cloneNode(true).childNodes]);
-        avatar.replaceWith(focus);
-        focus.append(avatar);
-        compass.replaceWith(north);
-        shell.classList.add("world3d-active");
-        disposeTerrain();
-        session.restore = () => {
-          shell.classList.remove("world3d-active");
-          focus.replaceWith(avatar);
-          north.replaceWith(compass);
-        };
+        applyWorld3dChrome(session);
+        world3dRouteSync(session);
       },
       onBandChange() {
-        if (current()) syncWorld3d();
+        if (current()) {
+          syncWorld3d();
+          thoughtsRender();
+        }
       },
       onSelect(id) {
         const loc = S.mapLocations.find(l => String(l.id) === id);
         if (loc) selectPoi(loc);
       },
+      onMoveLocation(id) {
+        world3dMoveToLocation(id);
+      },
+      onCancelContext() {
+        world3dCancelContext();
+      },
     });
-    session.runtime.setView("world");
+    session.runtime.setView("world", { restore: false });
     syncWorld3d();
   } catch {
     fallback();
@@ -538,7 +651,9 @@ function captureMapOrigin(placeMatch) {
 
 async function route() {
   navEpoch++;  // #302: every dispatch invalidates in-flight view loads
-  disposeWorld3d();
+  // #479 PR-4C: the world section (#/world, #/location/{id}, #/chat) keeps
+  // ONE persistent 3D runtime; leaving the section disposes it.
+  if (world3d && !world3dKeepsScene(location.hash || "#/world")) disposeWorld3d();
   // #308: a navigation dispatch leaves the World surface — release the tile
   // layer, its decoded object URLs and in-flight tile fetches. Idempotent when
   // nothing is mounted; a later World mount recreates the layer.
@@ -3512,7 +3627,9 @@ function welcomeCard() {
 
 async function viewWorld() {
   navEpoch++;  // #302: every load start is a new navigation generation
-  disposeWorld3d();
+  // #479 PR-4C: returning to the World keeps the persistent 3D runtime;
+  // leaving the world section is disposed in route().
+  world3dRestoreOrigin = false;
   // #308: #app is replaced by a loading UI below; dispose the terrain now so a
   // failed reload cannot leave the controller mounted on a detached host with
   // live object URLs / in-flight fetches. Idempotent when nothing is mounted.
@@ -3522,6 +3639,7 @@ async function viewWorld() {
   cancelSceneFlight();
   releaseSceneURLs();
   location.hash = "#/world";
+  holdWorld3dHost();
   const loading = el("div", { class: "muted" }, "Загрузка…");
   app.replaceChildren(topbar("#/world"), loading);
   // #269: session-context identity for the async continuation — a logout/
@@ -3590,6 +3708,10 @@ async function viewWorld() {
         if (["island", "region", "local"].includes(mapOrigin.lod)) S.mapLod = mapOrigin.lod;
         gameUiContext.selectedPoiId = mapOrigin.poiId != null
           && locs.some((l) => l.id === mapOrigin.poiId) ? mapOrigin.poiId : null;
+        // #479 PR-4C: the validated Place return also restores the 3D camera
+        // target (the renderer's one-shot origin; yaw/pitch/distance are
+        // preserved throughout).
+        world3dRestoreOrigin = true;
       }
     }
     // #302: Place → World return — restore the focus the world view had
@@ -4617,6 +4739,7 @@ function bindPoiSelectionKeys() {
     }
     if (!document.getElementById("poi-card")) return;
     gameUiContext.selectedPoiId = null;
+    world3d?.runtime?.clearSelection?.();
     rerenderLivingMap();
   });
 }
@@ -4629,11 +4752,15 @@ function selectPoi(loc) {
   // rebuild is what paints it immediately (the rebuild tail also refreshes
   // the card). Same cost as a poll tick.
   rerenderLivingMap();
+  // #479 PR-4C: tell the persistent 3D runtime which entity the card belongs
+  // to (card placement avoids the hero/HUD rects around its projection).
+  world3d?.runtime?.setSelection?.(`location:${loc.id}`);
 }
 
 function closePoiSelection() {
   gameUiContext.selectedPoiId = null;
   rerenderLivingMap();
+  world3d?.runtime?.clearSelection?.();
 }
 
 /* #310: the card is derived from CURRENT state on every call — the selected
@@ -5431,7 +5558,8 @@ function renderWorld(locs, tasksData) {
   const inspectBtn = el("button", { class: "world-inspect", type: "button",
       onclick: () => setMapLod("region"), title: "Приблизить карту до района" },
     svgIcon(ICON_EYE), "Осмотреть окрестности");
-  const world3dHost = world3dOptIn(location.search) ? el("div", { class: "world3d-host" }) : null;
+  const world3dHost = world3dOptIn(location.search)
+    ? (world3d?.host || el("div", { class: "world3d-host" })) : null;
 
   app.replaceChildren(
     el("main", { class: "world-shell" },
@@ -5503,7 +5631,14 @@ function renderWorld(locs, tasksData) {
   const terrainHost = document.getElementById("living-map-host");
   const terrainCard = terrainHost ? terrainHost.querySelector(".map-card") : null;
   if (terrainCard) mountTerrain(terrainCard);
-  if (world3dHost) void mountWorld3d(world3dHost);
+  if (world3dHost) {
+    if (world3d?.runtime) {
+      world3dAttachScreen(world3dHost, "world", { restore: world3dRestoreOrigin });
+      world3dRestoreOrigin = false;
+    } else if (!world3d) {
+      void mountWorld3d(world3dHost);
+    }
+  }
   // #304: the World HUD's task slot renders from the adapter (the ingest
   // has already landed before renderWorld) — fill the host at mount.
   refreshTaskPresentationHosts();
@@ -6820,6 +6955,7 @@ async function viewLocation(locId) {
   if (location.hash !== "#/location/" + locId) {
     history.replaceState(null, "", "#/location/" + locId);
   }
+  holdWorld3dHost();
   const loading = el("div", { class: "muted" }, "Загрузка…");
   app.replaceChildren(topbar("#/world"), loading);
   const seq = ++placeLoadSeq;
@@ -7170,6 +7306,10 @@ function renderPlace(locId, place, locs, tasksData) {
       el("div", { class: "place-grid" },
         stage,
         el("section", { class: "panel place-context" }, ...contextKids))));
+  // #479 PR-4C: the persistent 3D host moves into the place stage (ONE
+  // runtime; the camera retargets to the place anchor, yaw/pitch/distance
+  // preserved). DOM mode (no opt-in) has no session and stays untouched.
+  world3dPlaceAttach(stage, locId);
   // #311: the feed controller starts (idempotent) + the place view attaches
   // its quiet listener — a cold deep-link into a place starts the feed too.
   worldFeedController.start();
@@ -9767,11 +9907,25 @@ function thoughtsRender() {
   // readable AND the hero marker is actually positioned; every other scale
   // (island, region, Place and system screens) renders the compact HUD.
   const anchor = S.mapLod === "local" && marker ? marker : null;
+  // #479 PR-4C: in the 3D World at the near band the bubble anchors to the
+  // hero PROJECTION (no DOM #player-marker exists in 3D mode); the renderer
+  // keeps `.world3d-thoughts` positioned above the hero screen bounds.
+  const view3d = world3d?.runtime ? world3d.runtime.getViewContext() : null;
+  const near3d = !anchor && view3d && view3d.view === "world" && view3d.band === "near"
+    ? document.querySelector(".world3d-host") : null;
   // Capture before the old bubble is dropped; restore after the fresh one is
   // mounted (a map-poll rebuild must never steal the caret mid-typing).
   const focus = thoughtsFocusSnapshot();
-  const node = thoughtsBuildNode(model, anchor);
+  const node = thoughtsBuildNode(model, anchor || (near3d ? {} : null));
   thoughtsRemoveNode();
+  if (near3d) {
+    node.classList.remove("thoughts-bubble--hud", "thoughts-pill");
+    node.classList.add("world3d-thoughts");
+    near3d.append(node);
+    thoughtsDom.node = node;
+    thoughtsRestoreFocus(focus);
+    return;
+  }
   if (anchor) {
     thoughtsDom.marker = anchor;
     anchor.classList.add("thoughts-anchored");
@@ -9901,6 +10055,7 @@ function chatInitials(name) {
 async function viewChat() {
   navEpoch++;  // #302: every load start is a new navigation generation
   location.hash = "#/chat";
+  holdWorld3dHost();
   const loading = el("div", { class: "muted" }, "Загрузка…");
   app.replaceChildren(topbar("#/chat"), loading);
   // #302: the load captures its generation + session identity — a newer
@@ -10531,11 +10686,11 @@ function renderChat(session, locName) {
   // (name · subtitle · roles · relationship widget) under it, then the log
   // (max-height 320), the assistive status line, suggestion chips and the
   // composer — all inside the shell so the cool :root tokens never leak in.
-  app.replaceChildren(ctxTopbar(
+  const chatTop = ctxTopbar(
       el("a", { href: ctxBackHash(), "aria-label": "Назад" }, "←"),
       el("span", { class: "ctx-title" }, "Диалог"),
-      topbar("#/chat")),
-    el("div", { class: "grid chat-shell" },
+      topbar("#/chat"));
+  const chatShell = el("div", { class: "grid chat-shell" },
       el("div", { class: "chat-backdrop" }),
       el("div", { class: "panel", id: "chat-view" },
         el("h2", {}, "Диалог"),
@@ -10576,7 +10731,23 @@ function renderChat(session, locName) {
         el("div", { class: "chat-bar" }, input, sendBtn)),
       el("div", { class: "panel" }, el("h2", {}, "Подсказки"),
         el("div", { class: "muted" },
-          "Подсказки заполняют поле ввода, свободный текст — основной"))));
+          "Подсказки заполняют поле ввода, свободный текст — основной")));
+  if (world3d?.host) {
+    // #479 PR-4C: the conversation overlay docks over the persistent 3D
+    // scene; camera unchanged (setView("conversation") is camera-neutral).
+    const session = world3d;
+    chatShell.classList.add("world3d-chat-dock");
+    app.replaceChildren(el("div", { class: "world3d-conversation-shell" },
+      session.host, chatTop, chatShell));
+    if (session.runtime) {
+      world3dAttachScreen(session.host, "conversation", {
+        locationId: S.character ? S.character.location_id : null,
+        npcId: S.chatNpcId,
+      });
+    }
+  } else {
+    app.replaceChildren(chatTop, chatShell);
+  }
   // #313: every render rebuilds .chatlog and loses the inline maxHeight —
   // re-apply the viewport budget right after the tree is mounted (the
   // function declaration is hoisted; the resize listener stays the only
