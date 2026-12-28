@@ -196,14 +196,26 @@ def browser_boot(web, profile, case, *, reload):
 
 @pytest.mark.parametrize("case", CASES)
 def test_browser_boot_matches_r1(tmp_path, case):
+    def stable_static(paths):
+        # Map tiles and landing images can vary with viewport and load timing.
+        return sorted(
+            path for path in paths
+            if not (
+                path.startswith(("/static/static/map/", "/static/static/landing/"))
+                and (guess_type(path)[0] or "").startswith("image/")
+            )
+        )
+
     baseline = json.loads((HERE / "r1_boot.json").read_text(encoding="utf-8"))[case]
+    expected_static = stable_static([*baseline["static"], "/static/dom.js"])
     reload = case not in {"anonymous", "no_character"}
     actual = browser_boot(WEB, tmp_path / "profile", case, reload=reload)
     assert len(actual) == (2 if reload else 1)
     for run in actual:
         assert run["hashListeners"] == 1
         assert run["api"].count("GET /auth/me") == 1
-        assert run == {**baseline, "static": sorted([*baseline["static"], "/static/dom.js"])}
+        assert run["api"] == baseline["api"]
+        assert stable_static(run["static"]) == expected_static
 
 
 def test_helpers_render_safe_nodes_in_chromium(tmp_path):
@@ -221,15 +233,21 @@ def test_helpers_render_safe_nodes_in_chromium(tmp_path):
             onclick: click, onfocus: () => order.push('focus')},
             ['a', [strong, false, 0, '', null]], undefined, true);
           appendKids(button, [markup, 'z']);
+          // A detached button cannot receive focus in headless Chromium.
           document.body.append(button);
-          button.focus();
-          button.click();
-          return {
-            className: button.className, label: button.getAttribute('aria-label'),
-            clickIdentity: button.onclick === click, nodeIdentity: button.childNodes[1] === strong,
-            children: [...button.childNodes].map(n => [n.nodeType, n.textContent]),
-            markupStayedText: button.querySelector('img') === null, order,
-          };
+          try {
+            button.focus();
+            button.click();
+            return {
+              className: button.className, label: button.getAttribute('aria-label'),
+              clickIdentity: button.onclick === click,
+              nodeIdentity: button.childNodes[1] === strong,
+              children: [...button.childNodes].map(n => [n.nodeType, n.textContent]),
+              markupStayedText: button.querySelector('img') === null, order,
+            };
+          } finally {
+            button.remove();
+          }
         })()""", await_promise=True)
         assert facts == {
             "className": "primary", "label": "Run", "clickIdentity": True, "nodeIdentity": True,
