@@ -15,9 +15,10 @@ from urllib.request import urlopen
 
 import pytest
 from PIL import Image, ImageStat
+from tests.m307.journey_harness import CATALOG
 from tests.m383.test_settings_browser import _CDP, _chromium_binary, _wait_for_port
 from tests.m440.test_goal_tasks_browser import _enter
-from tests.m441.test_thoughts_browser import PAGE_HTML, _api
+from tests.m441.test_thoughts_browser import PAGE_HTML, _api, _reply
 from websockets.datastructures import Headers
 from websockets.http11 import Response
 from websockets.sync.client import connect
@@ -33,6 +34,9 @@ STORE = "vl1.world3d.measure.v1"
 
 @pytest.fixture
 def chromium(tmp_path):
+    ws_events = []
+    feed_sockets = []
+
     def http(connection, request):
         path = urlsplit(request.path).path
         if path == "/ws":
@@ -54,6 +58,9 @@ def chromium(tmp_path):
 
     def feed(socket):
         socket.send('{"type":"hello","cursor":0}')
+        if ws_events:
+            socket.send(json.dumps({"type": "events", "events": ws_events}))
+        feed_sockets.append(socket)
         for _ in socket:
             pass
 
@@ -76,12 +83,21 @@ def chromium(tmp_path):
                 target = next(t for t in json.load(reply) if t["type"] == "page")
             with connect(target["webSocketDebuggerUrl"], open_timeout=5) as socket:
                 page = _CDP(socket)
+                page.emit_world_events = lambda events: feed_sockets[-1].send(
+                    json.dumps({"type": "events", "events": events})
+                )
                 for domain in ("Runtime", "Log", "Page"):
                     page.call(f"{domain}.enable")
 
-                def navigate(width, height, query="?view3d=1", *, fail_init=False):
+                def navigate(width, height, query="?view3d=1", *, fail_init=False,
+                             overrides=None, events=()):
+                    ws_events[:] = events
+                    data = _api(False)
+                    for loc in CATALOG:
+                        data[f"GET /locations/{loc['id']}/objects"] = _reply([])
+                    data.update(overrides or {})
                     source = PAGE_HTML.split("<script>", 1)[1].split("</script>", 1)[0]
-                    source = source.replace("__API_DATA__", json.dumps(_api(False)))
+                    source = source.replace("__API_DATA__", json.dumps(data))
                     source += """
                       localStorage.setItem('vl1.welcome.done', '1');
                       window.__violations = [];
@@ -150,15 +166,15 @@ def _ready(page):
         raise AssertionError((str(e), page.errors_since(), page.js("window.__violations"))) from e
 
 
-def _screenshot(page, width, height, name):
+def _screenshot(page, width, height, name, *, scratch=SCRATCH, prefix="round2"):
     image = base64.b64decode(page.call("Page.captureScreenshot", {"format": "png"})["data"])
     decoded = Image.open(io.BytesIO(image)).convert("RGB")
     assert decoded.size == (width, height)
     # Crop the center band to exclude HUD around the edges.
     crop = decoded.crop((width * 0.32, height * 0.3, width * 0.68, height * 0.64))
     assert max(ImageStat.Stat(crop).stddev) > 9, "scene capture is blank/uniform"
-    SCRATCH.mkdir(parents=True, exist_ok=True)
-    (SCRATCH / f"round2-{name}.png").write_bytes(image)
+    scratch.mkdir(parents=True, exist_ok=True)
+    (scratch / f"{prefix}-{name}.png").write_bytes(image)
 
 
 def _no_script_errors(page):
@@ -335,7 +351,10 @@ def test_mobile_scene(chromium):
     assert not layout["clipped"], layout
     assert layout["pins"] >= 1 and layout["pinsInert"], layout
     hero = page.js(f"{DEBUG}.getViewContext().heroElevation")
-    assert hero["center"] > hero["bottom"] > hero["clusterTop"], hero
+    # Round 4: the hero stands on the slab rather than hovering above it.
+    assert hero["center"] > hero["bottom"] and hero["bottom"] == pytest.approx(
+        hero["clusterTop"]
+    ), hero
     _no_script_errors(page)
 
 

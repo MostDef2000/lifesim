@@ -5081,6 +5081,11 @@ body.m3 .map-attribution { bottom: 44px; }
   background: var(--m3-gold);
   font-weight: 700;
 }
+.world3d-occupant {
+  font-size: .6875rem;
+  padding: 2px 5px;
+  pointer-events: auto;
+}
 .world3d-anchor[hidden] { display: block; visibility: hidden; pointer-events: none; }
 .world3d-pin {
   position: absolute;
@@ -5154,6 +5159,25 @@ body.m3 .map-attribution { bottom: 44px; }
   .world3d-btn { min-height: 44px; }
   .world3d-unavailable { top: auto; bottom: 222px; }
 }
+.world3d-event-marker {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--m3-enamel);
+  border-radius: 999px;
+  background: var(--m3-gold);
+  color: var(--m3-enamel);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: auto;
+  z-index: 2;
+}
+.world3d-event-marker.critical { background: var(--w-critical, #A13D32); color: #fff; }
+.world3d-event-marker[hidden] { display: none; }
 
 /* #175: connection banner — persistent offline signal driven by consecutive
    pollEvents failures (WS close is routine on navigation, never drives it).
