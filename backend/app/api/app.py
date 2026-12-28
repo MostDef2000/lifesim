@@ -2,6 +2,44 @@
 
 The API layer is additive: headless simulation never imports this module
 (lazy imports inside routes). П2: with api.enabled=false nothing here runs.
+
+#479 PR-4D authoritative route contract (backend only; no client changes):
+* ``POST /travel/quote`` is a PURE PREVIEW (zero writes): it resolves the
+  same read-only MOVE validation the enqueue path uses (``validate()`` MOVE:
+  destination in world, not current location, ``find_path`` over the
+  LocationLink graph) and returns the path, ETA, price and a ``quote_context``
+  token. It is NOT ``POST /travel/plan`` — plan grounds free text and mutates
+  by enqueuing a MOVE task; quote never creates tasks, events or receipts.
+  Price evidence: the MOVE validate/enqueue/complete path charges no money and
+  consumes no energy (completion only sets ``location_id`` + CHARACTER_MOVED),
+  so the authoritative MOVE cost is time only: ``price=0``,
+  ``price_unit="free"`` and ``eta_game_minutes`` = sum of link travel_minutes.
+  There is no obstacle model in the world graph (LocationLink edges only), so
+  ``obstacles`` is always ``[]``. ``quote_context.path_hash`` covers origin,
+  destination, resolved path and ETA; confirmation compares all four fields so
+  an origin change, removed destination, price change, path change or edge-time
+  change is detected as stale.
+* ``POST /actions`` MOVE accepts an OPTIONAL additive ``quote_context``. When
+  present the server recomputes the authoritative quote inside the SAME writer
+  transaction as the enqueue (flag ON: ``lease.serialized``; flag OFF:
+  ``command_receipts.execute_command``); any mismatch returns 409
+  ``{"detail": "ROUTE_STALE", "quote": <fresh quote|null>}`` with zero writes.
+  Receipt replay runs BEFORE the stale check, so replaying a committed command
+  returns the stored outcome even if the world moved since. Absent
+  ``quote_context`` keeps the legacy MOVE body/behavior byte-for-byte.
+* ``POST /travel/stop`` reuses the #461 interrupt machinery
+  (``interrupt_active_task`` + chain/goal/wish settlement) for an active MOVE
+  only: the task is cancelled with reason ``player_interrupt`` and the
+  character stays at its origin location — MOVE completion is the only place
+  a location changes, so no intermediate position is fabricated.
+* ``POST /travel/reroute`` atomically stops an active MOVE (same machinery) and
+  enqueues the new authoritative MOVE in ONE writer transaction under the
+  command receipt contract. A stale ``quote_context`` refuses with 409
+  ``ROUTE_STALE`` before any mutation; a non-MOVE active task refuses with 409
+  ``NOT_INTERRUPTIBLE``; with no active task it is a plain MOVE enqueue.
+  Both stop and reroute are receipt-wrapped like ``POST /actions`` (flag OFF:
+  command_receipts via ``_run_command``; flag ON: presence-fenced lease
+  receipt + command_receipts ``Idempotency-Key`` header supported).
 """
 
 import asyncio
@@ -1057,6 +1095,153 @@ def create_app(
                 http_status=status, content=result,
             )
 
+    # ---------- #479 PR-4D: authoritative route quote (read-only) ----------
+
+    # Evidence (validators.validate MOVE + lifecycle.complete_task MOVE): a MOVE
+    # task costs no money and no energy; it is time-only. Keep these constants
+    # next to the quote builder so a future cost model changes in one place.
+    _TRAVEL_PRICE = 0
+    _TRAVEL_PRICE_UNIT = "free"
+
+    def _travel_path_hash(origin_id: int, dest_id: int, path: list, eta: int) -> str:
+        import hashlib
+        import json
+
+        canonical = json.dumps({
+            "origin_location_id": int(origin_id),
+            "destination_id": int(dest_id),
+            "path": [int(node) for node in path],
+            "eta_game_minutes": int(eta),
+        }, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def _build_travel_quote(session: Session, character, dest_raw, now_ts: int):
+        """Pure read-only authoritative query for the MOVE destination.
+
+        Uses the SAME ``validate()`` MOVE branch the enqueue path uses, so a
+        quote can never promise a route the MOVE validator would refuse
+        (unknown destination, wrong world, same location, unreachable graph).
+        Zero writes: no task, event, receipt or character mutation. Returns
+        the quote dict or ``None`` when the destination is not reachable.
+        """
+        from app.actions.validators import validate
+        from app.db.models import LocationLink
+
+        try:
+            dest_id = int(dest_raw)
+        except (TypeError, ValueError):
+            return None
+        ok, _reason, _needs_move, vparams = validate(
+            session, character.world_id, character, "MOVE", now_ts,
+            state["settings"], params={"location_id": dest_id},
+        )
+        if not ok:
+            return None
+        path = [int(node) for node in vparams["path"]]
+        eta = int(vparams["total_minutes"])
+        origin = int(vparams["from"])
+        # Alternatives: one-hop destinations reachable directly from the
+        # origin (cheap bounded map affordance — at most 3, deterministic by
+        # ETA then location id). They are alternatives for the destination
+        # picker, not alternative paths to the same destination.
+        links = (
+            session.query(LocationLink)
+            .filter_by(world_id=character.world_id, from_location_id=origin)
+            .order_by(LocationLink.to_location_id)
+            .all()
+        )
+        alternatives = [
+            {
+                "location_id": int(link.to_location_id),
+                "eta_game_minutes": int(link.travel_minutes),
+            }
+            for link in links
+            if link.to_location_id not in (origin, dest_id)
+        ]
+        alternatives.sort(
+            key=lambda item: (item["eta_game_minutes"], item["location_id"])
+        )
+        quote = {
+            "destination_id": dest_id,
+            "origin_id": origin,
+            "path": path,
+            "price": _TRAVEL_PRICE,
+            "price_unit": _TRAVEL_PRICE_UNIT,
+            "eta_game_minutes": eta,
+            "obstacles": [],
+            "alternatives": alternatives[:3],
+        }
+        quote["quote_context"] = {
+            "origin_location_id": origin,
+            "destination_id": dest_id,
+            "price": _TRAVEL_PRICE,
+            "path_hash": _travel_path_hash(origin, dest_id, path, eta),
+        }
+        return quote
+
+    def _travel_quote_stale(
+        session: Session, character, dest_raw, quote_context, now_ts: int,
+    ):
+        """Compare a presented ``quote_context`` against a fresh quote.
+
+        Returns ``(is_stale, fresh_quote_or_None)``. Every field mismatch
+        (origin changed, destination gone, price changed, path/ETA changed)
+        is stale; the caller refuses with 409 ROUTE_STALE + the fresh quote
+        and performs zero writes.
+        """
+        fresh = _build_travel_quote(session, character, dest_raw, now_ts)
+        if fresh is None:
+            return True, None
+        if not isinstance(quote_context, dict):
+            return True, fresh
+        expected = fresh["quote_context"]
+        try:
+            origin = int(quote_context.get("origin_location_id"))
+            destination = int(quote_context.get("destination_id"))
+        except (TypeError, ValueError):
+            return True, fresh
+        if origin != expected["origin_location_id"]:
+            return True, fresh
+        if destination != expected["destination_id"]:
+            return True, fresh
+        if quote_context.get("price") != expected["price"]:
+            return True, fresh
+        if quote_context.get("path_hash") != expected["path_hash"]:
+            return True, fresh
+        return False, fresh
+
+    def _stop_active_move(session: Session, character, active, now_ts: int):
+        """#479 PR-4D: cancel an active MOVE via the #461 interrupt machinery.
+
+        Reuses ``interrupt_active_task`` + chain/goal/wish settlement with
+        the existing ``player_interrupt`` reason. The character location is
+        NEVER changed here: MOVE completion (``complete_task``) is the only
+        path that applies the destination, so stopping keeps the origin.
+        """
+        from app.actions.lifecycle import (
+            WISH_STATUS_CANCELLED,
+            _settle_goal_for_task,
+            cancel_chain_for_task,
+            interrupt_active_task,
+            settle_wish_for_task,
+        )
+
+        interrupt_active_task(
+            session, character, active, now_ts, state["settings"],
+        )
+        cancelled = cancel_chain_for_task(
+            session, active, "player_interrupt", now_ts,
+        )
+        for member in (active, *cancelled):
+            _settle_goal_for_task(
+                session, member, "queued", now_ts, requeue=True,
+            )
+            settle_wish_for_task(
+                session, member, WISH_STATUS_CANCELLED, now_ts,
+                terminal_reason="player_interrupt",
+            )
+        return active
+
     def _personality_view(session: Session, cid: str) -> dict:
         """Owner-only personality read model (#398 / 031 R10).
 
@@ -1497,6 +1682,12 @@ def create_app(
         # 422-ing on the flag-off path, which never reads it; the flag-on
         # branch treats only the JSON boolean ``true`` as consent.
         interrupt: Any = False
+        # #479 PR-4D: optional authoritative route quote confirmation (MOVE
+        # only): {origin_location_id, destination_id, price, path_hash} from
+        # POST /travel/quote. Optional-additive -- absent keeps the legacy
+        # body byte-for-byte; typed ``Any`` so flag-OFF legacy bodies never
+        # 422 on an unexpected shape (the stale check handles non-dicts).
+        quote_context: Any = None
 
     def _validated_enqueue(
         session: Session, character: Character, action_type: str,
@@ -1608,6 +1799,10 @@ def create_app(
 
         semantic = body.model_dump()
         semantic["interrupt"] = body.interrupt is True
+        # #479 PR-4D: keep the legacy command-intent digest byte-for-byte when
+        # the additive quote_context is absent (no "quote_context": null key).
+        if semantic.get("quote_context") is None:
+            semantic.pop("quote_context", None)
         if state["settings"].world.presence_authority_enabled:
             # #399 PR4 A2a: the authoritative player-command adapter. The
             # command must carry the caller's live fencing epoch and a stable
@@ -1637,6 +1832,9 @@ def create_app(
             # ``"false"``, ``1``, ``{}`` and ``null`` are not consent (BUSY
             # path). Flag OFF never reads the field.
             interrupt = body.interrupt is True
+            # #479 PR-4D: additive quote confirmation (MOVE only); absent null
+            # keeps the legacy receipt payload hash byte-for-byte.
+            quote_context = body.quote_context
             expected_epoch = body.expected_epoch
             idempotency_key = body.idempotency_key or key
             session.rollback()
@@ -1674,6 +1872,8 @@ def create_app(
                     "params": raw_params,
                     "interrupt": interrupt,
                 }
+                if quote_context is not None:
+                    receipt_payload["quote_context"] = quote_context
                 try:
                     receipt = _lease.get_receipt(
                         session,
@@ -1739,6 +1939,29 @@ def create_app(
                         }
                 else:
                     now_ts = _world_now(session)
+                    # #479 PR-4D: confirm validation inside the SAME writer
+                    # transaction as the enqueue, BEFORE any mutation. A stale
+                    # quote (origin/path/ETA/price changed) refuses with zero
+                    # writes and a fresh quote; receipt replay above already
+                    # returned the stored snapshot, so replay never goes stale.
+                    if action_type == "MOVE" and quote_context is not None:
+                        if not isinstance(quote_context, dict):
+                            raise HTTPException(
+                                status_code=422, detail="invalid quote_context")
+                        stale, fresh_quote = _travel_quote_stale(
+                            session, live_char,
+                            (raw_params or {}).get("location_id"),
+                            quote_context, now_ts,
+                        )
+                        if stale:
+                            session.rollback()
+                            return JSONResponse(
+                                status_code=409,
+                                content={
+                                    "detail": "ROUTE_STALE",
+                                    "quote": fresh_quote,
+                                },
+                            )
                     active = (
                         session.query(CharacterTask)
                         .filter_by(character_id=char_id, status="active")
@@ -1932,6 +2155,25 @@ def create_app(
                 raise HTTPException(
                     409, "character is AUTONOMOUS; switch to GUIDED or DIRECT first (§61)",
                 )
+            # #479 PR-4D: flag-OFF confirm validation runs inside the
+            # command_receipts execute transaction (same transaction as the
+            # enqueue). Stale -> 409 with fresh quote, zero writes; receipt
+            # replay happens in execute_command before mutate is called.
+            if body.action_type == "MOVE" and body.quote_context is not None:
+                if not isinstance(body.quote_context, dict):
+                    raise HTTPException(
+                        status_code=422, detail="invalid quote_context")
+                stale, fresh_quote = _travel_quote_stale(
+                    session, current,
+                    (body.params or {}).get("location_id")
+                    if isinstance(body.params, dict) else None,
+                    body.quote_context, _world_now(session),
+                )
+                if stale:
+                    return JSONResponse(
+                        status_code=409,
+                        content={"detail": "ROUTE_STALE", "quote": fresh_quote},
+                    )
             task, reject_reason = _validated_enqueue(
                 session, current, body.action_type, body.params, _world_now(session),
             )
@@ -2319,6 +2561,410 @@ def create_app(
             }
 
         return _run_command(request, session, user, character, semantic, 201, mutate)
+
+    # ---------- #479 PR-4D: quote, stop, reroute ----------
+
+    class TravelQuoteIn(BaseModel):
+        character_id: str
+        # Typed Any so an unknown/garbage destination maps to the stable
+        # 422 ROUTE_UNREACHABLE instead of a pydantic shape error.
+        location_id: Any
+
+    @app.post("/travel/quote")
+    def travel_quote(
+        body: TravelQuoteIn, user: User = Depends(current_user),
+        session: Session = Depends(db),
+    ):
+        """#479 PR-4D: read-only authoritative route quote (NOT a plan).
+
+        Same read-only MOVE validation as the enqueue path; ZERO writes (no
+        task, event, receipt or character mutation). Fields:
+        destination_id, origin_id, path, price (0), price_unit ("free"),
+        eta_game_minutes, obstacles (always [] — no obstacle model in the
+        LocationLink graph), alternatives (≤3 one-hop destinations with ETA),
+        quote_context. Unreachable/unknown/same-location destination ->
+        422 {"detail": "ROUTE_UNREACHABLE"}.
+        """
+        character = _owned_character(session, user, body.character_id)
+        quote = _build_travel_quote(
+            session, character, body.location_id, _world_now(session),
+        )
+        if quote is None:
+            raise HTTPException(status_code=422, detail="ROUTE_UNREACHABLE")
+        return quote
+
+    class TravelStopIn(BaseModel):
+        character_id: str
+        # Flag-ON authority fields (same contract as POST /actions): optional
+        # so flag OFF keeps working; flag ON requires both.
+        expected_epoch: int | None = None
+        idempotency_key: str | None = None
+
+    @app.post("/travel/stop")
+    def travel_stop(
+        body: TravelStopIn, request: Request,
+        user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        """#479 PR-4D: stop the active MOVE (owner only).
+
+        Reuses the #461 interrupt lifecycle: the active MOVE task is
+        cancelled (reason player_interrupt), its planned chain is cancelled
+        and goals/wishes are settled — the character stays at its ORIGIN
+        location (no intermediate position; only MOVE completion applies a
+        destination). No active MOVE -> 409 NO_ACTIVE_MOVE; an already-due
+        MOVE -> 409 BUSY (the lifecycle settles it). Receipt-wrapped like
+        POST /actions under both flags.
+        """
+        from app.db.models import CharacterTask
+
+        character = _owned_character(session, user, body.character_id)
+        semantic = body.model_dump()
+        if state["settings"].world.presence_authority_enabled:
+            from app.actions import arbiter
+            from app.db.models import CharacterPresence
+            from app.presence import lease as _lease
+
+            key = _command_key(request, semantic)
+            if body.expected_epoch is None or key is None:
+                raise HTTPException(status_code=409, detail="authority_required")
+            user_id = user.id
+            char_id = body.character_id
+            expected_epoch = body.expected_epoch
+            idempotency_key = body.idempotency_key or key
+            session.rollback()
+            with _lease.serialized(session):
+                live_user = session.get(User, user_id)
+                if live_user is None:
+                    raise HTTPException(status_code=401, detail="user not found")
+                if live_user.disabled:
+                    raise HTTPException(status_code=403, detail="account disabled")
+                session_generation = live_user.session_generation
+                live_char = session.get(Character, char_id)
+                if live_char is None:
+                    raise HTTPException(status_code=404, detail="character not found")
+                if live_char.user_id != user_id:
+                    raise HTTPException(status_code=403, detail="not your character")
+                presence_row = session.get(CharacterPresence, char_id)
+                if presence_row is None or \
+                        int(presence_row.epoch) != int(expected_epoch):
+                    raise _lease.PresenceError(
+                        _lease.PRESENCE_STALE, 409, "authority epoch mismatch"
+                    )
+                authority_now = arbiter.utc_now(None)
+                receipt_payload = {
+                    "route": "travel_stop",
+                    "character_id": char_id,
+                }
+                try:
+                    receipt = _lease.get_receipt(
+                        session,
+                        character_id=char_id,
+                        owner_id=user_id,
+                        session_generation=session_generation,
+                        authority_epoch=expected_epoch,
+                        idempotency_key=idempotency_key,
+                        now_utc=authority_now,
+                    )
+                except _lease.PresenceError as exc:
+                    raise HTTPException(status_code=exc.status, detail=exc.code)
+                scope, common = _locked_receipt(
+                    request, session, live_char, user_id, key, semantic)
+                if common is not None:
+                    return JSONResponse(status_code=common[0], content=common[1])
+                if receipt is not None:
+                    if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
+                        raise HTTPException(
+                            status_code=409, detail=_lease.COMMAND_CONFLICT)
+                    outcome = receipt.get("outcome") or {}
+                    result = {
+                        "task_id": outcome.get("task_id"),
+                        "task_type": outcome.get("task_type"),
+                        "status": outcome.get("status"),
+                        "location_id": outcome.get("location_id"),
+                    }
+                    _record_locked(request, session, scope, 200, result)
+                else:
+                    now_ts = _world_now(session)
+                    active = (
+                        session.query(CharacterTask)
+                        .filter_by(character_id=char_id, status="active")
+                        .first()
+                    )
+                    if active is None or active.task_type != "MOVE":
+                        raise HTTPException(
+                            status_code=409, detail="NO_ACTIVE_MOVE")
+                    if active.ends_at is not None and now_ts >= active.ends_at:
+                        raise HTTPException(status_code=409, detail="BUSY")
+                    _stop_active_move(session, live_char, active, now_ts)
+                    result = {
+                        "task_id": active.id,
+                        "task_type": active.task_type,
+                        "status": active.status,
+                        "location_id": live_char.location_id,
+                    }
+                    try:
+                        _lease.put_receipt(
+                            session,
+                            character_id=char_id,
+                            owner_id=user_id,
+                            session_generation=session_generation,
+                            authority_epoch=expected_epoch,
+                            idempotency_key=idempotency_key,
+                            payload=receipt_payload,
+                            outcome=result,
+                            now_utc=authority_now,
+                        )
+                    except _lease.PresenceError as exc:
+                        raise HTTPException(status_code=exc.status, detail=exc.code)
+                    _record_locked(request, session, scope, 200, result)
+            session.commit()
+            return result
+
+        def mutate(current):
+            if current.control_mode == "AUTONOMOUS":
+                raise HTTPException(
+                    409, "character is AUTONOMOUS; switch to GUIDED or DIRECT first (§61)",
+                )
+            active = (
+                session.query(CharacterTask)
+                .filter_by(character_id=current.id, status="active")
+                .first()
+            )
+            if active is None or active.task_type != "MOVE":
+                raise HTTPException(status_code=409, detail="NO_ACTIVE_MOVE")
+            now_ts = _world_now(session)
+            if active.ends_at is not None and now_ts >= active.ends_at:
+                raise HTTPException(status_code=409, detail="BUSY")
+            _stop_active_move(session, current, active, now_ts)
+            return {
+                "task_id": active.id,
+                "task_type": active.task_type,
+                "status": active.status,
+                "location_id": current.location_id,
+            }
+
+        return _run_command(request, session, user, character, semantic, 200, mutate)
+
+    class TravelRerouteIn(BaseModel):
+        character_id: str
+        location_id: Any
+        quote_context: Any = None
+        expected_epoch: int | None = None
+        idempotency_key: str | None = None
+
+    def _execute_reroute(
+        session, current, dest_raw, quote_context, now_ts, *,
+        authority_epoch=None, session_generation=None, authority_now=None,
+    ):
+        """#479 PR-4D atomic reroute body (caller owns the transaction/commit).
+
+        * quote_context present -> stale check FIRST: 409 ROUTE_STALE with a
+          fresh quote, zero writes (the running MOVE is untouched).
+        * validate the new MOVE before cancelling anything.
+        * active MOVE -> interrupt machinery (#461) then enqueue the new MOVE
+          and activate it immediately (prefer_task_id), exactly like the
+          interrupt replacement path.
+        * active non-MOVE -> 409 NOT_INTERRUPTIBLE; no active -> plain MOVE
+          enqueue (planned, like POST /actions).
+        """
+        from app.actions.lifecycle import activate, enqueue_task
+        from app.actions.validators import validate
+        from app.db.models import CharacterTask
+
+        if quote_context is not None:
+            if not isinstance(quote_context, dict):
+                raise HTTPException(status_code=422, detail="invalid quote_context")
+            stale, fresh_quote = _travel_quote_stale(
+                session, current, dest_raw, quote_context, now_ts,
+            )
+            if stale:
+                return JSONResponse(
+                    status_code=409,
+                    content={"detail": "ROUTE_STALE", "quote": fresh_quote},
+                )
+        ok, reason, _needs_move, vparams = validate(
+            session, current.world_id, current, "MOVE", now_ts,
+            state["settings"], params={"location_id": dest_raw},
+        )
+        if not ok:
+            raise HTTPException(
+                status_code=422, detail=f"action not possible: {reason}")
+        active = (
+            session.query(CharacterTask)
+            .filter_by(character_id=current.id, status="active")
+            .first()
+        )
+        if active is not None:
+            if active.task_type != "MOVE":
+                raise HTTPException(status_code=409, detail="NOT_INTERRUPTIBLE")
+            if active.ends_at is not None and now_ts >= active.ends_at:
+                raise HTTPException(status_code=409, detail="BUSY")
+            if (
+                current.prison_until_day is not None
+                and current.prison_until_day > now_ts // 1440
+            ):
+                raise HTTPException(status_code=409, detail="BUSY")
+            _stop_active_move(session, current, active, now_ts)
+        task = enqueue_task(
+            session, current.world_id, current, "MOVE", "player",
+            {**vparams}, now_ts, state["settings"],
+            authority_epoch=authority_epoch,
+            session_generation=session_generation,
+            now_utc=authority_now,
+        )
+        if task is None:
+            raise HTTPException(
+                status_code=409, detail="character already has an active task")
+        if active is not None:
+            activate(
+                session, current, now_ts, state["settings"],
+                authority_epoch=authority_epoch,
+                session_generation=session_generation,
+                now_utc=authority_now,
+                prefer_task_id=task.id,
+            )
+        return {
+            "task_id": task.id,
+            "task_type": task.task_type,
+            "status": task.status,
+            "destination_id": int(vparams["path"][-1]),
+            "eta_game_minutes": vparams.get("total_minutes"),
+            "interrupted_task_id": active.id if active is not None else None,
+        }
+
+    @app.post("/travel/reroute")
+    def travel_reroute(
+        body: TravelRerouteIn, request: Request,
+        user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        """#479 PR-4D: atomically stop the active MOVE and enqueue a new MOVE.
+
+        Body: {character_id, location_id, quote_context?} (+ flag-ON authority
+        fields expected_epoch/idempotency_key; Idempotency-Key header supported
+        via command_receipts on flag OFF and the presence receipt on flag ON).
+        Stale quote -> 409 ROUTE_STALE + fresh quote, no changes; replay with
+        the same key returns the stored outcome; no active MOVE -> plain MOVE
+        enqueue; active non-MOVE -> 409 NOT_INTERRUPTIBLE.
+        """
+        character = _owned_character(session, user, body.character_id)
+        semantic = body.model_dump()
+        if semantic.get("quote_context") is None:
+            semantic.pop("quote_context", None)
+        if state["settings"].world.presence_authority_enabled:
+            from app.actions import arbiter
+            from app.db.models import CharacterPresence
+            from app.presence import lease as _lease
+
+            key = _command_key(request, semantic)
+            if body.expected_epoch is None or key is None:
+                raise HTTPException(status_code=409, detail="authority_required")
+            user_id = user.id
+            char_id = body.character_id
+            raw_dest = body.location_id
+            quote_context = body.quote_context
+            expected_epoch = body.expected_epoch
+            idempotency_key = body.idempotency_key or key
+            session.rollback()
+            with _lease.serialized(session):
+                live_user = session.get(User, user_id)
+                if live_user is None:
+                    raise HTTPException(status_code=401, detail="user not found")
+                if live_user.disabled:
+                    raise HTTPException(status_code=403, detail="account disabled")
+                session_generation = live_user.session_generation
+                live_char = session.get(Character, char_id)
+                if live_char is None:
+                    raise HTTPException(status_code=404, detail="character not found")
+                if live_char.user_id != user_id:
+                    raise HTTPException(status_code=403, detail="not your character")
+                presence_row = session.get(CharacterPresence, char_id)
+                if presence_row is None or \
+                        int(presence_row.epoch) != int(expected_epoch):
+                    raise _lease.PresenceError(
+                        _lease.PRESENCE_STALE, 409, "authority epoch mismatch"
+                    )
+                authority_now = arbiter.utc_now(None)
+                receipt_payload = {
+                    "route": "travel_reroute",
+                    "character_id": char_id,
+                    "location_id": raw_dest,
+                }
+                if quote_context is not None:
+                    receipt_payload["quote_context"] = quote_context
+                try:
+                    receipt = _lease.get_receipt(
+                        session,
+                        character_id=char_id,
+                        owner_id=user_id,
+                        session_generation=session_generation,
+                        authority_epoch=expected_epoch,
+                        idempotency_key=idempotency_key,
+                        now_utc=authority_now,
+                    )
+                except _lease.PresenceError as exc:
+                    raise HTTPException(status_code=exc.status, detail=exc.code)
+                scope, common = _locked_receipt(
+                    request, session, live_char, user_id, key, semantic)
+                if common is not None:
+                    return JSONResponse(status_code=common[0], content=common[1])
+                if receipt is not None:
+                    if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
+                        raise HTTPException(
+                            status_code=409, detail=_lease.COMMAND_CONFLICT)
+                    outcome = receipt.get("outcome") or {}
+                    result = {
+                        "task_id": outcome.get("task_id"),
+                        "task_type": outcome.get("task_type"),
+                        "status": outcome.get("status"),
+                        "destination_id": outcome.get("destination_id"),
+                        "eta_game_minutes": outcome.get("eta_game_minutes"),
+                        "interrupted_task_id": outcome.get("interrupted_task_id"),
+                    }
+                    _record_locked(request, session, scope, 200, result)
+                else:
+                    now_ts = _world_now(session)
+                    outcome = _execute_reroute(
+                        session, live_char, raw_dest, quote_context, now_ts,
+                        authority_epoch=expected_epoch,
+                        session_generation=session_generation,
+                        authority_now=authority_now,
+                    )
+                    if isinstance(outcome, JSONResponse):
+                        session.rollback()
+                        return outcome
+                    result = outcome
+                    try:
+                        _lease.put_receipt(
+                            session,
+                            character_id=char_id,
+                            owner_id=user_id,
+                            session_generation=session_generation,
+                            authority_epoch=expected_epoch,
+                            idempotency_key=idempotency_key,
+                            payload=receipt_payload,
+                            outcome=result,
+                            now_utc=authority_now,
+                        )
+                    except _lease.PresenceError as exc:
+                        raise HTTPException(status_code=exc.status, detail=exc.code)
+                    _record_locked(request, session, scope, 200, result)
+            session.commit()
+            return result
+
+        def mutate(current):
+            if current.control_mode == "AUTONOMOUS":
+                raise HTTPException(
+                    409, "character is AUTONOMOUS; switch to GUIDED or DIRECT first (§61)",
+                )
+            outcome = _execute_reroute(
+                session, current, body.location_id, body.quote_context,
+                _world_now(session),
+            )
+            if isinstance(outcome, JSONResponse):
+                return outcome
+            return outcome
+
+        return _run_command(request, session, user, character, semantic, 200, mutate)
 
     # ---------- #87 (A5): free-text scene action ----------
 
