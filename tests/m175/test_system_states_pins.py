@@ -44,6 +44,7 @@ never weaken):
 """
 
 import os
+import re
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 APP_JS = os.path.join(ROOT, "backend/app/web/app.js")
@@ -72,26 +73,20 @@ def test_external_route_registered():
     assert js.count('location.hash = "#/external";') == 1
 
 
-def test_load_retry_sites_9_external_and_admin():
+def test_load_retry_sites_outside_inventory_and_appearance():
     js = _read(APP_JS)
-    # #175 raised the #93 transient-failure pattern from 6 to 8
-    # alpha-critical sites: viewExternal (site #7) and viewAdmin (site #8)
-    # replaced their toast-only catches — a transient fetch failure now
-    # explains itself and offers «Повторить» instead of a dead «Загрузка…».
-    # #72: viewLocation joins the same pattern → 11 sites.
-    # #74: viewHome joins → 13 sites (fetch-failure retry + the distinct
-    # catalog-missing failure state).
-    # #75: viewCareer joins → 14 sites (one shared retry for both fetches).
-    # #76: viewEvents joins → 15 sites (one-shot fetch, one retry).
-    assert js.count("loadRetryNode(loading, () => view") == 15  # +1 (#65 viewAppearance)
+    # #499 drives both pilot screens through loading, failure and retry.
+    # Keep the existing census for every other screen (15 original sites minus 2).
+    js = re.sub(
+        r"^async function view(?:Inventory|Appearance)\(\) \{\n.*?^\}\n",
+        "",
+        js,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    assert js.count("loadRetryNode(loading, () => view") == 13
     assert js.count("loadRetryNode(loading, () => viewExternal());") == 1
     assert js.count("loadRetryNode(loading, () => viewAdmin());") == 1
-    # Both views keep a named loading node in scope for the retry rewrite;
-    # 9 views carry the pattern (6 pre-#175 + 2 from #175 + profile from #67);
-    # #65: viewAppearance joins → 11; #72: viewLocation joins → 12;
-    # #74: viewHome joins → 13; #75: viewCareer joins → 14;
-    # #76: viewEvents joins → 15.
-    assert js.count("const loading = el(\"div\", { class: \"muted\" }, \"Загрузка…\");") == 15
+    assert js.count('const loading = el("div", { class: "muted" }, "Загрузка…");') == 13
 
 
 # ---------- B: connection banner (poll failures are the liveness oracle) ----------
