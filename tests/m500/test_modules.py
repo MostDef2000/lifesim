@@ -233,10 +233,10 @@ def test_helpers_render_safe_nodes_in_chromium(tmp_path):
             onclick: click, onfocus: () => order.push('focus')},
             ['a', [strong, false, 0, '', null]], undefined, true);
           appendKids(button, [markup, 'z']);
-          // A detached button cannot receive focus in headless Chromium.
           document.body.append(button);
           try {
-            button.focus();
+            // CI headless Chromium can suppress native focus; test listener registration directly.
+            button.dispatchEvent(new FocusEvent('focus'));
             button.click();
             return {
               className: button.className, label: button.getAttribute('aria-label'),
