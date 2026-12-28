@@ -167,62 +167,18 @@ function loadRetryNode(loading, retry) {
     el("button", { type: "button", onclick: retry }, "Повторить"));
 }
 
-/* ---------- #306: game-shell primitives (foundation only) ----------
-   Reusable DOM builders for the upcoming game-shell screens; no existing
-   screen is rewired yet. They build on el()/appendKids (textContent-only
-   rendering — API data is never interpolated into HTML strings) and emit
-   the .game-* classes styled in the #306 section of style.css. Plain args
-   in, DOM nodes out. Usage contract: an adopting screen carries the
-   .game-shell class itself — these helpers emit primitives only, never
-   the shell. */
-
-/* Screen header: Georgia-400 title + optional dim meta line (day/time…). */
-function gameHeader(title, meta) {
-  return el("header", { class: "game-header" },
-    el("h2", { class: "game-header-title" }, title),
-    meta == null ? null : el("div", { class: "game-header-meta" }, meta));
-}
-
-/* Context panel: warm card with an optional title and body children. */
-function contextPanel(title, ...kids) {
-  return el("section", { class: "game-panel" },
-    title == null ? null : el("h3", { class: "game-panel-title" }, title),
-    kids);
-}
-
-/* Action button: >= 44px target; opts = { kind: "primary"|"danger",
-   disabled, title }. */
-function actionButton(label, onclick, opts = {}) {
-  opts = opts || {};  // null-safe: default params only cover undefined
-  const attrs = { type: "button",
-    class: "game-action" + (opts.kind ? " game-action-" + opts.kind : ""),
-    onclick };
-  if (opts.disabled) attrs.disabled = "";
-  if (opts.title) attrs.title = opts.title;
-  return el("button", attrs, label);
-}
-
-/* Inline feedback line under an action row; kind = "ok" | "err". */
-function actionStatus(text, kind) {
-  return el("div", { class: "game-status" + (kind ? " game-status-" + kind : "") },
-    text);
-}
-
-/* Empty / loading / error states (game-shell styling of the #93 pattern).
-   Unlike loadRetryNode — which fills an existing node — these RETURN a node
-   so new screens can compose them inline; retry is optional. */
-function gameEmpty(text) {
-  return el("div", { class: "game-state game-state-empty" }, text);
-}
-
+/* ---------- #306: game-shell loading state ----------
+   The only surviving #306 DOM builder after R3 (#501): Inventory and
+   Appearance render their loading state through gameLoading(). The retired
+   fictional-variant helpers (gameHeader, contextPanel, actionButton,
+   actionStatus, gameEmpty, gameError) had zero production consumers; their
+   CSS selectors were removed in the same change (census: tests/m501/README.md).
+   It builds on el()/appendKids (textContent-only rendering — API data is
+   never interpolated into HTML strings) and emits the .game-state classes
+   styled in the #306 section of style.css. */
 function gameLoading(text) {
-  return el("div", { class: "game-state game-state-loading" }, text || "Загрузка…");
-}
-
-function gameError(text, retry) {
-  return el("div", { class: "game-state game-state-error" },
-    text,
-    retry ? actionButton("Повторить", retry) : null);
+  return el("div", { class: "muted game-state game-state-loading", role: "status" },
+    text || "Загрузка…");
 }
 
 /* #295: display dictionaries for internal codes that reach UI surfaces
@@ -10592,6 +10548,38 @@ function inventoryWeatherText() {
   return worldWeatherChipText() || " · Погода недоступна";
 }
 
+/* #501 (R3): one shared game-section shell for Inventory and Appearance.
+   Reads authoritative state only — no fetch, no game action. Preserves the
+   exact DOM order, classes, privileged link and canonical-id vs mirror rule
+   of both screens; weather bootstrap is opt-in (Appearance only) so
+   Inventory keeps its no-weather-request behavior. */
+function gameSectionShell(content, opts = {}) {
+  const { active, prefix, contextId, taskId, contextText, mapHref = null,
+    mutedWeather = false, bootstrapWeather = false } = opts;
+  const privileged = S.user && ["admin", "developer", "moderator"].includes(S.user.role);
+  const chrome = mmoHudChrome(active);
+  if (bootstrapWeather) deferMmoWeather(chrome, active);
+  const head = el("header", { class: `${prefix}-shell-header game-panel` },
+    el("h1", {}, "ВЛ1: Рейнеке"),
+    el("p", { id: contextId, class: "game-header-meta" }, contextText),
+    el("div", { class: `${prefix}-shell-meta` },
+      el("span", { id: chrome ? "shell-clock-mirror" : "clock" },
+        S.world ? dayTime(S.world.game_timestamp) : clockPendingLabel()),
+      el("span", {
+        id: chrome ? "shell-weather-mirror" : "weather",
+        ...(mutedWeather ? { class: "muted" } : {}),
+      }, inventoryWeatherText())),
+    el("p", { class: `${prefix}-shell-now` }, "Сейчас: ",
+      el("span", { id: taskId }, placeTaskHostNode())),
+    privileged ? el("a", { class: `${prefix}-shell-admin`, href: "#/admin" },
+      "Админ") : null,
+    mapHref ? el("a", { class: `${prefix}-shell-back`, href: mapHref },
+      "← На карту") : null);
+  return el("main", { class: `game-shell ${active.slice(2)}-game-shell` },
+    el("div", { class: `${prefix}-shell-scroll` }, chrome, head, content),
+    gameSectionNav(active));
+}
+
 function refreshInventoryContext() {
   const host = document.getElementById("inventory-character-context");
   if (!host) return;
@@ -10600,23 +10588,14 @@ function refreshInventoryContext() {
 }
 
 function inventoryGameShell(content) {
-  const privileged = S.user && ["admin", "developer", "moderator"].includes(S.user.role);
-  const chrome = mmoHudChrome("#/inventory");
-  const head = el("header", { class: "inventory-shell-header game-panel" },
-    el("h1", {}, "ВЛ1: Рейнеке"),
-    el("p", { id: "inventory-character-context", class: "game-header-meta" },
-      inventoryContextText()),
-    el("div", { class: "inventory-shell-meta" },
-      el("span", { id: chrome ? "shell-clock-mirror" : "clock" },
-        S.world ? dayTime(S.world.game_timestamp) : clockPendingLabel()),
-      el("span", { id: chrome ? "shell-weather-mirror" : "weather" }, inventoryWeatherText())),
-    el("p", { class: "inventory-shell-now" }, "Сейчас: ",
-      el("span", { id: "inventory-now-task" }, placeTaskHostNode())),
-    privileged ? el("a", { class: "inventory-shell-admin", href: "#/admin" },
-      "Админ") : null);
-  return el("main", { class: "game-shell inventory-game-shell" },
-    el("div", { class: "inventory-shell-scroll" }, chrome, head, content),
-    gameSectionNav("#/inventory"));
+  return gameSectionShell(content, {
+    active: "#/inventory",
+    prefix: "inventory",
+    contextId: "inventory-character-context",
+    taskId: "inventory-now-task",
+    contextText: inventoryContextText(),
+    bootstrapWeather: false,
+  });
 }
 
 async function viewInventory() {
@@ -10637,9 +10616,7 @@ async function viewInventory() {
   invActionGen += 1;  // #368: a fresh load voids in-flight action responses
   const current = () => epoch === navEpoch && S.user === user && S.character
     && S.character.id === charId && "#/inventory" === location.hash;
-  const loading = el("div", { class: "muted" }, "Загрузка…");
-  loading.className = "muted game-state game-state-loading";
-  loading.setAttribute("role", "status");
+  const loading = gameLoading();
   app.replaceChildren(inventoryGameShell(loading));
   try {
     const inv = await api(`/characters/${S.character.id}/inventory`);
@@ -10909,29 +10886,21 @@ const APPEARANCE_OUTFIT_CHIPS = [
 ];
 
 /* #369: «Образ» adopts the shared game shell (#367 pattern). The context is
-   a read projection of authoritative state — no fetch, no game action. The
-   legacy topbar call supplies its shared HUD; the tab strip itself is
-   replaced by the shared destination dock. */
-function appearanceGameShell(content, tb) {
-  const privileged = S.user && ["admin", "developer", "moderator"].includes(S.user.role);
-  const chrome = tb?.querySelector(".m3-chrome") || mmoHudChrome("#/appearance");
-  const clock = el("span", { id: chrome ? "shell-clock-mirror" : "clock" },
-    S.world ? dayTime(S.world.game_timestamp) : clockPendingLabel());
-  const weather = el("span", { id: chrome ? "shell-weather-mirror" : "weather", class: "muted" },
-    inventoryWeatherText());
-  const head = el("header", { class: "appear-shell-header game-panel" },
-    el("h1", {}, "ВЛ1: Рейнеке"),
-    el("p", { id: "appearance-character-context", class: "game-header-meta" },
-      inventoryContextText()),
-    el("div", { class: "appear-shell-meta" }, clock, weather),
-    el("p", { class: "appear-shell-now" }, "Сейчас: ",
-      el("span", { id: "appearance-now-task" }, placeTaskHostNode())),
-    privileged ? el("a", { class: "appear-shell-admin", href: "#/admin" },
-      "Админ") : null,
-    el("a", { class: "appear-shell-back", href: "#/world" }, "← На карту"));
-  return el("main", { class: "game-shell appearance-game-shell" },
-    el("div", { class: "appear-shell-scroll" }, chrome, head, content),
-    gameSectionNav("#/appearance"));
+   a read projection of authoritative state — no fetch, no game action. R3
+   (#501): the legacy topbar call is gone; the shared shell builds the HUD
+   and dock directly. Only confirmed-character loading/ready renders opt in
+   to the deferred weather bootstrap. */
+function appearanceGameShell(content, opts = {}) {
+  return gameSectionShell(content, {
+    active: "#/appearance",
+    prefix: "appear",
+    contextId: "appearance-character-context",
+    taskId: "appearance-now-task",
+    contextText: inventoryContextText(),
+    mapHref: "#/world",
+    mutedWeather: true,
+    bootstrapWeather: !!opts.bootstrapWeather,
+  });
 }
 
 async function viewAppearance() {
@@ -10952,11 +10921,8 @@ async function viewAppearance() {
   }
   const current = () => epoch === navEpoch && S.user === user && S.character
     && S.character.id === charId && "#/appearance" === location.hash;
-  const tb = topbar("#/appearance");
-  const loading = el("div", { class: "muted" }, "Загрузка…");
-  loading.className = "muted game-state game-state-loading";
-  loading.setAttribute("role", "status");
-  app.replaceChildren(appearanceGameShell(loading, tb));
+  const loading = gameLoading();
+  app.replaceChildren(appearanceGameShell(loading, { bootstrapWeather: true }));
   try {
     // Cold-load safety + stale-state guard: the by-user bootstrap omits
     // sex/age/outfit_mode, so every entry re-reads the authoritative
@@ -11243,7 +11209,7 @@ function renderAppearance(items) {
               "Применить режим одежды"),
             el("p", { class: "muted appear-note" },
               "Сохраняется только режим одежды — не картинка и не предметы."))))),
-    topbar("#/appearance")));
+    { bootstrapWeather: true }));
 }
 
 

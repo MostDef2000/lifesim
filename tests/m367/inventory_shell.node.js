@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname, "../../backend/app/web/app.js"), "utf8");
-const bounds = [["function dayTime(","/* ---------- routing"],["const RETRY_HINT","/* ---------- #306"],["function weatherLabel(","function topbar("],["function svgIcon(","/* ---------- world view"],["function selectCurrentTask(","/* #304: the caption formatter"],["function chatInitials(","async function viewChat("],["function invCategoryRu(","async function wearToggle("],["function renderInventory(","/* ---------- #65: «Образ и одежда»"]];
+const bounds = [["function dayTime(","/* ---------- routing"],["const RETRY_HINT","/* #295: display dictionaries"],["function weatherLabel(","function topbar("],["function svgIcon(","/* ---------- world view"],["function selectCurrentTask(","/* #304: the caption formatter"],["function chatInitials(","async function viewChat("],["function invCategoryRu(","async function wearToggle("],["function renderInventory(","/* ---------- #65: «Образ и одежда»"]];
 function extract(a,b) {
   const start=source.indexOf(a),end=source.indexOf(b,start+1);
   if(start<0||end<0) throw Error("missing production source: "+a);
