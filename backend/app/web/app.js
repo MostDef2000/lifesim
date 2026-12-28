@@ -79,11 +79,81 @@ let observedPlayerLocId = null;
    that comparison file-wide — do not add occurrences). */
 let navEpoch = 0;
 
+let world3d = null;
+
+function world3dOptIn(search) {
+  return typeof search === "string" && search.slice(1).split("&").includes("view3d=1");
+}
+
+function disposeWorld3d() {
+  const prev = world3d;
+  world3d = null;
+  prev?.runtime?.dispose();
+  prev?.restore?.();
+  prev?.host.remove();
+}
+
+function syncWorld3d() {
+  world3d?.runtime?.applySnapshot(S.world, S.mapLocations, S.character,
+    S.character?.is_owner ? latestTaskSnapshot : null);
+}
+
+async function mountWorld3d(host) {
+  const session = { host };
+  world3d = session;
+  const current = () => world3d === session && host.isConnected;
+  function fallback() {
+    if (!current()) return;
+    const stage = host.parentElement;
+    disposeWorld3d();
+    stage.append(el("p", { class: "world3d-unavailable", role: "status" },
+      "Не удалось открыть 3D. Доступна обычная карта."));
+    rerenderLivingMap();
+  }
+  try {
+    const { mount } = await import("./world3d/runtime.js");
+    if (!current()) return;
+    session.runtime = mount(host, {
+      onFailure: fallback,
+      onReady() {
+        if (!current()) return;
+        const shell = host.closest(".world-shell");
+        const avatar = shell.querySelector("#m3-avatar");
+        const compass = shell.querySelector(".m3-compass");
+        const focus = el("button", { type: "button", class: "world3d-portrait",
+          "aria-label": "К персонажу", onclick: () => session.runtime.focusHero() });
+        const north = el("button", { type: "button", class: "m3-compass world3d-compass",
+          "aria-label": "Повернуть карту на север", onclick: () => session.runtime.north() },
+        [...compass.cloneNode(true).childNodes]);
+        avatar.replaceWith(focus);
+        focus.append(avatar);
+        compass.replaceWith(north);
+        shell.classList.add("world3d-active");
+        disposeTerrain();
+        session.restore = () => {
+          shell.classList.remove("world3d-active");
+          focus.replaceWith(avatar);
+          north.replaceWith(compass);
+        };
+      },
+      onSelect(id) {
+        const loc = S.mapLocations.find(l => String(l.id) === id);
+        if (loc) selectPoi(loc);
+      },
+    });
+    session.runtime.setView("world");
+    syncWorld3d();
+  } catch {
+    fallback();
+  }
+}
+
 /* #302: session teardown — drop every piece of cross-screen UI state so a
    logout / relogin / character change starts clean (drafts, selection,
    focus, scene). The legacy transient composer/chat fields ride along: the
    live binding S.chatDraft keeps its m175 semantics WITHIN a session. */
 function resetGameUiContext() {
+  disposeWorld3d();
   resetLens();
   clearCanonicalPortrait();
   mmoWeatherRead = null;
@@ -378,6 +448,7 @@ function captureMapOrigin(placeMatch) {
 
 async function route() {
   navEpoch++;  // #302: every dispatch invalidates in-flight view loads
+  disposeWorld3d();
   // #308: a navigation dispatch leaves the World surface — release the tile
   // layer, its decoded object URLs and in-flight tile fetches. Idempotent when
   // nothing is mounted; a later World mount recreates the layer.
@@ -3351,6 +3422,7 @@ function welcomeCard() {
 
 async function viewWorld() {
   navEpoch++;  // #302: every load start is a new navigation generation
+  disposeWorld3d();
   // #308: #app is replaced by a loading UI below; dispose the terrain now so a
   // failed reload cannot leave the controller mounted on a detached host with
   // live object URLs / in-flight fetches. Idempotent when nothing is mounted.
@@ -4085,6 +4157,11 @@ function buildLivingMap(locs, cardW, cardH) {
 }
 
 function rerenderLivingMap() {
+  syncWorld3d();
+  if (world3d?.restore) {
+    updatePoiSelectionCard();
+    return;
+  }
   const host = document.getElementById("living-map-host");
   if (host && S.mapLocations.length) {
     // F2: capture transient state from the old tree before the rebuild wipes it.
@@ -5264,6 +5341,7 @@ function renderWorld(locs, tasksData) {
   const inspectBtn = el("button", { class: "world-inspect", type: "button",
       onclick: () => setMapLod("region"), title: "Приблизить карту до района" },
     svgIcon(ICON_EYE), "Осмотреть окрестности");
+  const world3dHost = world3dOptIn(location.search) ? el("div", { class: "world3d-host" }) : null;
 
   app.replaceChildren(
     el("main", { class: "world-shell" },
@@ -5291,6 +5369,7 @@ function renderWorld(locs, tasksData) {
               },
             }, el("span", {}, loc.name || `#${loc.id}`),
                el("span", { class: "muted" }, loc.type || ""))))),
+        world3dHost,
         inspectBtn,
         // #310: the POI selection card mounts into this dedicated host (AFTER
         // inspectBtn, never inside living-map-host — the poll rebuild wipes
@@ -5334,6 +5413,7 @@ function renderWorld(locs, tasksData) {
   const terrainHost = document.getElementById("living-map-host");
   const terrainCard = terrainHost ? terrainHost.querySelector(".map-card") : null;
   if (terrainCard) mountTerrain(terrainCard);
+  if (world3dHost) void mountWorld3d(world3dHost);
   // #304: the World HUD's task slot renders from the adapter (the ingest
   // has already landed before renderWorld) — fill the host at mount.
   refreshTaskPresentationHosts();
@@ -7796,6 +7876,7 @@ async function pollEvents() {
       }
     }
 
+    syncWorld3d();
     // #175: a full refresh succeeded — the server is reachable again. Clear
     // the failure streak; if the banner was up, drop it and say so once.
     if (S.connLost) {
