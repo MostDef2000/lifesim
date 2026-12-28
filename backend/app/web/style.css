@@ -4625,6 +4625,11 @@ body:has(.profile-shell) .topbar .tabs button,
   text-align: left;
 }
 .return-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background-color: inherit;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4666,19 +4671,35 @@ body:has(.profile-shell) .topbar .tabs button,
 .return-events {
   margin: 0;
   padding-left: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
   font-size: 11px;
 }
+.return-events li + li { margin-top: 4px; }
 .return-event { overflow-wrap: anywhere; }
 .return-event-time {
-  display: block;
   color: var(--w-dim, #69594C);
   font-size: 11px;
 }
-.return-event-text { display: block; }
+.return-event-time::after { content: "\00a0—\00a0"; }
+.command-recovery {
+  position: fixed;
+  z-index: 30;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(390px, calc(100vw - 24px));
+  padding: 8px 12px;
+  border: 1px solid var(--w-warm-line, #86551E);
+  border-radius: 8px;
+  background: var(--w-panel, #FFF9EF);
+  color: var(--w-text, #30271F);
+  font-size: 12px;
+}
 .return-links {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background-color: inherit;
+  flex-shrink: 0;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;

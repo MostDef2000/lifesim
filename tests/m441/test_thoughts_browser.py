@@ -68,7 +68,10 @@ window.fetch = async (input, init) => {
   const key = `${method} ${url.pathname}${url.search}`;
   window.__calls.push([method, url.pathname + url.search,
                        init?.body ? JSON.parse(init.body) : null]);
-  const reply = window.__api[key];
+  const reply = window.__api[key] || (
+    method === "GET" && /\\/characters\\/[^/]+\\/commands\\/[^/]+$/.test(url.pathname)
+      ? {status: 503, body: {detail: "receipt fixture unavailable"}} : null
+  );
   if (!reply) {
     console.error("Missing API fixture:", key);
     return new Response('{"detail":"not stubbed"}', {status: 404});
@@ -100,6 +103,15 @@ def _api(flag):
     return {
         **{f"GET {path}": reply for path, reply in _base().items()},
         "GET /world": _reply(_world(flag)),
+        # These journeys pin legacy writes or the ON join, not OFF summary
+        # delivery. A held return read must not produce a checkpoint.
+        "GET /characters/1/return-summary": _reply({
+            "state": "first", "boundary": "acknowledged_snapshot",
+            "through": 0, "next": 0, "has_more": False, "game_timestamp": 1500,
+            "hero": {"alive": True, "location": None},
+            "tasks": {"active": [], "planned": [], "completed": []}, "events": [],
+        }, hold=True),
+        "POST /characters/1/return-checkpoint": _reply({"event_id": 0, "game_timestamp": 1500}),
         f"POST {JOIN}": _reply({"authority_epoch": 7}),
         f"POST {HEARTBEAT}": _reply({"authority_epoch": 7}),
         f"GET {LOAD}": _reply(_offers()),

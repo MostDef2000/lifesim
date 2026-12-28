@@ -51,6 +51,13 @@ def _select_shop(page):
     assert SHOP["name"] in page.js("document.querySelector('#poi-card').innerText")
 
 
+def _wait_for_move(page):
+    page.wait_js(
+        "window.__calls.some(([method, path]) => method === 'POST' && path === '/actions')",
+        timeout=5,
+    )
+
+
 def _map_facts(page):
     return page.js("""(() => {
       const marker = document.querySelector('#player-marker');
@@ -110,6 +117,8 @@ def test_autonomous_actions_and_confirmed_move_follow_presence(open_page, flag):
         epoch = page.js("presenceClient.epoch")
         assert type(epoch) is int, f"expected a live presence epoch, got {epoch!r}"
     _click(page, _button("Пойти сюда", "#poi-card"))
+    if flag:
+        _wait_for_move(page)
     actual = ("Поесть" in visible_actions, _writes(page))
     if flag:
         assert len(actual[1]) == 1, actual[1]
@@ -170,6 +179,7 @@ def test_fallback_location_selection_is_keyboard_accessible_and_requires_confirm
         f"without moving: keyboard={keyboard}, writes={writes}, card={card}"
     )
     _click(page, _button("Пойти сюда", "#poi-card"))
+    _wait_for_move(page)
     assert _writes(page) == [MOVE], "Finding 3: only the explicit confirmation sends MOVE"
 
 

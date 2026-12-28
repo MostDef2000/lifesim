@@ -243,9 +243,12 @@ def test_authority_loss_removes_summary_until_fresh_acquisition(return_results):
     assert r["fresh"]["events"] == []
 
 
-def test_flag_off_has_no_summary_or_extra_traffic(return_results):
+def test_flag_off_allows_summary_read_but_no_presence_or_other_writes(return_results):
     on = _view(return_results, "returned")
     off = _view(return_results, "off")
     assert on["count"] == 1 and off["count"] == 0
-    assert not any(method != "GET" or "summary" in path or "/wishes" in path
+    assert requests(off, "/characters/1/return-summary") == [
+        ["GET", "/characters/1/return-summary", None],
+    ]
+    assert not any(method != "GET" or "/wishes" in path
                    or path.startswith("/presence/") for method, path, _ in off["traffic"])
