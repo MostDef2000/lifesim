@@ -1,10 +1,13 @@
 import * as T from "../vendor/three/three.webgpu.js";
 import * as N from "../vendor/three/three.tsl.js";
-import { anchorClusters, ISLAND_PLANE, locationToTerrain, terrain } from "./terrain.js";
+import { bandVisibility } from "./lod.js";
+import { createMaterialPalette, formDescriptors, scatterItems } from "./materials.js";
+import { ISLAND_PLANE, terrain } from "./terrain.js";
 
 const clamp = (n, low, high) => Math.max(low, Math.min(high, n));
 const initialYaw = 0.45;
 const heroRadius = 1.05;
+const heroAxes = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 // CI headless GPU adapter requests can hang; retry explicitly with labeled WebGL2.
 const INIT_TIMEOUT_MS = 8000;
 const hudSelector = ".m3-hero, .world3d-diag, .world-pill, .m3-toppill, .world3d-compass";
@@ -29,7 +32,7 @@ export function createRenderer(host, { onSelect, onFailure }) {
   const target = new T.Vector3(-26, 0, 0);
   let yaw = initialYaw, pitch = 0.94, distance = 115;
   let width = 0, height = 0, scale = 1;
-  const { floor, trail } = terrain({});
+  const { H, floor, trail } = terrain({});
   const { w, h, cx, cz, segments } = ISLAND_PLANE;
   const land = new T.PlaneGeometry(w, h, segments, segments).rotateX(-Math.PI / 2);
   const vertices = land.attributes.position;
@@ -37,7 +40,8 @@ export function createRenderer(host, { onSelect, onFailure }) {
   const color = new T.Color();
   for (let i = 0; i < vertices.count; i++) {
     const x = vertices.getX(i) + cx, z = vertices.getZ(i) + cz;
-    const y = floor(x, z);
+    // The authored deck replaces the heightfield's flat dock placeholder.
+    const y = H(x, z);
     vertices.setXYZ(i, x, y, z);
     color.setHex(y < 0.28 ? 0xb59a69 : trail(x, z) < 0.7 ? 0xad8a54 : 0x637b54);
     color.multiplyScalar(clamp(0.82 + y / 16, 0.63, 1.12));
@@ -52,13 +56,32 @@ export function createRenderer(host, { onSelect, onFailure }) {
   ocean.position.y = -0.02;
   scene.add(ocean);
 
-  const settlement = new T.Group();
-  const house = new T.BoxGeometry();
-  const clay = new T.MeshStandardMaterial({ color: 0x9a6442 });
+  /* #479 PR-4B: ink-and-gold palette + simple authored forms/scatter. */
+  const palette = createMaterialPalette(T, { document });
+  const materials = palette.materials;
+  const unitBox = new T.BoxGeometry(1, 1, 1);
+  // Triangular prism with a level base at y=0 and the ridge along depth (Z).
+  const roofGeo = new T.CylinderGeometry(1, 1, 1, 3, 1);
+  roofGeo.rotateX(-Math.PI / 2).translate(0, 0.5, 0).scale(1 / Math.sqrt(3), 2 / 3, 1);
+  const avatarGeo = new T.OctahedronGeometry(0.58);
+  const playerGeo = new T.CylinderGeometry(0.43, 0.49, 1.1, 10);
+  const detailGeo = new T.RingGeometry(0.6, 0.74, 18);
+  detailGeo.rotateX(-Math.PI / 2);
+  const scatterGeos = [];
+
+  const clusters = new T.Group();    // low settlement mass and pier, including far
+  const houses = new T.Group();      // individual buildings (LOD mid+)
+  const scatterGroup = new T.Group(); // deciduous scatter (batched, LOD mid+)
+  const avatarGroup = new T.Group();  // NPC/player avatars
+  const objectGroup = new T.Group();  // projected objects (LOD mid+)
+  const objectDetail = new T.Group(); // crate edge bands (LOD near)
+  const detailGroup = new T.Group();  // near-band detail rings
+  scene.add(clusters, houses, scatterGroup, avatarGroup, objectGroup, objectDetail, detailGroup);
+
   const hero = new T.Mesh(new T.OctahedronGeometry(heroRadius),
     new T.MeshBasicMaterial({ color: 0xffc972 }));
   hero.visible = false;
-  scene.add(settlement, hero);
+  scene.add(hero);
 
   const pass = N.pass(scene, camera, { samples: 0 });
   const colorNode = pass.getTextureNode("output").rgb.max(0).toVar();
@@ -131,12 +154,26 @@ export function createRenderer(host, { onSelect, onFailure }) {
   const projected = new T.Vector3();
   const ray = new T.Raycaster();
   const ground = new T.Plane(new T.Vector3(0, 1, 0));
-  let drag = null, suppressClick = false, previousCatalog, anchors = [];
-  let heroLabel = null, heroKey, heroName, heroClusterTop = null;
+  let drag = null, suppressClick = false, previousCatalog, anchorsByKey = new Map();
+  let heroLabel = null, heroKey, heroName, heroPose = null, heroClusterTop = null;
+  let heroRoofTop = null, heroSurfaceY = null, heroBounds = null;
+  let avatarScreens = new Map();
+  const characterMeshes = new Map();
+  const objectMeshes = new Map();
+  const eventMarkersState = new Map();
+  let currentBand = "far";
+  let houseBoxes = [], pierDecks = [], clusterBoxes = [], rebuildCount = 0;
+  let anchorsVisible = true;
+  let formsSignature = "";
+  let scatterBuilt = false;
+  let scatterCounts = { trees: 0, rocks: 0 };
+  let overlayDirty = false;
 
+  // Fit the same island width on narrow screens without changing saved zoom.
+  const aspectCompensation = () => Math.max(1, 0.98 / camera.aspect);
+  const effectiveDistance = () => distance * aspectCompensation();
   function updateCamera() {
-    // Fit the same width of island on narrow screens without changing saved zoom.
-    const d = distance * Math.max(1, 0.98 / camera.aspect);
+    const d = effectiveDistance();
     camera.position.set(
       target.x + d * Math.cos(pitch) * Math.sin(yaw),
       target.y + d * Math.sin(pitch),
@@ -175,7 +212,7 @@ export function createRenderer(host, { onSelect, onFailure }) {
 
   function zoom(factor, x, y) {
     const before = x === undefined ? null : pointOnGround(x, y);
-    distance = clamp(distance * factor, 24, 215);
+    distance = clamp(distance * factor, 24 / aspectCompensation(), 215);
     updateCamera();
     if (before) shift(before, pointOnGround(x, y));
   }
@@ -195,7 +232,8 @@ export function createRenderer(host, { onSelect, onFailure }) {
   });
   listen(host, "pointerdown", (ev) => {
     if (!canvas || drag || (ev.button !== 0 && ev.button !== 2)
-        || (ev.target !== canvas && !ev.target.closest(".world3d-anchor"))) return;
+        || (ev.target !== canvas
+          && !ev.target.closest(".world3d-anchor, .world3d-event-marker"))) return;
     suppressClick = false;
     drag = { id: ev.pointerId, button: ev.button, x: ev.clientX, y: ev.clientY, moved: false };
   });
@@ -241,42 +279,376 @@ export function createRenderer(host, { onSelect, onFailure }) {
     if (label && !label.hidden) onSelect?.(label.dataset.anchor.slice("location:".length));
   });
 
-  function label(key, text, isHero = false) {
-    const node = document.createElement(isHero ? "span" : "button");
-    if (!isHero) node.type = "button";
-    node.className = `world3d-anchor ${isHero ? "world3d-character" : "world3d-location"}`;
+  function label(key, text, kind = "location") {
+    const node = document.createElement(kind === "location" ? "button" : "span");
+    if (kind === "location") node.type = "button";
+    node.className = `world3d-anchor world3d-${kind}`;
     node.dataset.anchor = key;
     node.textContent = text;
     node.hidden = true;
     return node;
   }
 
-  function applyLocations(locations) {
-    const points = locations.flatMap(loc => {
-      const position = locationToTerrain(loc);
-      return position ? [{ ...position, id: loc.id, name: loc.name, parent: loc.parent_id }] : [];
-    });
-    const key = JSON.stringify(points);
-    if (key === previousCatalog) return;
-    previousCatalog = key;
-    settlement.clear();
-    for (const { x, z, size } of anchorClusters(locations)) {
-      const mesh = new T.Mesh(house, clay);
-      mesh.scale.set(size, size * 0.72, size * 0.86);
-      mesh.position.set(x, floor(x, z) + mesh.scale.y * 0.5, z);
-      settlement.add(mesh);
+  function syncOverlay() {
+    if (!overlayDirty) return;
+    overlayDirty = false;
+    const kids = [];
+    for (const anchor of anchorsByKey.values()) kids.push(anchor.pin, anchor.node);
+    for (const rec of characterMeshes.values()) kids.push(rec.label);
+    if (heroLabel) kids.push(heroLabel);
+    for (const marker of eventMarkersState.values()) kids.push(marker.node);
+    overlay.replaceChildren(...kids);
+  }
+
+  function applyBandToScene() {
+    const vis = bandVisibility(currentBand);
+    anchorsVisible = vis.anchors;
+    clusters.visible = vis.clusters;
+    houses.visible = vis.houses;
+    scatterGroup.visible = vis.props;
+    objectGroup.visible = vis.props;
+    detailGroup.visible = vis.characterDetail;
+    objectDetail.visible = vis.objectDetail;
+  }
+
+  function applyLodBand(band) {
+    if (!band || band === currentBand) return;
+    currentBand = band;
+    applyBandToScene();
+    placeHero();
+  }
+
+  function box(group, material, x, y, z, width, height, depth) {
+    const mesh = new T.Mesh(unitBox, material);
+    mesh.scale.set(width, height, depth);
+    mesh.position.set(x, y, z);
+    group.add(mesh);
+    return mesh;
+  }
+
+  const within = (x, z, mesh, halfW = mesh.scale.x / 2, halfD = mesh.scale.z / 2) =>
+    Math.abs(x - mesh.position.x) <= halfW && Math.abs(z - mesh.position.z) <= halfD;
+  const meshTop = (mesh) => mesh.position.y + mesh.scale.y / 2;
+
+  function surfaceY(x, z) {
+    // Sample the heightfield actually drawn, not the legacy fixed-height dock.
+    let y = H(x, z);
+    for (const { group, top } of clusterBoxes) {
+      if (within(x, z, group)) y = Math.max(y, top);
     }
-    anchors = points.map(({ id, name, x, z }) => {
-      const node = label(`location:${id}`, name || `#${id}`);
-      const pin = document.createElement("span");
-      pin.className = "world3d-pin";
-      pin.dataset.pin = node.dataset.anchor;
-      pin.setAttribute("aria-hidden", "true");
-      pin.hidden = true;
-      return { position: new T.Vector3(x, floor(x, z) + 0.1, z), node, pin };
+    for (const { deck } of pierDecks) {
+      if (within(x, z, deck)) y = Math.max(y, meshTop(deck));
+    }
+    return y;
+  }
+
+  function rebuildForms(locations) {
+    const signature = JSON.stringify((locations || []).map(
+      (l) => [l.id, l.type, l.x, l.y, l.parent_id]));
+    if (signature === formsSignature) return false;
+    formsSignature = signature;
+    clusters.clear();
+    houses.clear();
+    houseBoxes = [];
+    clusterBoxes = [];
+    pierDecks = [];
+    for (const form of formDescriptors(locations)) {
+      const baseY = H(form.x, form.z);
+      if (form.kind === "house") {
+        const group = new T.Group();
+        const body = new T.Mesh(unitBox, materials.plaster);
+        body.scale.set(form.width, form.height, form.depth);
+        body.position.y = baseY + form.height / 2;
+        const roofH = form.height * 0.45;
+        const roof = new T.Mesh(roofGeo, materials.roof);
+        roof.scale.set(form.width * 1.15, roofH, form.depth * 1.15);
+        roof.position.y = baseY + form.height;
+        group.add(body, roof);
+        group.position.set(form.x, 0, form.z);
+        houses.add(group);
+        houseBoxes.push({
+          locationId: form.locationId, group, body, roof,
+          halfW: form.width / 2, halfD: form.depth / 2,
+          top: roof.position.y + roofH,
+        });
+      } else if (form.kind === "pier") {
+        const bottom = baseY + 0.04;
+        const deck = box(clusters, materials.dock, form.x + form.length / 2,
+          bottom + 0.13, form.z, form.length, 0.26, form.width);
+        const pilings = [];
+        const water = ocean.position.y;
+        const edge = form.shore - form.x;
+        const halfWidth = form.width / 2;
+        // Outer side faces, proud of the deck edge, in lit timber.
+        const lateral = halfWidth + 0.06;
+        const thickness = 0.24;
+        for (const dx of [edge + 0.45, Math.max(form.length / 2, edge + 0.9), form.length - 0.4]) {
+          for (const side of [-1, 1]) {
+            pilings.push(box(clusters, materials.piling, form.x + dx,
+              (bottom + water) / 2, form.z + side * lateral, thickness, bottom - water, thickness));
+          }
+        }
+        pierDecks.push({ locationId: form.locationId, deck, pilings, shore: form.shore,
+          halfWidth, lateral, thickness });
+      } else {
+        const group = box(clusters, materials.wood, form.x, baseY + form.height / 2,
+          form.z, form.width, form.height, form.depth);
+        clusterBoxes.push({ group, top: meshTop(group) });
+      }
+    }
+    applyBandToScene();
+    return true;
+  }
+
+  function buildScatter() {
+    if (scatterBuilt) return;
+    scatterBuilt = true;
+    const avoid = [...anchorsByKey.values()].map(
+      (a) => ({ x: a.position.x, z: a.position.z, r: 4 }));
+    const items = scatterItems({
+      seed: 479, count: 48, minX: -46, maxX: 4, minZ: -26, maxZ: 26,
+      types: ["tree", "tree", "rock"], avoid,
     });
-    overlay.replaceChildren(...anchors.flatMap(a => [a.pin, a.node]));
-    if (heroLabel) overlay.append(heroLabel);
+    const trees = items.filter((it) => it.kind === "tree");
+    const rocks = items.filter((it) => it.kind === "rock");
+    const dummy = new T.Object3D();
+    const treeGeo = new T.ConeGeometry(0.55, 1.7, 6);
+    if (trees.length) {
+      const mesh = new T.InstancedMesh(treeGeo, materials.leaf, trees.length);
+      trees.forEach((it, i) => {
+        dummy.position.set(it.x, floor(it.x, it.z) + 0.85 * it.scale, it.z);
+        dummy.rotation.set(0, it.rot, 0);
+        dummy.scale.set(it.scale, it.scale, it.scale);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      scatterGroup.add(mesh);
+      scatterCounts.trees = trees.length;
+      scatterGeos.push({ mesh, geo: treeGeo });
+    } else treeGeo.dispose();
+    const rockGeo = new T.IcosahedronGeometry(0.42, 0);
+    if (rocks.length) {
+      const mesh = new T.InstancedMesh(rockGeo, materials.stone, rocks.length);
+      rocks.forEach((it, i) => {
+        dummy.position.set(it.x, floor(it.x, it.z) + 0.22 * it.scale, it.z);
+        dummy.rotation.set(it.rot, it.rot * 0.5, 0);
+        dummy.scale.set(it.scale, it.scale * 0.7, it.scale);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      scatterGroup.add(mesh);
+      scatterCounts.rocks = rocks.length;
+      scatterGeos.push({ mesh, geo: rockGeo });
+    } else rockGeo.dispose();
+  }
+
+  function objectMaterialFor(type) {
+    const t = String(type || "");
+    if (t.includes("bread")) return materials.bread;
+    if (t.includes("crate") || t.includes("wood")) return materials.crate;
+    if (t.includes("gold") || t.includes("keepsake")) return materials.gold;
+    return materials.object;
+  }
+
+  function clearFrontage(x, z, pad, anchor) {
+    // Minimal exit from any house footprint: nearest side wins (ties prefer
+    // frontage +Z), unless that leaves the own-plot radius; never wander south
+    // through one house into another pocket.
+    let px = x, pz = z;
+    for (let pass = 0; pass < 4; pass++) {
+      let moved = false;
+      for (const { group, halfW, halfD } of houseBoxes) {
+        const limitX = halfW + pad, limitZ = halfD + pad;
+        if (Math.abs(px - group.position.x) >= limitX
+            || Math.abs(pz - group.position.z) >= limitZ) continue;
+        const exits = [
+          { x: px, z: group.position.z + limitZ },
+          { x: px, z: group.position.z - limitZ },
+          { x: group.position.x + limitX, z: pz },
+          { x: group.position.x - limitX, z: pz },
+        ].map((c) => ({ ...c, d: Math.hypot(c.x - px, c.z - pz) }))
+          .sort((a, b) => a.d - b.d || a.x - b.x || a.z - b.z);
+        const allowed = anchor
+          ? exits.filter((c) => Math.hypot(c.x - anchor.x, c.z - anchor.z) <= 2.5 + 1e-9)
+          : [];
+        const pick = (allowed.length ? allowed : exits)[0];
+        px = pick.x;
+        pz = pick.z;
+        moved = true;
+      }
+      if (!moved) break;
+    }
+    return [px, pz];
+  }
+
+  const plotAnchor = (data) => Number.isFinite(data?.anchorX) && Number.isFinite(data?.anchorZ)
+    ? { x: data.anchorX, z: data.anchorZ } : null;
+
+  function placeOccupant(rec) {
+    const { role } = rec.data;
+    const [x, z] = clearFrontage(rec.data.x, rec.data.z, 0.2, plotAnchor(rec.data));
+    const y = surfaceY(x, z);
+    rec.mesh.position.set(x, y + (role === "player" ? 0.55 : 0.58 * 0.77), z);
+    rec.detail.position.set(x, y + 0.05, z);
+    rec.base.position.copy(rec.detail.position);
+  }
+
+  function placeObject(rec) {
+    const [x, z] = clearFrontage(rec.data.x, rec.data.z, 0.2, plotAnchor(rec.data));
+    rec.mesh.position.set(x, surfaceY(x, z) + rec.mesh.scale.y / 2, z);
+    rec.edge.position.copy(rec.mesh.position);
+    rec.edge.position.y += rec.mesh.scale.x * 0.35;
+  }
+
+  /* Apply reconciled entity ops (pure registry output). Interactive entities
+     keep individual meshes + stable keys; only decorative scatter is batched. */
+  function applyEntityOps(ops, context = {}) {
+    const formsChanged = context.locations && rebuildForms(context.locations);
+    let anchorsChanged = false;
+    for (const op of ops || []) {
+      const key = op.key;
+      if (key.startsWith("location:")) {
+        if (op.op === "remove") {
+          const rec = anchorsByKey.get(key);
+          if (rec) {
+            rec.node.remove(); rec.pin.remove();
+            anchorsByKey.delete(key);
+            anchorsChanged = true;
+          }
+          continue;
+        }
+        const data = op.entity.data;
+        let rec = anchorsByKey.get(key);
+        if (!rec) {
+          const id = String(data.id);
+          const node = label(key, data.name || `#${id}`);
+          const pin = document.createElement("span");
+          pin.className = "world3d-pin";
+          pin.dataset.pin = key;
+          pin.setAttribute("aria-hidden", "true");
+          pin.hidden = true;
+          rec = { id, key, name: data.name, node, pin, position: new T.Vector3() };
+          anchorsByKey.set(key, rec);
+          anchorsChanged = true;
+        } else if (rec.name !== data.name) {
+          rec.name = data.name;
+          rec.node.textContent = data.name || `#${data.id}`;
+        }
+        rec.position.set(data.x, surfaceY(data.x, data.z) + 0.1, data.z);
+      } else if (key.startsWith("character:")) {
+        if (op.op === "remove" || op.entity?.data?.role === "hero") {
+          const rec = characterMeshes.get(key);
+          if (rec) {
+            avatarGroup.remove(rec.mesh);
+            avatarGroup.remove(rec.base);
+            detailGroup.remove(rec.detail);
+            rec.label.remove();
+            characterMeshes.delete(key);
+            overlayDirty = true;
+          }
+          continue;
+        }
+        const data = op.entity.data;
+        let rec = characterMeshes.get(key);
+        if (!rec) {
+          const mesh = new T.Mesh(avatarGeo, materials.npc);
+          mesh.userData.entityKey = key;
+          const detail = new T.Mesh(detailGeo, materials.gold);
+          const base = new T.Mesh(detailGeo, materials.npc);
+          base.scale.setScalar(0.57);
+          rec = { mesh, base, detail, data, label: label(key, data.name, "occupant") };
+          avatarGroup.add(mesh, base);
+          detailGroup.add(detail);
+          characterMeshes.set(key, rec);
+          overlayDirty = true;
+        } else if (op.op === "rebuild") {
+          rebuildCount += 1;
+        }
+        const player = data.role === "player";
+        const size = player ? 1 : 0.77;
+        rec.mesh.geometry = player ? playerGeo : avatarGeo;
+        rec.mesh.material = player ? materials.character : materials.npc;
+        rec.mesh.scale.setScalar(size);
+        rec.base.visible = !player;
+        rec.detail.material = rec.mesh.material;
+        rec.detail.scale.setScalar(size);
+        rec.label.textContent = data.name;
+        rec.data = data;
+        placeOccupant(rec);
+      } else if (key.startsWith("object:")) {
+        if (op.op === "remove") {
+          const rec = objectMeshes.get(key);
+          if (rec) {
+            objectGroup.remove(rec.mesh);
+            objectDetail.remove(rec.edge);
+            objectMeshes.delete(key);
+          }
+          continue;
+        }
+        const data = op.entity.data;
+        let rec = objectMeshes.get(key);
+        if (!rec) {
+          const mesh = new T.Mesh(unitBox, objectMaterialFor(data.objectType));
+          mesh.userData.entityKey = key;
+          const edge = new T.Mesh(unitBox, materials.woodDark);
+          rec = { mesh, edge, data };
+          objectGroup.add(mesh);
+          objectDetail.add(edge);
+          objectMeshes.set(key, rec);
+        } else if (op.op === "rebuild") {
+          rebuildCount += 1;
+          rec.mesh.material = objectMaterialFor(data.objectType);
+        }
+        rec.data = data;
+        const s = data.objectType?.includes("shed") ? 0.95 : 0.74;
+        rec.mesh.scale.set(s, s * 1.15, s);
+        rec.edge.visible = data.objectType?.includes("crate") || false;
+        rec.edge.scale.set(s * 1.03, s * 0.17, s * 1.03);
+        placeObject(rec);
+      }
+    }
+    if (formsChanged) {
+      for (const { position: p } of anchorsByKey.values()) p.y = surfaceY(p.x, p.z) + 0.1;
+      for (const rec of characterMeshes.values()) placeOccupant(rec);
+      for (const rec of objectMeshes.values()) placeObject(rec);
+    }
+    if (scatterBuilt === false && anchorsByKey.size) buildScatter();
+    if (anchorsChanged) overlayDirty = true;
+    applyBandToScene();
+    syncOverlay();
+  }
+
+  function applyEventMarkers(markers) {
+    const next = new Map();
+    for (const marker of markers || []) {
+      const key = String(marker.locationId);
+      let rec = eventMarkersState.get(key);
+      if (!rec) {
+        const node = document.createElement("span");
+        node.className = "world3d-event-marker";
+        node.setAttribute("aria-hidden", "true");
+        node.dataset.locationId = key;
+        node.hidden = true;
+        rec = { node, data: marker };
+        eventMarkersState.set(key, rec);
+        overlayDirty = true;
+      }
+      rec.data = marker;
+      rec.node.textContent = marker.count > 1 ? String(marker.count) : "!";
+      rec.node.title = marker.title || "";
+      rec.node.classList.toggle("critical", Boolean(marker.critical));
+      next.set(key, rec);
+    }
+    for (const [key, rec] of [...eventMarkersState]) {
+      if (!next.has(key)) {
+        rec.node.remove();
+        eventMarkersState.delete(key);
+        overlayDirty = true;
+      }
+    }
+    syncOverlay();
   }
 
   function applyHero(self, pose) {
@@ -285,21 +657,27 @@ export function createRenderer(host, { onSelect, onFailure }) {
       heroLabel?.remove();
       heroName = name;
       heroKey = self?.id;
-      heroLabel = self ? label(`character:${heroKey}`, name, true) : null;
-      if (heroLabel) overlay.append(heroLabel);
+      heroLabel = self ? label(`character:${heroKey}`, name, "character") : null;
+      if (heroLabel) overlayDirty = true;
     }
+    heroPose = pose;
     hero.visible = Boolean(pose);
-    heroClusterTop = null;
-    if (pose) {
-      for (const mesh of settlement.children) {
-        if (Math.abs(pose.x - mesh.position.x) > mesh.scale.x / 2
-            || Math.abs(pose.z - mesh.position.z) > mesh.scale.z / 2) continue;
-        heroClusterTop = Math.max(heroClusterTop ?? -Infinity, mesh.position.y + mesh.scale.y / 2);
-      }
-      const y = Math.max(floor(pose.x, pose.z) + 2.3, (heroClusterTop ?? -Infinity) + heroRadius + 0.35);
-      hero.position.set(pose.x, y, pose.z);
-    }
+    placeHero();
     if (heroLabel && !pose) heroLabel.hidden = true;
+    syncOverlay();
+  }
+
+  function placeHero() {
+    if (!heroPose) return;
+    const { x, z } = heroPose;
+    heroSurfaceY = surfaceY(x, z);
+    const roofTops = houses.visible
+      ? houseBoxes.filter(({ group, halfW, halfD }) => within(x, z, group, halfW, halfD))
+        .map(box => box.top) : [];
+    heroRoofTop = roofTops.length ? Math.max(...roofTops) : null;
+    heroClusterTop = Math.max(heroSurfaceY, ...roofTops);
+    const bottom = Math.max(heroSurfaceY, (heroRoofTop ?? -Infinity) + 0.35);
+    hero.position.set(x, bottom + heroRadius, z);
   }
 
   function project(position) {
@@ -308,6 +686,98 @@ export function createRenderer(host, { onSelect, onFailure }) {
         || Math.abs(projected.x) > 0.94 || Math.abs(projected.y) > 0.94) return null;
     return { x: Math.round((1 + projected.x) * width / 2),
       y: Math.round((1 - projected.y) * height / 2) };
+  }
+
+  function projectHeroBounds() {
+    const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+    const p = hero.position;
+    for (const [dx, dy, dz] of heroAxes) {
+      projected.set(p.x + dx * heroRadius, p.y + dy * heroRadius, p.z + dz * heroRadius)
+        .project(camera);
+      const x = (1 + projected.x) * width / 2;
+      const y = (1 - projected.y) * height / 2;
+      box.left = Math.min(box.left, x - 2);
+      box.right = Math.max(box.right, x + 2);
+      box.top = Math.min(box.top, y - 2);
+      box.bottom = Math.max(box.bottom, y + 2);
+    }
+    return box;
+  }
+
+  function projectExtents(center, extents, pad = 2) {
+    const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+    for (const [dx, dy, dz] of [[0, 0, 0], ...extents]) {
+      projected.set(center.x + dx, center.y + dy, center.z + dz).project(camera);
+      const x = (1 + projected.x) * width / 2;
+      const y = (1 - projected.y) * height / 2;
+      box.left = Math.min(box.left, x - pad);
+      box.right = Math.max(box.right, x + pad);
+      box.top = Math.min(box.top, y - pad);
+      box.bottom = Math.max(box.bottom, y + pad);
+    }
+    return box;
+  }
+
+  function bodyExtents(rec) {
+    const player = rec.data.role === "player";
+    const s = rec.mesh.scale.x;
+    const rx = (player ? 0.49 : 0.58) * s;
+    const ry = (player ? 0.55 : 0.58) * s;
+    return [[rx, 0, 0], [-rx, 0, 0], [0, ry, 0], [0, -ry, 0], [0, 0, rx], [0, 0, -rx]];
+  }
+
+  function ringExtents(rec) {
+    const r = 0.74 * rec.detail.scale.x;
+    return [[r, 0, 0], [-r, 0, 0], [0, 0, r], [0, 0, -r], [0, 0.08, 0], [0, -0.08, 0]];
+  }
+
+  const OCCUPANT_LABEL_RADIUS = 40;
+
+  /* Near-body label slots: deterministic angular scan from the body
+     projection; strict pass avoids every avatar/ring/label/HUD rect. Only if
+     no slot is free may the own ground ring be overlapped (never own body);
+     otherwise the label stays hidden. */
+  function fitOccupantLabel(point, screen, w, h, occupied) {
+    const body = screen?.bodyBounds || null;
+    const ring = screen?.ringBounds || null;
+    const bx = body ? Math.max(point.x - body.left, body.right - point.x) : 16;
+    const by = body ? Math.max(point.y - body.top, body.bottom - point.y) : 16;
+    const hw = w / 2 + 2, hh = h / 2 + 2;
+    const sweep = (allowOwnRing) => {
+      let best = null;
+      for (let k = 0; k < 16; k += 1) {
+        const angle = -Math.PI / 2 + k * Math.PI / 8;
+        const ux = Math.cos(angle), uy = Math.sin(angle);
+        const rx = Math.abs(ux) > 1e-6 ? (bx + hw) / Math.abs(ux) : Infinity;
+        const ry = Math.abs(uy) > 1e-6 ? (by + hh) / Math.abs(uy) : Infinity;
+        for (let r = Math.min(rx, ry); r <= OCCUPANT_LABEL_RADIUS + 1e-9; r += 0.5) {
+          if (best && r >= best.d - 1e-9) break;
+          const x = point.x + ux * r, y = point.y + uy * r;
+          const box = { left: x - hw, right: x + hw, top: y - hh, bottom: y + hh };
+          if (box.left < 0 || box.right > width || box.top < 0 || box.bottom > height) continue;
+          if (occupied.some((other) => (allowOwnRing ? other !== ring : true)
+            && intersects(box, other))) continue;
+          if (!best || r < best.d - 1e-9) best = { x, y, d: r, box };
+          break;
+        }
+      }
+      return best;
+    };
+    const chosen = sweep(false) || sweep(true);
+    if (!chosen) return null;
+    occupied.push(chosen.box);
+    return { x: chosen.x, y: chosen.y };
+  }
+
+  function heroBoundsOnPage() {
+    if (!heroBounds) return null;
+    const view = overlay.getBoundingClientRect();
+    return {
+      left: view.left + heroBounds.left * view.width / width,
+      right: view.left + heroBounds.right * view.width / width,
+      top: view.top + heroBounds.top * view.height / height,
+      bottom: view.top + heroBounds.bottom * view.height / height,
+    };
   }
 
   function place(node, point) {
@@ -347,23 +817,69 @@ export function createRenderer(host, { onSelect, onFailure }) {
     return null;
   }
 
+  function fitMarker(labelRect, occupied) {
+    if (!labelRect) return null;
+    const { left, right, top, bottom } = labelRect;
+    // 16px badge, with clearance outside the fitted label's padded box.
+    for (const [x, y] of [[right + 10, top], [left - 10, top],
+      [right + 10, bottom], [left - 10, bottom],
+      [right, top - 10], [left, top - 10], [right, bottom + 10], [left, bottom + 10]]) {
+      const box = { left: x - 9, right: x + 9, top: y - 9, bottom: y + 9 };
+      if (box.left < 0 || box.right > width || box.top < 0 || box.bottom > height
+          || occupied.some(other => intersects(box, other))) continue;
+      occupied.push(box);
+      return { x, y };
+    }
+    return null;
+  }
+
   function render() {
     renderer.info.reset();
     post.render();
     const occupied = exclusionRects();
     const hud = occupied.slice();
-    const heroPoint = hero.visible ? project(hero.position) : null;
+    const heroPoint = anchorsVisible && hero.visible ? project(hero.position) : null;
+    heroBounds = heroPoint ? projectHeroBounds() : null;
+    if (heroBounds) occupied.push(heroBounds);
+    // Avatar bodies and ground rings are reserved before any label is fitted.
+    avatarScreens = new Map();
+    if (hero.visible && heroKey !== undefined) {
+      avatarScreens.set(`character:${heroKey}`, {
+        body: heroPoint, bodyBounds: heroBounds, ringBounds: null,
+      });
+    }
+    for (const [key, rec] of characterMeshes) {
+      const visible = rec.mesh.visible && avatarGroup.visible;
+      if (!visible) continue;
+      const bodyBounds = projectExtents(rec.mesh.position, bodyExtents(rec));
+      const ringBounds = projectExtents(rec.detail.position, ringExtents(rec));
+      occupied.push(bodyBounds, ringBounds);
+      avatarScreens.set(key, {
+        body: project(rec.mesh.position), bodyBounds, ringBounds,
+      });
+    }
+    // Occupant labels are anchored tightly to their own body, so fit them
+    // before the flexible location labels claim the space around a pin.
+    const occupantPlacements = [...characterMeshes.entries()].map(([key, { mesh, label }]) => {
+      const point = anchorsVisible && detailGroup.visible && label.textContent
+        ? project(mesh.position) : null;
+      const pos = point && fitOccupantLabel(point, avatarScreens.get(key),
+        label.offsetWidth, label.offsetHeight, occupied);
+      return { label, pos };
+    });
     const heroPlacement = heroLabel && fitLabel(heroPoint, heroLabel.offsetWidth,
       heroLabel.offsetHeight, 18, occupied);
     // Measure max-content boxes before writing positions; hidden labels still have layout.
-    const placements = anchors.map(({ position, node, pin }) => {
-      const groundPoint = project(position);
+    const fittedLabels = new Map();
+    const placements = [...anchorsByKey.values()].map(({ id, position, node, pin }) => {
+      const groundPoint = anchorsVisible ? project(position) : null;
       if (!groundPoint) return { node, pin, pinPoint: null, labelPoint: null };
       const { x, y } = groundPoint;
       const pinBox = { left: x - 3, right: x + 3, top: y - 3, bottom: y + 3 };
       const pinPoint = hud.some(box => intersects(pinBox, box)) ? null : groundPoint;
       const h = node.offsetHeight;
       const labelPoint = fitLabel({ x, y: Math.round(y - h / 2 - 8) }, node.offsetWidth, h, -h / 2, occupied);
+      if (labelPoint) fittedLabels.set(id, occupied.at(-1));
       return { node, pin, pinPoint, labelPoint };
     });
     if (heroLabel) place(heroLabel, heroPlacement);
@@ -371,19 +887,120 @@ export function createRenderer(host, { onSelect, onFailure }) {
       place(pin, pinPoint);
       place(node, labelPoint);
     }
+    for (const { label, pos } of occupantPlacements) place(label, pos);
+    for (const [id, marker] of eventMarkersState) {
+      place(marker.node, fitMarker(fittedLabels.get(id), occupied));
+    }
     return {
       width: canvas.width, height: canvas.height, scale,
       triangles: renderer.info.render.triangles, drawCalls: renderer.info.render.drawCalls,
+      band: currentBand,
+    };
+  }
+
+  function entitySummary() {
+    const characters = [];
+    const screenOf = (key) => {
+      const screen = avatarScreens.get(key);
+      return screen ? {
+        body: screen.body, bodyBounds: screen.bodyBounds, ringBounds: screen.ringBounds,
+      } : null;
+    };
+    if (hero.visible && heroKey !== undefined) {
+      characters.push({
+        key: `character:${heroKey}`, id: heroKey, role: "hero", visible: hero.visible,
+        x: hero.position.x, z: hero.position.z,
+        shape: hero.geometry.type, color: hero.material.color.getHex(),
+        projection: screenOf(`character:${heroKey}`),
+      });
+    }
+    for (const [key, rec] of characterMeshes) {
+      characters.push({
+        key, id: rec.data.id, role: rec.data.role,
+        visible: rec.mesh.visible && avatarGroup.visible,
+        x: rec.mesh.position.x, z: rec.mesh.position.z,
+        anchorX: rec.data.anchorX ?? null, anchorZ: rec.data.anchorZ ?? null,
+        shape: rec.mesh.geometry.type, color: rec.mesh.material.color.getHex(),
+        baseRingVisible: rec.base.visible && avatarGroup.visible,
+        detailVisible: rec.detail.visible && detailGroup.visible,
+        terrainY: H(rec.mesh.position.x, rec.mesh.position.z),
+        surfaceY: surfaceY(rec.mesh.position.x, rec.mesh.position.z),
+        baseY: rec.base.position.y, ringY: rec.detail.position.y,
+        ringLift: rec.detail.position.y - surfaceY(rec.mesh.position.x, rec.mesh.position.z),
+        projection: screenOf(key),
+      });
+    }
+    characters.sort((a, b) => String(a.key).localeCompare(String(b.key)));
+    const objects = [...objectMeshes.entries()].map(([key, rec]) => ({
+      key,
+      id: rec.data.id,
+      locationId: rec.data.locationId,
+      objectType: rec.data.objectType,
+      visualInstanceId: rec.data.visualInstanceId,
+      appearanceVersion: rec.data.appearanceVersion,
+      x: rec.mesh.position.x, z: rec.mesh.position.z,
+      anchorX: rec.data.anchorX ?? null, anchorZ: rec.data.anchorZ ?? null,
+      bottom: rec.mesh.position.y - rec.mesh.scale.y / 2,
+      surfaceY: surfaceY(rec.mesh.position.x, rec.mesh.position.z),
+      visible: rec.mesh.visible && objectGroup.visible,
+      size: rec.mesh.scale.x, color: rec.mesh.material.color.getHex(),
+      edgeVisible: rec.edge.visible && objectDetail.visible,
+    })).sort((a, b) => a.key.localeCompare(b.key));
+    const markers = [...eventMarkersState.values()].map((rec) => ({
+      locationId: rec.data.locationId,
+      critical: rec.data.critical,
+      count: rec.data.count,
+      text: rec.node.textContent,
+      className: rec.node.className,
+    })).sort((a, b) => String(a.locationId).localeCompare(String(b.locationId)));
+    return {
+      locations: anchorsByKey.size,
+      characters,
+      objects,
+      forms: {
+        houses: houseBoxes.length, piers: pierDecks.length,
+        visibleClusters: clusters.visible ? clusterBoxes.length : 0,
+        visiblePiers: clusters.visible ? pierDecks.length : 0,
+        visibleHouses: houses.visible ? houseBoxes.length : 0,
+        housePositions: houseBoxes.map(({ locationId, group, halfW, halfD, body, roof }) => ({
+          locationId, x: group.position.x, z: group.position.z,
+          halfW, halfD, wallLight: body.material.emissiveIntensity,
+          roofLight: roof.material.emissiveIntensity,
+        })),
+        pierPositions: pierDecks.map(({ locationId, deck, pilings, shore, halfWidth, lateral, thickness }) => {
+          const anchorX = deck.position.x - deck.scale.x / 2;
+          const waterEnd = deck.position.x + deck.scale.x / 2;
+          return {
+            locationId, x: deck.position.x, z: deck.position.z, anchorX, shore, waterEnd,
+            halfWidth, deckY: meshTop(deck), pilings: pilings.length,
+            pilingLateral: lateral, pilingOuter: lateral + thickness / 2,
+            pilingThickness: thickness,
+            pilingLit: pilings[0]?.material.emissiveIntensity ?? 0,
+            anchorHeight: H(anchorX, deck.position.z), waterHeight: H(waterEnd, deck.position.z),
+            pilingBottom: pilings[0].position.y - pilings[0].scale.y / 2,
+          };
+        }),
+      },
+      scatter: { trees: scatterCounts.trees, rocks: scatterCounts.rocks },
+      markers,
+      band: currentBand,
+      rebuilds: rebuildCount,
     };
   }
 
   const ready = initialize();
   return {
-    ready, resize, render, applyLocations, applyHero,
+    ready, resize, render, applyEntityOps, applyHero, applyEventMarkers,
+    applyLodBand, entitySummary, effectiveDistance,
     get renderer() { return renderer; },
-    cameraState: () => ({ target: { x: target.x, y: target.y, z: target.z }, yaw, pitch, distance }),
+    cameraState: () => ({
+      target: { x: target.x, y: target.y, z: target.z }, yaw, pitch, distance,
+      effectiveDistance: effectiveDistance(),
+    }),
     heroElevation: () => hero.visible
-      ? { center: hero.position.y, bottom: hero.position.y - heroRadius, clusterTop: heroClusterTop } : null,
+      ? { center: hero.position.y, bottom: hero.position.y - heroRadius,
+          clusterTop: heroClusterTop, surfaceY: heroSurfaceY, roofTop: heroRoofTop,
+          screenBounds: heroBoundsOnPage() } : null,
     north() { yaw = 0; updateCamera(); },
     focusHero() {
       if (!hero.visible) return;
@@ -399,8 +1016,10 @@ export function createRenderer(host, { onSelect, onFailure }) {
       overlay.remove();
       post?.dispose();
       pass.dispose();
-      for (const resource of [land, house, hero.geometry, ocean.geometry,
-        groundMaterial, clay, hero.material, ocean.material]) resource.dispose();
+      for (const item of scatterGeos) item.geo.dispose();
+      for (const resource of [land, ocean.geometry, unitBox, roofGeo, avatarGeo, playerGeo, detailGeo,
+        hero.geometry, groundMaterial, ocean.material, hero.material]) resource.dispose();
+      palette.dispose();
       // Only a successfully initialized instance is assigned to renderer.
       const release = () => { if (renderer) releaseRenderer(renderer, true); };
       ready.then(release, release);

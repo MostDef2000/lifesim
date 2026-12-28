@@ -3229,6 +3229,72 @@ def create_app(
             "characters_here": [c.id for c in here],
         }
 
+    @app.get("/locations/{loc_id}/objects")
+    def list_location_objects(
+        loc_id: int, user: User = Depends(current_user), session: Session = Depends(db)
+    ):
+        """#479 PR-4B: read-only visual projection of objects at a location.
+
+        WorldObject conflates carried inventory and placed objects (every row
+        has a non-null location_id; carried items additionally carry
+        owner_character_id / owner_organization_id). Visible-at-location
+        therefore means: rows at this world+location whose owner_character_id
+        is NULL (public props and organization stock on shelves) OR belongs to
+        one of the caller's own characters (their placed/constructed objects).
+        Another character's carried inventory is never disclosed. No writes.
+        """
+        import json as _json
+
+        from app.db.models import Character, Location, WorldObject
+        from app.events.labels import OBJECT_TYPE
+
+        wid = state["settings"].world.world_id
+        loc = session.get(Location, loc_id)
+        if loc is None or loc.world_id != wid:
+            raise HTTPException(status_code=404, detail="location not found")
+
+        own_ids = [
+            row.id
+            for row in session.query(Character.id)
+            .filter_by(world_id=wid, user_id=user.id)
+            .all()
+        ]
+        query = session.query(WorldObject).filter(
+            WorldObject.world_id == wid,
+            WorldObject.location_id == loc.id,
+        )
+        if own_ids:
+            query = query.filter(
+                WorldObject.owner_character_id.is_(None)
+                | WorldObject.owner_character_id.in_(own_ids)
+            )
+        else:
+            query = query.filter(WorldObject.owner_character_id.is_(None))
+        rows = query.order_by(WorldObject.id).all()
+
+        def display_name(obj) -> str:
+            try:
+                meta = _json.loads(obj.object_metadata or "{}")
+            except (ValueError, TypeError):
+                meta = {}
+            if isinstance(meta, dict):
+                name = meta.get("name")
+                if isinstance(name, str) and name.strip():
+                    return name.strip()
+            return label(OBJECT_TYPE, obj.object_type) or obj.object_type
+
+        return [
+            {
+                "id": int(obj.id),
+                "location_id": int(obj.location_id),
+                "object_type": obj.object_type,
+                "name": display_name(obj),
+                "visual_instance_id": obj.visual_instance_id,
+                "appearance_version": int(obj.appearance_version or 1),
+            }
+            for obj in rows
+        ]
+
     @app.get("/places/{loc_id}/purchase-preview")
     def place_purchase_preview(
         loc_id: int,

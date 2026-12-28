@@ -70,10 +70,10 @@ export function locationToTerrain(loc) {
 /* Authoritative own-character pose on the terrain. Interpolates along the
    first ACTIVE MOVE task exactly like the DOM Living Map: fraction clamped
    to [0,1] over started_at..ends_at; otherwise stands at location_id. */
-export function heroPose(self, locations, tasksData, gameTimestamp) {
+export function heroPose(self, locations, tasksData, gameTimestamp, position = locationToTerrain) {
   if (!self || !Array.isArray(locations)) return null;
   const startLoc = locations.find((l) => l.id === self.location_id) || null;
-  const base = startLoc ? locationToTerrain(startLoc) : null;
+  const base = startLoc ? position(startLoc) : null;
   if (!base) return null;
   const pose = {
     x: base.x, z: base.z, locId: startLoc.id, moving: false,
@@ -88,7 +88,7 @@ export function heroPose(self, locations, tasksData, gameTimestamp) {
   const started = Number(active.started_at);
   const ends = Number(active.ends_at);
   const ts = Number(gameTimestamp);
-  const to = targetLoc ? locationToTerrain(targetLoc) : null;
+  const to = targetLoc ? position(targetLoc) : null;
   if (!to || base === null || !Number.isFinite(started) || !Number.isFinite(ends)
       || !Number.isFinite(ts) || ends <= started) return pose;
   const f = clamp((ts - started) / (ends - started), 0, 1);

@@ -80,6 +80,10 @@ let observedPlayerLocId = null;
 let navEpoch = 0;
 
 let world3d = null;
+/* #479 PR-4B: bounded per-location object projection cache for the 3D view.
+   Keyed to one session identity; invalidated by object/item feed events
+   (generic envelope only) and dropped with the runtime. */
+let world3dObjects = null;
 
 function world3dOptIn(search) {
   return typeof search === "string" && search.slice(1).split("&").includes("view3d=1");
@@ -88,14 +92,97 @@ function world3dOptIn(search) {
 function disposeWorld3d() {
   const prev = world3d;
   world3d = null;
+  world3dObjects = null;
   prev?.runtime?.dispose();
   prev?.restore?.();
   prev?.host.remove();
 }
 
+function world3dObjectCache() {
+  const user = S.user;
+  const charId = S.character ? S.character.id : null;
+  if (!world3dObjects || world3dObjects.user !== user
+      || world3dObjects.charId !== charId) {
+    world3dObjects = {
+      user, charId, byLocation: new Map(), pending: new Map(), lastEventId: -Infinity,
+    };
+  }
+  return world3dObjects;
+}
+
+function world3dInvalidateFromEvents(cache, feed) {
+  for (const ev of feed) {
+    if (!ev || typeof ev.id !== "number" || ev.id <= cache.lastEventId) continue;
+    cache.lastEventId = ev.id;
+    if (ev.event_type === "ITEM_TRANSFERRED" || ev.event_type === "ITEM_CONSUMED") {
+      // Transfer/consumption may not identify every affected location.
+      cache.byLocation.clear();
+      for (const pending of cache.pending.values()) pending.stale = true;
+      cache.pending.clear();
+      continue;
+    }
+    if (typeof ev.event_type !== "string" || !ev.event_type.startsWith("OBJECT_")) continue;
+    const payload = ev.payload && typeof ev.payload === "object" ? ev.payload : {};
+    const targets = new Set();
+    if (ev.location_id != null) targets.add(String(ev.location_id));
+    if (payload.location_id != null) targets.add(String(payload.location_id));
+    const objectId = payload.object_id != null ? payload.object_id : ev.target_id;
+    if (objectId != null) {
+      for (const [locId, list] of cache.byLocation) {
+        if (Array.isArray(list) && list.some((o) => String(o.id) === String(objectId))) {
+          targets.add(String(locId));
+        }
+      }
+    }
+    for (const locId of targets) {
+      cache.byLocation.delete(locId);
+      const pending = cache.pending.get(locId);
+      if (pending) {
+        pending.stale = true;
+        cache.pending.delete(locId);
+      }
+    }
+  }
+}
+
+function fetchWorld3dObjects(session, cache) {
+  const ids = session.runtime.objectLocations(gameUiContext.selectedPoiId);
+  for (const id of ids) {
+    const key = String(id);
+    if (cache.byLocation.has(key) || cache.pending.has(key)) continue;
+    const token = { key, stale: false };
+    cache.pending.set(key, token);
+    api(`/locations/${encodeURIComponent(key)}/objects`)
+      .then((list) => {
+        if (cache.pending.get(key) === token) cache.pending.delete(key);
+        if (token.stale || world3d !== session || world3dObjects !== cache) return;
+        cache.byLocation.set(key, Array.isArray(list) ? list : []);
+        if (cache.byLocation.size > 8) {
+          // Keep the active fetch window; evict the oldest location outside it.
+          const active = new Set(session.runtime.objectLocations(gameUiContext.selectedPoiId)
+            .map(String));
+          const inactive = [...cache.byLocation.keys()].find(id => !active.has(id));
+          cache.byLocation.delete(inactive);
+        }
+        syncWorld3d();
+      })
+      .catch(() => {
+        if (cache.pending.get(key) === token) cache.pending.delete(key);
+      });
+  }
+}
+
 function syncWorld3d() {
-  world3d?.runtime?.applySnapshot(S.world, S.mapLocations, S.character,
-    S.character?.is_owner ? latestTaskSnapshot : null);
+  const session = world3d;
+  const runtime = session?.runtime;
+  if (!runtime) return;
+  const cache = world3dObjectCache();
+  const feed = Array.isArray(S.feed) ? S.feed : [];
+  world3dInvalidateFromEvents(cache, feed);
+  runtime.applySnapshot(S.world, S.mapLocations, S.character,
+    S.character?.is_owner ? latestTaskSnapshot : null,
+    { objects: cache.byLocation, events: feed });
+  fetchWorld3dObjects(session, cache);
 }
 
 async function mountWorld3d(host) {
@@ -135,6 +222,9 @@ async function mountWorld3d(host) {
           focus.replaceWith(avatar);
           north.replaceWith(compass);
         };
+      },
+      onBandChange() {
+        if (current()) syncWorld3d();
       },
       onSelect(id) {
         const loc = S.mapLocations.find(l => String(l.id) === id);
