@@ -5,20 +5,17 @@ import { anchorClusters, ISLAND_PLANE, locationToTerrain, terrain } from "./terr
 const clamp = (n, low, high) => Math.max(low, Math.min(high, n));
 const initialYaw = 0.45;
 const heroRadius = 1.05;
+// CI headless GPU adapter requests can hang; retry explicitly with labeled WebGL2.
+const INIT_TIMEOUT_MS = 8000;
 const hudSelector = ".m3-hero, .world3d-diag, .world-pill, .m3-toppill, .world3d-compass";
 const intersects = (a, b) => a.left < b.right && a.right > b.left
   && a.top < b.bottom && a.bottom > b.top;
 
 export function createRenderer(host, { onSelect, onFailure }) {
-  const renderer = new T.WebGPURenderer({ antialias: false });
-  const canvas = renderer.domElement;
-  canvas.className = "world3d-canvas";
-  canvas.tabIndex = 0;
-  canvas.setAttribute("aria-label", "Трёхмерная карта острова. Стрелки: сдвиг, плюс и минус: масштаб.");
-  canvas.setAttribute("role", "img");
+  let renderer, canvas, post;
   const overlay = document.createElement("div");
   overlay.className = "world3d-anchors";
-  host.append(canvas, overlay);
+  host.append(overlay);
 
   const scene = new T.Scene();
   scene.background = new T.Color(0xa6aa9a);
@@ -64,23 +61,73 @@ export function createRenderer(host, { onSelect, onFailure }) {
   scene.add(settlement, hero);
 
   const pass = N.pass(scene, camera, { samples: 0 });
-  const post = new T.PostProcessing(renderer);
   const colorNode = pass.getTextureNode("output").rgb.max(0).toVar();
   const light = N.dot(colorNode, N.vec3(0.276, 0.57, 0.154)).toVar();
   const steps = light.mul(7).add(0.5).floor().div(7);
   const graded = colorNode.mul(N.mix(light, steps, 0.28).div(light.max(0.055))).clamp();
   const ink = N.mix(N.vec3(0.04, 0.10, 0.14), graded, light.smoothstep(0.02, 0.34));
   const rgb = N.mix(ink, N.vec3(1, 0.76, 0.42), light.smoothstep(0.5, 1).mul(0.16));
-  // The WebGL2 TSL compiler rejects the Harbor vec3-to-scalar pow overload.
-  post.outputNode = N.vec4(rgb, 1);
-  renderer.info.autoReset = false;
-  renderer.onDeviceLost = onFailure;
-  renderer.debug.onShaderError = onFailure;
 
   const events = new AbortController();
   const listen = (node, type, fn, options) =>
     node.addEventListener(type, fn, { ...options, signal: events.signal });
-  const ready = renderer.init();
+
+  function releaseRenderer(candidate, initialized) {
+    candidate.onDeviceLost = () => {};
+    candidate.debug.onShaderError = null;
+    candidate.domElement.remove();
+    try {
+      if (initialized) candidate.dispose();
+      else if (candidate.backend.gl) candidate.backend.dispose();
+    } catch { /* A discarded backend may already be lost. */ }
+    try { candidate.backend.device?.destroy(); } catch { /* Likewise for a partial WebGPU device. */ }
+  }
+
+  async function initAttempt(forceWebGL) {
+    const candidate = new T.WebGPURenderer({ antialias: false, forceWebGL });
+    candidate.onDeviceLost = () => {};
+    const pending = candidate.init();
+    let timer, cancel;
+    try {
+      await Promise.race([pending, new Promise((_, reject) => {
+        cancel = () => reject(events.signal.reason);
+        events.signal.addEventListener("abort", cancel, { once: true });
+        timer = setTimeout(() => reject(new Error("3D renderer init timed out")), INIT_TIMEOUT_MS);
+      })]);
+      return candidate;
+    } catch (error) {
+      // Three cannot cancel init and r180's dispose() re-enters it before success.
+      // The discarded canvas stays detached, and a late success is disposed here.
+      pending.then(() => releaseRenderer(candidate, true), () => releaseRenderer(candidate, false));
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      events.signal.removeEventListener("abort", cancel);
+    }
+  }
+
+  async function initialize() {
+    try {
+      renderer = await initAttempt(false);
+    } catch {
+      events.signal.throwIfAborted();
+      renderer = await initAttempt(true);
+    }
+    events.signal.throwIfAborted();
+    canvas = renderer.domElement;
+    canvas.className = "world3d-canvas";
+    canvas.tabIndex = 0;
+    canvas.setAttribute("aria-label", "Трёхмерная карта острова. Стрелки: сдвиг, плюс и минус: масштаб.");
+    canvas.setAttribute("role", "img");
+    overlay.before(canvas);
+    post = new T.PostProcessing(renderer);
+    // The WebGL2 TSL compiler rejects the Harbor vec3-to-scalar pow overload.
+    post.outputNode = N.vec4(rgb, 1);
+    renderer.info.autoReset = false;
+    renderer.onDeviceLost = onFailure;
+    renderer.debug.onShaderError = onFailure;
+  }
+
   const projected = new T.Vector3();
   const ray = new T.Raycaster();
   const ground = new T.Plane(new T.Vector3(0, 1, 0));
@@ -133,7 +180,8 @@ export function createRenderer(host, { onSelect, onFailure }) {
     if (before) shift(before, pointOnGround(x, y));
   }
 
-  listen(canvas, "keydown", (ev) => {
+  listen(host, "keydown", (ev) => {
+    if (ev.target !== canvas) return;
     const arrows = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] };
     const offset = arrows[ev.key];
     if (offset) {
@@ -146,7 +194,7 @@ export function createRenderer(host, { onSelect, onFailure }) {
     ev.preventDefault();
   });
   listen(host, "pointerdown", (ev) => {
-    if (drag || (ev.button !== 0 && ev.button !== 2)
+    if (!canvas || drag || (ev.button !== 0 && ev.button !== 2)
         || (ev.target !== canvas && !ev.target.closest(".world3d-anchor"))) return;
     suppressClick = false;
     drag = { id: ev.pointerId, button: ev.button, x: ev.clientX, y: ev.clientY, moved: false };
@@ -182,7 +230,8 @@ export function createRenderer(host, { onSelect, onFailure }) {
   listen(host, "contextmenu", (ev) => {
     if (ev.target === canvas || ev.target.closest(".world3d-anchor")) ev.preventDefault();
   });
-  listen(canvas, "wheel", (ev) => {
+  listen(host, "wheel", (ev) => {
+    if (ev.target !== canvas) return;
     ev.preventDefault();
     const pixels = ev.deltaY * (ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? height : 1);
     zoom(Math.exp(clamp(pixels * 0.0015, -0.6, 0.6)), ev.clientX, ev.clientY);
@@ -328,8 +377,10 @@ export function createRenderer(host, { onSelect, onFailure }) {
     };
   }
 
+  const ready = initialize();
   return {
-    ready, renderer, resize, render, applyLocations, applyHero,
+    ready, resize, render, applyLocations, applyHero,
+    get renderer() { return renderer; },
     cameraState: () => ({ target: { x: target.x, y: target.y, z: target.z }, yaw, pitch, distance }),
     heroElevation: () => hero.visible
       ? { center: hero.position.y, bottom: hero.position.y - heroRadius, clusterTop: heroClusterTop } : null,
@@ -344,16 +395,15 @@ export function createRenderer(host, { onSelect, onFailure }) {
       if (drag && canvas.hasPointerCapture(drag.id)) canvas.releasePointerCapture(drag.id);
       drag = null;
       events.abort();
-      renderer.onDeviceLost = () => {};
-      canvas.remove();
+      canvas?.remove();
       overlay.remove();
-      post.dispose();
+      post?.dispose();
       pass.dispose();
       for (const resource of [land, house, hero.geometry, ocean.geometry,
         groundMaterial, clay, hero.material, ocean.material]) resource.dispose();
-      // Three finishes async init even if navigation supersedes it. Calling
-      // dispose on a rejected init would retry it via setAnimationLoop(null).
-      ready.then(() => renderer.dispose(), () => {});
+      // Only a successfully initialized instance is assigned to renderer.
+      const release = () => { if (renderer) releaseRenderer(renderer, true); };
+      ready.then(release, release);
     },
   };
 }
