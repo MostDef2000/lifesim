@@ -8,7 +8,7 @@ const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname, "../../backend/app/web/app.js"), "utf8");
 const bounds = [
   ["function dayTime(", "/* ---------- routing"],
-  ["const RETRY_HINT", "/* ---------- #306"],
+  ["const RETRY_HINT", "/* #295: display dictionaries"],
   ["function svgIcon(", "/* ---------- world view"],
   ["function gameSectionNav(", "/* #289: the world panel chip"],
   ["function weatherLabel(", "// #313: compact contextual header"],

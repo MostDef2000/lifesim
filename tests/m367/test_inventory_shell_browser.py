@@ -82,7 +82,7 @@ def test_inventory_shell_in_chromium(tmp_path, width, height):
     js = (WEB / "app.js").read_text(encoding="utf-8")
     parts = [
         _between(js, "function dayTime(", "/* ---------- routing"),
-        _between(js, "const RETRY_HINT", "/* ---------- #306"),
+        _between(js, "const RETRY_HINT", "/* #295: display dictionaries"),
         _between(js, "async function fetchPortraitBlob(", "async function generatePortrait("),
         _between(js, "function weatherLabel(", "function topbar("),
         _between(js, "function svgIcon(", "/* ---------- world view"),

@@ -13,7 +13,7 @@ const source = fs.readFileSync(path.join(__dirname, "../../backend/app/web/app.j
 // calls invDetail, which lives there).
 const bounds = [
   ["function dayTime(", "/* ---------- routing"],
-  ["const RETRY_HINT", "/* ---------- #306"],
+  ["const RETRY_HINT", "/* #295: display dictionaries"],
   ["function weatherLabel(", "function topbar("],
   ["function svgIcon(", "/* ---------- world view"],
   ["function selectCurrentTask(", "/* #304: the caption formatter"],

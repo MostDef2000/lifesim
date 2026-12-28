@@ -1,214 +1,105 @@
-"""Issue #306 — game-shell DOM semantics: the helpers are EXECUTED, not grepped.
-
-Harness: the #306 helper block is extracted verbatim from app.js and
-embedded in a temp module that imports dom.js and installs a minimal DOM stub
-(whose innerHTML setter throws — any write is a test failure), run under
-`node` via subprocess, and the JSON description of every returned node is
-asserted in Python. Follows the m121 (node via subprocess) + m270 (source
-extraction) house style.
-
-RED on base 99f38fa (no #306 block to extract); green with the
-implementation in the tree.
-"""
-import json
-import subprocess
-from pathlib import Path
+"""Exercise the #306 design foundations on live game-section screens."""
 
 import pytest
-
-ROOT = Path(__file__).resolve().parents[2]
-APP_JS_PATH = ROOT / "backend" / "app" / "web" / "app.js"
-CSS_PATH = ROOT / "backend" / "app" / "web" / "style.css"
-
-HARNESS = """\
-import { el } from __DOM_URL__;
-/* ---- minimal DOM stub (harness only; extracted source is verbatim) ---- */
-class Node {
-  constructor(tag) {
-    this.tagName = String(tag).toUpperCase();
-    this.nodeType = 1;
-    this.childNodes = [];  // ordered, like the real DOM (text + elements interleave)
-    this.attrs = {};
-    this.className = "";
-    this.onclick = null;
-  }
-  setAttribute(k, v) { this.attrs[k] = String(v); }
-  append(child) { this.childNodes.push(child); }
-  get textContent() {
-    let t = "";
-    for (const c of this.childNodes) t += c.nodeType === 3 ? c.data : c.textContent;
-    return t;
-  }
-  set innerHTML(v) { throw new Error("innerHTML write: " + v); }
-}
-globalThis.document = {
-  createElement: (tag) => new Node(tag),
-  createTextNode: (data) => ({ nodeType: 3, data: String(data) }),
-};
-
-/* ---- extracted verbatim from backend/app/web/app.js ---- */
-__GAME_SHELL_BLOCK__
-
-/* ---- exercise every helper with sample args ---- */
-function describe(node) {
-  if (node === null || node === undefined) return null;
-  return {
-    tag: node.tagName,
-    class: node.className,
-    attrs: node.attrs,
-    text: node.textContent,
-    hasOnclick: typeof node.onclick === "function",
-    children: node.childNodes.filter((c) => c.nodeType === 1).map(describe),
-  };
-}
-const out = {
-  header: describe(gameHeader("Тест", "День 1, 08:00")),
-  headerNoMeta: describe(gameHeader("Тест")),
-  panel: describe(contextPanel("Панель", "тело", gameEmpty("пусто"))),
-  panelNoTitle: describe(contextPanel(null, "только тело")),
-  button: describe(actionButton("Пойти", () => {}, { kind: "primary", title: "Подсказка" })),
-  buttonPlain: describe(actionButton("Просто", () => {})),
-  buttonDisabled: describe(actionButton("Нельзя", () => {}, { disabled: true })),
-  statusOk: describe(actionStatus("Готово", "ok")),
-  statusErr: describe(actionStatus("Ошибка", "err")),
-  statusPlain: describe(actionStatus("Просто")),
-  empty: describe(gameEmpty("Ничего нет")),
-  loadingDefault: describe(gameLoading()),
-  loadingText: describe(gameLoading("Идёт загрузка")),
-  errorRetry: describe(gameError("Сбой", () => {})),
-  errorNoRetry: describe(gameError("Сбой")),
-};
-console.log(JSON.stringify(out));
-"""
+from tests.m441.test_thoughts_browser import _reply
+from tests.m501.conftest import open_page as open_page
+from tests.m501.support import CHAR, ITEMS, calls, release, reply, wait, writes
 
 
-def _js():
-    return APP_JS_PATH.read_text(encoding="utf-8")
+@pytest.mark.parametrize(("route", "panel", "title"), [
+    ("inventory", ".inv-shell", "Инвентарь"),
+    ("appearance", ".appear-head", "Образ и одежда"),
+])
+def test_header_and_panel(open_page, route, panel, title):
+    page = open_page(1440, 900, route=route)
+    wait(page, f"!!document.querySelector({panel!r})")
+    assert page.js("""(() => {
+      const h = document.querySelector('main.game-shell header.game-panel');
+      const heading = h.querySelector(':scope > h1');
+      const meta = h.querySelector(':scope > p.game-header-meta');
+      const style = getComputedStyle(heading);
+      return [heading.textContent, meta.textContent, style.fontFamily.split(',')[0],
+              style.fontWeight, getComputedStyle(h).borderRadius];
+    })()""") == ["ВЛ1: Рейнеке", "P · Место не уточнено · 100 ₽", "Georgia", "400", "12px"]
+    assert page.js(f"document.querySelector('{panel} > h2').textContent") == title
 
 
-def _game_shell_block(js):
-    """The #306 helper section, from its banner comment to the #295 comment."""
-    start = js.index("/* ---------- #306: game-shell primitives")
-    end = js.index("/* #295: display dictionaries", start)
-    return js[start:end]
+@pytest.mark.parametrize(("route", "content", "message", "load"), [
+    ("inventory", ".inv-detail-empty", "Инвентарь недоступен", "/characters/1/inventory"),
+    ("appearance", ".appear-shell-unavailable", "Образ недоступен", "/characters/1"),
+])
+def test_unavailable_without_character(open_page, route, content, message, load):
+    page = open_page(390, 844, route=route, direct_views=True, overrides={
+        "GET /characters/by-user/1": _reply([]),
+    })
+    wait(page, "location.hash === '#/create' && !!window.sectionViews")
+    assert not calls(page, load)
+    # Keep route's public creator redirect intact; invoke its section guard
+    # synchronously and inspect it before the next hashchange dispatch.
+    method = "viewInventory" if route == "inventory" else "viewAppearance"
+    assert page.js(f"""(() => {{
+      sectionViews.{method}();
+      const main = document.querySelector('main.game-shell');
+      return [!!main.querySelector('.m3-chrome'),
+              main.querySelector({content!r}).textContent.includes({message!r}),
+              [...main.querySelectorAll('nav [aria-current=page]')].map(a => a.hash),
+              window.__calls.filter(([, path]) => path === {load!r} || path === '/weather')];
+    }})()""") == [False, True, [f"#/{route}"], []]
+    assert not writes(page)
 
 
-def _css_rule(css, selector):
-    i = css.index(selector + " {")
-    return css[i:css.index("}", i)]
+@pytest.mark.parametrize(("route", "panel", "path", "payload"), [
+    ("inventory", ".inv-item", "/characters/1/inventory", ITEMS),
+    ("appearance", "#appear-preview-go", "/characters/1", CHAR),
+])
+def test_loading_error_and_retry(open_page, route, panel, path, payload):
+    key = f"GET {path}"
+    page = open_page(1440, 900, route=route, overrides={
+        key: _reply({"detail": "Проверочный сбой"}, 503, hold=True),
+    })
+    wait(page, "!!document.querySelector('.game-state-loading[role=status]')")
+    assert page.js("document.querySelector('.game-state-loading').textContent") == "Загрузка…"
+    assert page.js("document.querySelectorAll('.m3-chrome').length") == 1
+    release(page, key)
+    wait(page, "!!document.querySelector('.game-state-loading button')")
+    assert page.js("""(() => {
+      const b = document.querySelector('.game-state-loading button');
+      const toast = document.querySelector('#toast');
+      return [b.type, b.textContent, b.disabled, toast.matches('.err:not(.hidden)')
+              && toast.textContent.includes('Проверочный сбой')];
+    })()""") == ["button", "Повторить", False, True]
+    reply(page, key, _reply(payload))
+    page.js("document.querySelector('.game-state-loading button').click()")
+    wait(page, f"!!document.querySelector({panel!r})")
+    assert len([row for row in calls(page, path) if row[1] == path]) == 2
+    assert not page.js("!!document.querySelector('.game-state-loading')")
+    assert not writes(page)
 
 
-@pytest.fixture(scope="module")
-def harness_out(tmp_path_factory):
-    js = _js()
-    harness = (
-        HARNESS
-        .replace("__DOM_URL__", json.dumps(APP_JS_PATH.with_name("dom.js").as_uri()))
-        .replace("__GAME_SHELL_BLOCK__", _game_shell_block(js))
+def test_action_disabled_feedback_and_literal_text(open_page):
+    payload = '<img id="not-a-node" src="x" onerror="window.unsafe = true">'
+    key = "POST /visual/preview"
+    page = open_page(390, 844, route="appearance", overrides={
+        "GET /characters/by-user/1": _reply([{**CHAR, "name": payload}]),
+        "GET /characters/1": _reply({**CHAR, "name": payload}),
+        key: _reply({"detail": payload}, 422, hold=True),
+    })
+    wait(page, "!!document.querySelector('#appear-preview-go')")
+    assert payload in page.js("document.querySelector('header .game-header-meta').textContent")
+    assert page.js("""(() => {
+      const b = document.querySelector('#appear-preview-go');
+      return [b.tagName, b.type, b.textContent, b.getBoundingClientRect().height >= 24,
+              document.querySelector('.world-pill a').getBoundingClientRect().height >= 44];
+    })()""") == ["BUTTON", "button", "Сгенерировать предпросмотр", True, True]
+    page.js("document.querySelector('#appear-preview-go').click()")
+    wait(page, "document.querySelector('#appear-preview-go').disabled")
+    assert page.js("document.querySelector('.appear-tryon [role=status]').textContent") == (
+        "Генерация…"
     )
-    path = tmp_path_factory.mktemp("m306") / "harness.mjs"
-    path.write_text(harness, encoding="utf-8")
-    result = subprocess.run(["node", str(path)], capture_output=True, text=True,
-                            check=False)
-    assert result.returncode == 0, f"node harness failed:\n{result.stderr}"
-    return json.loads(result.stdout)
-
-
-def test_game_header_semantics(harness_out):
-    h = harness_out["header"]
-    assert h["tag"] == "HEADER", "gameHeader must return a <header> element"
-    assert h["class"] == "game-header"
-    title, meta = h["children"]
-    assert title["tag"] == "H2"
-    assert title["class"] == "game-header-title"
-    assert title["text"] == "Тест"
-    assert meta["tag"] == "DIV"
-    assert meta["class"] == "game-header-meta"
-    assert meta["text"] == "День 1, 08:00"
-    # meta omitted → no meta child
-    assert len(harness_out["headerNoMeta"]["children"]) == 1
-    # Georgia binding: the title is an h2, and the CSS binds Georgia 400 to
-    # .game-shell h1/h2/h3 (the header renders inside .game-shell).
-    css = CSS_PATH.read_text(encoding="utf-8")
-    rule = _css_rule(css, ".game-shell h1, .game-shell h2, .game-shell h3")
-    assert "font-family: Georgia" in rule
-    assert "font-weight: 400" in rule
-
-
-def test_context_panel_semantics(harness_out):
-    p = harness_out["panel"]
-    assert p["tag"] == "SECTION"
-    assert p["class"] == "game-panel"
-    title = p["children"][0]
-    assert title["tag"] == "H3"
-    assert title["class"] == "game-panel-title"
-    assert title["text"] == "Панель"
-    body = p["children"][1]
-    assert body["tag"] == "DIV"
-    assert "game-state-empty" in body["class"].split()
-    assert p["text"] == "Панельтелопусто"
-    # title omitted → no h3 child, body text only
-    nt = harness_out["panelNoTitle"]
-    assert nt["children"] == []
-    assert nt["text"] == "только тело"
-
-
-def test_action_button_semantics(harness_out):
-    b = harness_out["button"]
-    assert b["tag"] == "BUTTON"
-    assert b["class"] == "game-action game-action-primary"
-    assert b["attrs"].get("type") == "button"
-    assert b["attrs"].get("title") == "Подсказка"
-    assert b["hasOnclick"] is True
-    assert b["text"] == "Пойти"
-    # no kind → exactly the base class
-    assert harness_out["buttonPlain"]["class"] == "game-action"
-    # disabled → the attribute is present
-    assert "disabled" in harness_out["buttonDisabled"]["attrs"]
-    # The >= 44px target comes from the stylesheet, not the DOM.
-    css = CSS_PATH.read_text(encoding="utf-8")
-    rule = _css_rule(css, ".game-action")
-    assert "min-height: 44px" in rule
-
-
-def test_action_status_semantics(harness_out):
-    ok = harness_out["statusOk"]
-    assert ok["tag"] == "DIV"
-    assert ok["class"] == "game-status game-status-ok"
-    assert ok["text"] == "Готово"
-    err = harness_out["statusErr"]
-    assert err["class"] == "game-status game-status-err"
-    assert err["text"] == "Ошибка"
-    assert harness_out["statusPlain"]["class"] == "game-status"
-
-
-def test_state_nodes(harness_out):
-    e = harness_out["empty"]
-    assert e["tag"] == "DIV"
-    assert e["class"] == "game-state game-state-empty"
-    assert e["text"] == "Ничего нет"
-    ld = harness_out["loadingDefault"]
-    assert ld["class"] == "game-state game-state-loading"
-    assert ld["text"] == "Загрузка…"
-    assert harness_out["loadingText"]["text"] == "Идёт загрузка"
-    err = harness_out["errorRetry"]
-    assert err["class"] == "game-state game-state-error"
-    assert err["text"].startswith("Сбой")
-    buttons = [c for c in err["children"] if c["tag"] == "BUTTON"]
-    assert len(buttons) == 1
-    assert buttons[0]["text"] == "Повторить"
-    assert "game-action" in buttons[0]["class"].split()
-    assert buttons[0]["hasOnclick"] is True
-    # no retry → no button child
-    assert harness_out["errorNoRetry"]["children"] == []
-    assert harness_out["errorNoRetry"]["text"] == "Сбой"
-
-
-def test_helpers_never_touch_innerhtml(harness_out):
-    # Executed: the DOM stub's innerHTML setter throws — the harness above
-    # would have failed if any helper wrote innerHTML.
-    # Source: the extracted #306 block is textContent-only.
-    block = _game_shell_block(_js())
-    assert "innerHTML" not in block
-    assert "insertAdjacentHTML" not in block
-    assert "document.write" not in block
+    page.js("document.querySelector('#appear-preview-go').click()")
+    release(page, key)
+    wait(page, "!!document.querySelector('.appear-tryon .err-text').textContent")
+    assert payload in page.js("document.querySelector('.appear-tryon .err-text').textContent")
+    assert page.js("!document.querySelector('#not-a-node') && !window.unsafe")
+    assert page.js("!document.querySelector('#appear-preview-go').disabled")
+    assert writes(page) == [["POST", "/visual/preview"]]
