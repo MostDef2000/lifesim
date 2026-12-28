@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.events.labels import TASK_TYPE, label
 
-_DEV_SECRET_FALLBACK = "dev-insecure-secret-change-me"
+_DEV_FALLBACK = "dev-insecure-secret-change-me"
 
 
 def get_secret(settings) -> str:
@@ -36,7 +36,7 @@ def get_secret(settings) -> str:
             f"api.secret_env '{env_name}' not set; refusing to sign sessions "
             "with a dev secret (§security)"
         )
-    return _DEV_SECRET_FALLBACK  # dev fallback (R2/NFR-security; dev/test only)
+    return _DEV_FALLBACK  # dev fallback (R2/NFR-security; dev/test only)
 
 
 def get_oidc_client_secret(settings) -> str:
@@ -280,7 +280,12 @@ def create_app(
     # failures surface as 503 while stale/conflict failures stay 409.
     from fastapi.responses import JSONResponse
 
+    from app.api import command_receipts
     from app.presence.lease import PresenceError
+
+    @app.exception_handler(command_receipts.ReceiptError)
+    async def _receipt_error_handler(_request, exc):
+        return JSONResponse(status_code=exc.status, content={"detail": exc.code})
 
     @app.exception_handler(PresenceError)
     async def _presence_error_handler(_request, exc: PresenceError):
@@ -613,10 +618,12 @@ def create_app(
             CharacterPresenceEvent,
             CharacterPresenceParticipant,
             CharacterProfile,
+            CharacterReturnCheckpoint,
             CharacterTask,
             CharacterTaskAuthority,
             CharacterTrait,
             CharacterWish,
+            CommandReceipt,
             Crime,
             DialogueMessage,
             DialogueSession,
@@ -686,6 +693,10 @@ def create_app(
             CharacterCommandReceipt.owner_id == user.id,
             CharacterCommandReceipt.character_id.in_(cids),
         )).delete(synchronize_session=False)
+        for model in (CommandReceipt, CharacterReturnCheckpoint):
+            session.query(model).filter(or_(
+                model.owner_id == user.id, model.character_id.in_(cids),
+            )).delete(synchronize_session=False)
 
         # #399 PR2: presence rows to remove are those for doomed characters
         # plus any presence row still owned by the doomed user (e.g. a
@@ -986,6 +997,65 @@ def create_app(
         if character.user_id != user.id:
             raise HTTPException(status_code=403, detail="not your character")
         return character
+
+    def _command_key(request, body):
+        return command_receipts.resolve_key(
+            request.headers.get("Idempotency-Key"), body.get("idempotency_key"),
+        )
+
+    def _command_scope(session, user_id, generation, cid):
+        live_user = session.get(User, user_id)
+        if live_user is None or live_user.session_generation != generation:
+            raise HTTPException(401, "invalid or expired token")
+        if live_user.disabled:
+            raise HTTPException(403, "account disabled")
+        return _owned_character(session, live_user, cid)
+
+    def _run_command(request, session, user, character, body, status, mutate):
+        key = _command_key(request, body)
+        user_id, generation, cid = user.id, user.session_generation, character.id
+        route = request.scope["route"].path
+
+        def resolve(db_session):
+            current = _command_scope(db_session, user_id, generation, cid)
+            return current.id, user_id, current.world_id
+
+        def execute(db_session):
+            result = mutate(db_session.get(Character, cid))
+            if isinstance(result, JSONResponse):
+                import json
+
+                return result.status_code, json.loads(result.body)
+            return status, result
+
+        code, result = command_receipts.execute_command(
+            session, method=request.method, route=route, path_params=request.path_params,
+            body=body, idempotency_key=key, resolve=resolve, execute=execute,
+        )
+        return JSONResponse(status_code=code, content=result)
+
+    def _locked_receipt(request, session, character, owner_id, key, body):
+        if character.user_id != owner_id:
+            raise HTTPException(403, "not your character")
+        world_id = state["settings"].world.world_id
+        if character.world_id != world_id:
+            raise HTTPException(404, "character not found")
+        route = request.scope["route"].path
+        scope = {
+            "character_id": character.id, "owner_id": owner_id, "world_id": world_id,
+            "key": key, "payload_hash": command_receipts.intent_hash(
+                method=request.method, route=route, path_params=request.path_params,
+                body=body, world_id=world_id, character_id=character.id,
+            ),
+        }
+        return scope, command_receipts.replay_or_conflict(session, **scope) if key else None
+
+    def _record_locked(request, session, scope, status, result):
+        if scope["key"] and 200 <= status < 300:
+            command_receipts.record_receipt(
+                session, **scope, route=request.scope["route"].path,
+                http_status=status, content=result,
+            )
 
     def _personality_view(session: Session, cid: str) -> dict:
         """Owner-only personality read model (#398 / 031 R10).
@@ -1383,10 +1453,11 @@ def create_app(
 
     class OutfitIn(BaseModel):
         outfit_mode: str
+        idempotency_key: str | None = None
 
     @app.patch("/characters/{cid}/outfit")
     def set_outfit(
-        cid: str, body: OutfitIn,
+        cid: str, body: OutfitIn, request: Request,
         user: User = Depends(current_user), session: Session = Depends(db)
     ):
         """#205: per-character outfit mode (owner-only). The prompt fragment
@@ -1399,11 +1470,14 @@ def create_app(
                 status_code=422,
                 detail="outfit_mode must be auto|casual|formal|nude")
         character = _owned_character(session, user, cid)
-        if character.outfit != body.outfit_mode:
-            character.outfit = body.outfit_mode
-            character.updated_at = _world_now(session)
-            session.commit()
-        return {"id": cid, "outfit_mode": character.outfit or "auto"}
+
+        def mutate(current):
+            if current.outfit != body.outfit_mode:
+                current.outfit = body.outfit_mode
+                current.updated_at = _world_now(session)
+            return {"id": cid, "outfit_mode": current.outfit or "auto"}
+
+        return _run_command(request, session, user, character, body.model_dump(), 200, mutate)
 
     # ---------- Direct actions (R5, §80) ----------
 
@@ -1513,7 +1587,8 @@ def create_app(
 
     @app.post("/actions", status_code=201)
     def post_action(
-        body: ActionIn, user: User = Depends(current_user), session: Session = Depends(db)
+        body: ActionIn, request: Request,
+        user: User = Depends(current_user), session: Session = Depends(db)
     ):
         from app.actions.registry import ACTION_REGISTRY
 
@@ -1531,6 +1606,8 @@ def create_app(
                 body.action_type != "TRAVEL_EXTERNAL":
             raise HTTPException(status_code=422, detail=f"unknown action_type {body.action_type}")
 
+        semantic = body.model_dump()
+        semantic["interrupt"] = body.interrupt is True
         if state["settings"].world.presence_authority_enabled:
             # #399 PR4 A2a: the authoritative player-command adapter. The
             # command must carry the caller's live fencing epoch and a stable
@@ -1545,7 +1622,8 @@ def create_app(
             )
             from app.presence import lease as _lease
 
-            if body.expected_epoch is None or body.idempotency_key is None:
+            key = _command_key(request, semantic)
+            if body.expected_epoch is None or key is None:
                 raise HTTPException(status_code=409, detail="authority_required")
             # Capture the scalars the locked work needs while the read
             # transaction is still live; the request session must be fresh
@@ -1560,7 +1638,7 @@ def create_app(
             # path). Flag OFF never reads the field.
             interrupt = body.interrupt is True
             expected_epoch = body.expected_epoch
-            idempotency_key = body.idempotency_key
+            idempotency_key = body.idempotency_key or key
             session.rollback()
             # Fence check, receipt read, action resolution, receipt write and
             # the authority stamp share ONE ``serialized`` transaction on the
@@ -1608,6 +1686,9 @@ def create_app(
                     )
                 except _lease.PresenceError as exc:
                     raise HTTPException(status_code=exc.status, detail=exc.code)
+                scope, common = _locked_receipt(request, session, live_char, user_id, key, semantic)
+                if common is not None:
+                    return JSONResponse(status_code=common[0], content=common[1])
                 if receipt is not None:
                     if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
                         # #461 review: receipts written before ``interrupt``
@@ -1842,19 +1923,25 @@ def create_app(
                         "task_type": task.task_type,
                         "status": task.status,
                     }
+                _record_locked(request, session, scope, 201, result)
             session.commit()
             return result
 
-        now_ts = _world_now(session)
-        task, reject_reason = _validated_enqueue(
-            session, character, body.action_type, body.params, now_ts)
-        if reject_reason is not None:
-            raise HTTPException(
-                status_code=422, detail=f"action not possible: {reject_reason}")
-        if task is None:
-            raise HTTPException(status_code=409, detail="character already has an active task")
-        session.commit()
-        return {"task_id": task.id, "task_type": task.task_type, "status": task.status}
+        def mutate(current):
+            if current.control_mode == "AUTONOMOUS":
+                raise HTTPException(
+                    409, "character is AUTONOMOUS; switch to GUIDED or DIRECT first (§61)",
+                )
+            task, reject_reason = _validated_enqueue(
+                session, current, body.action_type, body.params, _world_now(session),
+            )
+            if reject_reason is not None:
+                raise HTTPException(422, f"action not possible: {reject_reason}")
+            if task is None:
+                raise HTTPException(409, "character already has an active task")
+            return {"task_id": task.id, "task_type": task.task_type, "status": task.status}
+
+        return _run_command(request, session, user, character, semantic, 201, mutate)
 
     @app.get("/actions/{task_id}")
     def get_action(
@@ -1957,92 +2044,54 @@ def create_app(
             session.commit()
             return result
 
-        @app.post("/characters/{cid}/wishes/{wid}/accept")
-        def accept_wish_route(
-            cid: str, wid: int, body: WishCommandIn,
-            user: User = Depends(current_user), session: Session = Depends(db),
-        ):
-            """Exactly-once owner acceptance; outcome keys wish_id/status/task_id."""
-            from app.actions.lifecycle import accept_wish
+        def _wish_command(request, session, user, cid, wid, body, *, accept):
+            from app.actions import arbiter
+            from app.actions.lifecycle import accept_wish, defer_wish
             from app.presence import lease as _lease
 
-            character = _owned_character(session, user, cid)
-            if body.authority_epoch is None or body.idempotency_key is None:
+            _owned_character(session, user, cid)
+            semantic = {"context_revision": body.context_revision} if accept else {}
+            key = _command_key(request, body.model_dump())
+            if body.authority_epoch is None or key is None:
                 raise HTTPException(status_code=409, detail="authority_required")
-            user_id = user.id
-            char_id = character.id
+            user_id, generation = user.id, user.session_generation
+            legacy_key = body.idempotency_key or key
             session.rollback()
             with _lease.serialized(session):
-                live_user = session.get(User, user_id)
-                if live_user is None:
-                    raise HTTPException(status_code=401, detail="user not found")
-                if live_user.disabled:
-                    raise HTTPException(status_code=403, detail="account disabled")
-                live_char = session.get(Character, char_id)
-                if live_char is None:
-                    raise HTTPException(status_code=404, detail="character not found")
-                if live_char.user_id != user_id:
-                    raise HTTPException(status_code=403, detail="not your character")
-                try:
-                    result = accept_wish(
-                        session,
-                        settings.world.world_id,
-                        live_char,
-                        wid,
-                        _world_now(session),
-                        settings,
-                        authority_epoch=body.authority_epoch,
-                        session_generation=live_user.session_generation,
-                        idempotency_key=body.idempotency_key,
-                        context_revision=body.context_revision,
-                    )
-                except _lease.PresenceError as exc:
-                    raise HTTPException(status_code=exc.status, detail=exc.code)
+                character = _command_scope(session, user_id, generation, cid)
+                now = arbiter.utc_now(None)
+                # Check live fencing even when a transport receipt already exists.
+                _lease.get_receipt(
+                    session, character_id=cid, owner_id=user_id,
+                    session_generation=generation, authority_epoch=body.authority_epoch,
+                    idempotency_key=legacy_key, now_utc=now,
+                )
+                scope, common = _locked_receipt(request, session, character, user_id, key, semantic)
+                if common is not None:
+                    return JSONResponse(status_code=common[0], content=common[1])
+                operation = accept_wish if accept else defer_wish
+                result = operation(
+                    session, character.world_id, character, wid, _world_now(session), settings,
+                    authority_epoch=body.authority_epoch, session_generation=generation,
+                    idempotency_key=legacy_key, now_utc=now, **semantic,
+                )
+                _record_locked(request, session, scope, 200, result)
             session.commit()
             return result
+
+        @app.post("/characters/{cid}/wishes/{wid}/accept")
+        def accept_wish_route(
+            cid: str, wid: int, body: WishCommandIn, request: Request,
+            user: User = Depends(current_user), session: Session = Depends(db),
+        ):
+            return _wish_command(request, session, user, cid, wid, body, accept=True)
 
         @app.post("/characters/{cid}/wishes/{wid}/defer")
         def defer_wish_route(
-            cid: str, wid: int, body: WishCommandIn,
+            cid: str, wid: int, body: WishCommandIn, request: Request,
             user: User = Depends(current_user), session: Session = Depends(db),
         ):
-            """Exactly-once owner deferral; outcome keys wish_id/status/task_id."""
-            from app.actions.lifecycle import defer_wish
-            from app.presence import lease as _lease
-
-            character = _owned_character(session, user, cid)
-            if body.authority_epoch is None or body.idempotency_key is None:
-                raise HTTPException(status_code=409, detail="authority_required")
-            user_id = user.id
-            char_id = character.id
-            session.rollback()
-            with _lease.serialized(session):
-                live_user = session.get(User, user_id)
-                if live_user is None:
-                    raise HTTPException(status_code=401, detail="user not found")
-                if live_user.disabled:
-                    raise HTTPException(status_code=403, detail="account disabled")
-                live_char = session.get(Character, char_id)
-                if live_char is None:
-                    raise HTTPException(status_code=404, detail="character not found")
-                if live_char.user_id != user_id:
-                    raise HTTPException(status_code=403, detail="not your character")
-                try:
-                    result = defer_wish(
-                        session,
-                        settings.world.world_id,
-                        live_char,
-                        wid,
-                        _world_now(session),
-                        settings,
-                        authority_epoch=body.authority_epoch,
-                        session_generation=live_user.session_generation,
-                        idempotency_key=body.idempotency_key,
-                    )
-                except _lease.PresenceError as exc:
-                    raise HTTPException(status_code=exc.status, detail=exc.code)
-            session.commit()
-            return result
+            return _wish_command(request, session, user, cid, wid, body, accept=False)
 
     # ---------- #82 (A3): free-text destination → authoritative MOVE ----------
 
@@ -2056,7 +2105,7 @@ def create_app(
 
     @app.post("/travel/plan", status_code=201)
     def travel_plan(
-        body: TravelPlanIn,
+        body: TravelPlanIn, request: Request,
         user: User = Depends(current_user),
         session: Session = Depends(db),
     ):
@@ -2090,6 +2139,7 @@ def create_app(
                 detail="character is AUTONOMOUS; switch to GUIDED or DIRECT first (§61)",
             )
 
+        semantic = {"text": text, "idempotency_key": body.idempotency_key}
         if state["settings"].world.presence_authority_enabled:
             # #399 PR4 A2b-1: the authoritative player-command adapter — the
             # SAME fence+receipt contract as POST /actions (A2a). The stable
@@ -2100,7 +2150,8 @@ def create_app(
             from app.db.models import CharacterPresence, CharacterTask
             from app.presence import lease as _lease
 
-            if body.expected_epoch is None or body.idempotency_key is None:
+            key = _command_key(request, semantic)
+            if body.expected_epoch is None or key is None:
                 raise HTTPException(status_code=409, detail="authority_required")
             # Capture the scalars the locked work needs while the read
             # transaction is still live; the request session must be fresh
@@ -2109,7 +2160,7 @@ def create_app(
             user_id = user.id
             char_id = character.id
             expected_epoch = body.expected_epoch
-            idempotency_key = body.idempotency_key
+            idempotency_key = body.idempotency_key or key
             session.rollback()
             # Fence check, receipt read, destination grounding, MOVE
             # validation, receipt write and the authority stamp share ONE
@@ -2156,6 +2207,9 @@ def create_app(
                     )
                 except _lease.PresenceError as exc:
                     raise HTTPException(status_code=exc.status, detail=exc.code)
+                scope, common = _locked_receipt(request, session, live_char, user_id, key, semantic)
+                if common is not None:
+                    return JSONResponse(status_code=common[0], content=common[1])
                 if receipt is not None:
                     if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
                         raise HTTPException(
@@ -2233,37 +2287,38 @@ def create_app(
                         "task_id": task.id, "task_type": task.task_type,
                         "status": task.status,
                     }
+                _record_locked(request, session, scope, 201, result)
             session.commit()
             return result
 
-        resolved = ground_destination(
-            session, character.world_id, state["settings"], text)
-        if isinstance(resolved, dict):
-            # {"detail": ...} | {"detail": ..., "options": [...]} — no mutation.
-            return JSONResponse(status_code=422, content=resolved)
+        def mutate(current):
+            if current.control_mode == "AUTONOMOUS":
+                raise HTTPException(
+                    409, "character is AUTONOMOUS; switch to GUIDED or DIRECT first (§61)",
+                )
+            resolved = ground_destination(session, current.world_id, state["settings"], text)
+            if isinstance(resolved, dict):
+                return JSONResponse(status_code=422, content=resolved)
+            now_ts = _world_now(session)
+            ok, reason, _, vparams = validate(
+                session, current.world_id, current, "MOVE", now_ts,
+                state["settings"], params={"location_id": resolved.id},
+            )
+            if not ok:
+                return JSONResponse(status_code=422, content={"detail": reason})
+            task = enqueue_task(
+                session, current.world_id, current, "MOVE", "player",
+                {**vparams}, now_ts, state["settings"],
+            )
+            if task is None:
+                raise HTTPException(409, "character already has an active task")
+            return {
+                "location_id": resolved.id, "name": resolved.name,
+                "travel_minutes": vparams.get("total_minutes"),
+                "task_id": task.id, "task_type": task.task_type, "status": task.status,
+            }
 
-        now_ts = _world_now(session)
-        ok, reason, _needs_move, vparams = validate(
-            session, character.world_id, character, "MOVE", now_ts,
-            state["settings"], params={"location_id": resolved.id},
-        )
-        if not ok:
-            return JSONResponse(status_code=422, content={"detail": reason})
-
-        task = enqueue_task(
-            session, character.world_id, character, "MOVE", "player",
-            {**vparams}, now_ts, state["settings"],
-        )
-        if task is None:
-            raise HTTPException(
-                status_code=409, detail="character already has an active task")
-        session.commit()
-        return {
-            "location_id": resolved.id, "name": resolved.name,
-            "travel_minutes": vparams.get("total_minutes"),
-            "task_id": task.id, "task_type": task.task_type,
-            "status": task.status,
-        }
+        return _run_command(request, session, user, character, semantic, 201, mutate)
 
     # ---------- #87 (A5): free-text scene action ----------
 
@@ -2521,7 +2576,8 @@ def create_app(
 
     @app.post("/scene/act")
     def scene_act(
-        body: SceneActIn, user: User = Depends(current_user), session: Session = Depends(db)
+        body: SceneActIn, request: Request,
+        user: User = Depends(current_user), session: Session = Depends(db)
     ):
         """#87 (A5): free-text scene action → interpret → validate → commit.
 
@@ -2552,6 +2608,8 @@ def create_app(
         )
 
         text = (body.text or "").strip()
+        semantic = {"text": text, "idempotency_key": body.idempotency_key}
+        key = _command_key(request, semantic)
         intent = interpret_scene_action(text)
         if intent is None:
             # Interpreter could not classify: explanation + catalog, no
@@ -2582,7 +2640,7 @@ def create_app(
             from app.db.models import CharacterPresence, CharacterTask
             from app.presence import lease as _lease
 
-            if body.expected_epoch is None or body.idempotency_key is None:
+            if body.expected_epoch is None or key is None:
                 raise HTTPException(status_code=409, detail="authority_required")
             # Capture the scalars the locked work needs while the read
             # transaction is still live; the request session must be fresh
@@ -2591,7 +2649,7 @@ def create_app(
             user_id = user.id
             char_id = character.id
             expected_epoch = body.expected_epoch
-            idempotency_key = body.idempotency_key
+            idempotency_key = body.idempotency_key or key
             session.rollback()
             # Fence check, receipt read, intent resolution, receipt write and
             # the authority stamp share ONE ``serialized`` transaction on the
@@ -2637,6 +2695,9 @@ def create_app(
                     )
                 except _lease.PresenceError as exc:
                     raise HTTPException(status_code=exc.status, detail=exc.code)
+                scope, common = _locked_receipt(request, session, live_char, user_id, key, semantic)
+                if common is not None:
+                    return JSONResponse(status_code=common[0], content=common[1])
                 if receipt is not None:
                     if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
                         raise HTTPException(
@@ -2709,19 +2770,25 @@ def create_app(
                         except _lease.PresenceError as exc:
                             raise HTTPException(
                                 status_code=exc.status, detail=exc.code)
+                if result_status == 201:
+                    _record_locked(request, session, scope, result_status, result_content)
             session.commit()
             if isinstance(result_content, JSONResponse):
                 return result_content
             return JSONResponse(
                 status_code=result_status, content=result_content)
 
-        # Flag OFF: the legacy path, byte-for-byte unchanged.
-        status_code, content, _task_id, _wear_outcome = _scene_act_resolve(
-            session, character, intent)
-        session.commit()
-        if isinstance(content, JSONResponse):
-            return content
-        return JSONResponse(status_code=status_code, content=content)
+        def mutate(current):
+            if current.control_mode == "AUTONOMOUS":
+                raise HTTPException(
+                    409, "character is AUTONOMOUS; switch to GUIDED or DIRECT first (§61)",
+                )
+            status, content, _, _ = _scene_act_resolve(session, current, intent)
+            return content if isinstance(content, JSONResponse) else JSONResponse(
+                status_code=status, content=content,
+            )
+
+        return _run_command(request, session, user, character, semantic, 200, mutate)
 
     # ---------- Goals (R6, §62) ----------
 
@@ -3693,6 +3760,7 @@ def create_app(
 
     class DialogueStartIn(BaseModel):
         npc_id: str
+        idempotency_key: str | None = None
 
     class DialogueMessageIn(BaseModel):
         content: str
@@ -3716,40 +3784,35 @@ def create_app(
 
     @app.post("/dialogue/start", status_code=201)
     def dialogue_start(
-        body: DialogueStartIn,
+        body: DialogueStartIn, request: Request,
         user: User = Depends(current_user), session: Session = Depends(db),
     ):
-        from app.db.models import Character as _C
         from app.db.models import DialogueSession
 
         character = _owned_character_by_user(session, user)
-        npc = (
-            session.query(_C)
-            .filter_by(world_id=character.world_id, id=body.npc_id)
-            .first()
-        )
-        if npc is None:
-            raise HTTPException(status_code=404, detail="npc not found")
-        if not npc.alive:
-            raise HTTPException(status_code=422, detail="npc is not alive")
-        if npc.user_id is not None:
-            raise HTTPException(status_code=422, detail="cannot chat with a player character")
 
-        sid = f"dlg_{user.id}_{npc.id}_{_world_now(session)}"
-        row = DialogueSession(
-            id=sid,
-            world_id=character.world_id,
-            user_id=user.id,
-            character_id=character.id,
-            npc_id=npc.id,
-            location_id=character.location_id,
-            started_at=_world_now(session),
-            ended_at=None,
-            context={},
-        )
-        session.add(row)
-        session.commit()
-        return {"session_id": sid, "npc_id": npc.id, "character_id": character.id}
+        def mutate(current):
+            if not current.alive:
+                raise HTTPException(422, "you do not own a living character")
+            npc = session.query(Character).filter_by(
+                world_id=current.world_id, id=body.npc_id,
+            ).first()
+            if npc is None:
+                raise HTTPException(404, "npc not found")
+            if not npc.alive:
+                raise HTTPException(422, "npc is not alive")
+            if npc.user_id is not None:
+                raise HTTPException(422, "cannot chat with a player character")
+            now = _world_now(session)
+            sid = f"dlg_{current.user_id}_{npc.id}_{now}"
+            session.add(DialogueSession(
+                id=sid, world_id=current.world_id, user_id=current.user_id,
+                character_id=current.id, npc_id=npc.id, location_id=current.location_id,
+                started_at=now, ended_at=None, context={},
+            ))
+            return {"session_id": sid, "npc_id": npc.id, "character_id": current.id}
+
+        return _run_command(request, session, user, character, body.model_dump(), 201, mutate)
 
     def _owned_character_by_user(session: Session, user: User) -> Character:
         character = (
@@ -3765,7 +3828,7 @@ def create_app(
         return character
 
     def _dialogue_message_fenced(
-        session: Session, user: User, session_id: str, body: DialogueMessageIn,
+        request: Request, session: Session, user: User, session_id: str, body: DialogueMessageIn,
     ):
         """#399 PR4 A2b-2c (C11): flag-ON dialogue external-call fence.
 
@@ -3800,14 +3863,16 @@ def create_app(
         from app.presence import lease as _lease
 
         expected_epoch = body.expected_epoch
-        idempotency_key = body.idempotency_key
-        if expected_epoch is None or idempotency_key is None:
+        key = _command_key(request, body.model_dump())
+        idempotency_key = body.idempotency_key or key
+        if expected_epoch is None or key is None:
             raise HTTPException(status_code=409, detail="authority_required")
         try:
             expected_epoch = int(expected_epoch)
         except (TypeError, ValueError):
             raise HTTPException(status_code=422, detail="bad_expected_epoch")
         content = body.content or ""
+        semantic = {"content": content}
         error = safety_check(content)
         if error:
             raise HTTPException(status_code=422, detail=error)
@@ -3815,7 +3880,7 @@ def create_app(
         # transaction is still live; the request session must be fresh (no
         # active transaction) to take the write lock, so it is rolled back
         # and reused for the serialized transactions.
-        user_id = user.id
+        user_id, generation = user.id, user.session_generation
         session.rollback()
         receipt_payload = {
             "route": "dialogue_message",
@@ -3826,7 +3891,7 @@ def create_app(
         replayed = None
         with _lease.serialized(session):
             live_user = session.get(User, user_id, populate_existing=True)
-            if live_user is None:
+            if live_user is None or live_user.session_generation != generation:
                 raise HTTPException(status_code=401, detail="user not found")
             if live_user.disabled:
                 raise HTTPException(status_code=403, detail="account disabled")
@@ -3840,6 +3905,9 @@ def create_app(
                 raise HTTPException(
                     status_code=404, detail="dialogue session not found")
             char_id = row.character_id
+            live_char = _owned_character(session, live_user, char_id)
+            if row.world_id != live_char.world_id:
+                raise HTTPException(404, "dialogue session not found")
             # Fence: the caller's epoch must match the LIVE lease epoch.
             presence_row = session.get(
                 CharacterPresence, char_id, populate_existing=True)
@@ -3860,6 +3928,9 @@ def create_app(
                 )
             except _lease.PresenceError as exc:
                 raise HTTPException(status_code=exc.status, detail=exc.code)
+            scope, common = _locked_receipt(request, session, live_char, user_id, key, semantic)
+            if common is not None:
+                return JSONResponse(status_code=common[0], content=common[1])
             if receipt is not None:
                 if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
                     raise HTTPException(
@@ -3870,6 +3941,8 @@ def create_app(
                     raise HTTPException(
                         status_code=409, detail="command_rejected")
                 replayed = outcome
+                _record_locked(request, session, scope, 200, replayed)
+                session.commit()
         session.rollback()
         if replayed is not None:
             return replayed
@@ -3914,14 +3987,18 @@ def create_app(
         result = None
         with _lease.serialized(session):
             live_user = session.get(User, user_id, populate_existing=True)
-            if live_user is None:
+            if live_user is None or live_user.session_generation != generation:
                 raise HTTPException(status_code=401, detail="user not found")
             if live_user.disabled:
                 raise HTTPException(status_code=403, detail="account disabled")
             session_generation = live_user.session_generation
             locked_row = session.get(
                 DialogueSession, session_id, populate_existing=True)
-            if locked_row is None or locked_row.user_id != user_id:
+            if (
+                locked_row is None or locked_row.user_id != user_id
+                or locked_row.character_id != char_id
+                or locked_row.world_id != state["settings"].world.world_id
+            ):
                 raise HTTPException(
                     status_code=404, detail="dialogue session not found")
             locked_char = session.get(
@@ -3957,6 +4034,9 @@ def create_app(
                 )
             except _lease.PresenceError as exc:
                 raise HTTPException(status_code=exc.status, detail=exc.code)
+            scope, common = _locked_receipt(request, session, locked_char, user_id, key, semantic)
+            if common is not None:
+                return JSONResponse(status_code=common[0], content=common[1])
             if receipt is not None:
                 # A concurrent duplicate committed while this provider call
                 # was pending: replay it and commit NO second exchange.
@@ -4012,45 +4092,68 @@ def create_app(
                     )
                 except _lease.PresenceError as exc:
                     raise HTTPException(status_code=exc.status, detail=exc.code)
+            _record_locked(request, session, scope, 200, result)
         session.commit()
         return result
 
     @app.post("/dialogue/{session_id}/message")
     def dialogue_message(
-        session_id: str, body: DialogueMessageIn,
+        session_id: str, body: DialogueMessageIn, request: Request,
         user: User = Depends(current_user), session: Session = Depends(db),
     ):
         if state["settings"].world.presence_authority_enabled:
-            return _dialogue_message_fenced(session, user, session_id, body)
+            return _dialogue_message_fenced(request, session, user, session_id, body)
         from app.api.dialogue import (
+            apply_dialogue_encounter,
             build_context,
             fallback_reply,
             llm_reply,
             safety_check,
             suggested_responses,
         )
-        from app.db.models import Character as _C
-        from app.db.models import DialogueMessage
+        from app.db.models import DialogueMessage, DialogueSession
 
-        row = _dialogue_session_owned(session, user, session_id)
+        key = _command_key(request, body.model_dump())
         content = body.content or ""
         error = safety_check(content)
         if error:
             raise HTTPException(status_code=422, detail=error)
 
-        user_char = session.get(_C, row.character_id)
-        npc = session.get(_C, row.npc_id)
-        if npc is None or not npc.alive or user_char is None or not user_char.alive:
-            raise HTTPException(status_code=422, detail="dialogue participants must be alive")
+        initial = _dialogue_session_owned(session, user, session_id)
+        user_id, generation, cid, npc_id = (
+            user.id, user.session_generation, initial.character_id, initial.npc_id,
+        )
 
-        now_ts = _world_now(session)
-        session.add(DialogueMessage(
-            session_id=row.id, sender="user", content=content,
-            # #196: provenance is recorded per row at insert time.
-            source="user", game_timestamp=now_ts,
-        ))
-        session.flush()
+        def validate():
+            row = session.get(DialogueSession, session_id)
+            user_char = _command_scope(session, user_id, generation, cid)
+            if row is None or (
+                row.user_id, row.character_id, row.npc_id, row.world_id
+            ) != (user_id, cid, npc_id, user_char.world_id):
+                raise HTTPException(404, "dialogue session not found")
+            return row, user_char
 
+        def participants_alive(user_char):
+            npc = session.get(Character, npc_id)
+            if (
+                npc is None or npc.world_id != user_char.world_id
+                or not npc.alive or not user_char.alive
+            ):
+                raise HTTPException(422, "dialogue participants must be alive")
+            return npc
+
+        semantic = {"content": content}
+        session.rollback()
+        with command_receipts.writer_txn(session):
+            row, user_char = validate()
+            _, common = _locked_receipt(request, session, user_char, user_id, key, semantic)
+            if common is not None:
+                return JSONResponse(status_code=common[0], content=common[1])
+            participants_alive(user_char)
+        session.rollback()
+
+        row, user_char = validate()
+        npc = participants_alive(user_char)
         context = build_context(session, row.world_id, user_char, npc)
         history = [
             {"sender": m.sender, "content": m.content}
@@ -4059,70 +4162,50 @@ def create_app(
             .order_by(DialogueMessage.id)
             .all()
         ]
-        reply = llm_reply(session, state["settings"], row.world_id, row, history, context, content)
+        history.append({"sender": "user", "content": content})
+        world_id, player_name = row.world_id, user_char.first_name
+        session.expunge(row)
+        session.rollback()
+        reply = llm_reply(session, state["settings"], world_id, row, history, context, content)
         if reply is None:
             source = "fallback"
-            player_name = user_char.first_name
             reply = fallback_reply(context, player_name)
         else:
             source = "llm"
         suggestions = suggested_responses(context)
 
-        # #183: encounter-based affection — one relationship delta per
-        # cooldown window per pair, the shared SOCIALIZE rule
-        # (app.social.affection), affection-only. Runs AFTER the reply
-        # source is resolved (LLM and fallback get identical behavior —
-        # parity by construction) and BEFORE the single commit below, so
-        # journal + effect + events land atomically. #195: when the delta
-        # CREATES the canonical Relationship row, the hook also emits
-        # exactly one RELATIONSHIP_FORMED WorldEvent and returns its
-        # payload as the second tuple element. #195 slice 2: the hook
-        # returns a 3-tuple — the third element is the RELATIONSHIP_CHANGED
-        # payload when the encounter moved a PRE-EXISTING row across a
-        # band boundary (actual before/after bands differ; creation emits
-        # FORMED only — the documented asymmetry vs SOCIALIZE), else None.
-        # dialogue/start deliberately does NOT apply the effect: an
-        # encounter is a message exchange, not a session start.
-        from app.api.dialogue import apply_dialogue_encounter
-        relationship_effect, relationship_formed, relationship_band_changed = (
-            apply_dialogue_encounter(
-                session, row.world_id, row, now_ts, state["settings"]
-            )
-        )
+        def resolve(_):
+            _, current = validate()
+            return cid, user_id, current.world_id
 
-        session.add(DialogueMessage(
-            session_id=row.id, sender="npc", content=reply,
-            suggested_responses=suggestions,
-            # #196: the resolved 'llm'/'fallback' lands on the row —
-            # history reads it back per row (GET /dialogue/{sid}).
-            source=source, game_timestamp=now_ts,
-        ))
-        session.commit()
-        return {
-            "npc_reply": reply,
-            "suggested_responses": suggestions,
-            "session_id": row.id,
-            # #88 (A6): which path produced the reply — UI surfaces
-            # «LLM недоступен, отвечает fallback» from this flag.
-            "source": source,
-            # #183: encounter affection outcome (backward-compatible
-            # addition): {"applied": true, "affection_delta": …,
-            # "affection_after": …} or {"applied": false} — the cooldown
-            # window had a prior exchange of this pair.
-            "relationship_effect": relationship_effect,
-            # #195: relationship milestone (additive, ALWAYS present) —
-            # the RELATIONSHIP_FORMED event payload {"target_id",
-            # "affection_delta" (RULE), "affection_after"} when this
-            # encounter created the canonical Relationship row, else null.
-            "relationship_formed": relationship_formed,
-            # #195 slice 2: band-crossing milestone (additive, ALWAYS
-            # present) — the RELATIONSHIP_CHANGED event payload {"band",
-            # "affection_before", "affection_after"} when this encounter
-            # moved a PRE-EXISTING row across a band boundary, else null
-            # (creation/cooldown/no-crossing → null; nothing inside
-            # relationship_effect changes).
-            "relationship_band_changed": relationship_band_changed,
-        }
+        def execute(_):
+            current_row, current = validate()
+            participants_alive(current)
+            now_ts = _world_now(session)
+            session.add(DialogueMessage(
+                session_id=session_id, sender="user", content=content,
+                source="user", game_timestamp=now_ts,
+            ))
+            session.flush()
+            effect, formed, changed = apply_dialogue_encounter(
+                session, current_row.world_id, current_row, now_ts, state["settings"],
+            )
+            session.add(DialogueMessage(
+                session_id=session_id, sender="npc", content=reply,
+                suggested_responses=suggestions, source=source, game_timestamp=now_ts,
+            ))
+            return 200, {
+                "npc_reply": reply, "suggested_responses": suggestions, "session_id": session_id,
+                "source": source, "relationship_effect": effect, "relationship_formed": formed,
+                "relationship_band_changed": changed,
+            }
+
+        status, result = command_receipts.execute_command(
+            session, method=request.method, route=request.scope["route"].path,
+            path_params=request.path_params, body=semantic, idempotency_key=key,
+            resolve=resolve, execute=execute,
+        )
+        return JSONResponse(status_code=status, content=result)
 
     @app.get("/dialogue/{session_id}")
     def dialogue_get(
@@ -4160,6 +4243,13 @@ def create_app(
     app.state.session_factory = session_factory
     app.state.current_user = current_user
     app.state.db = db
+    from app.api.return_routes import register_return_routes
+    from app.presence import return_summary
+
+    register_return_routes(
+        app, _command_scope, return_summary.relevance_filter,
+        return_summary.render_qualifying_events,
+    )
     # #472 PR-3B: observation routes treat a missing consumer as unavailable
     # (503); the lifespan assigns the live consumer when started.
     app.state.observation_consumer = None
@@ -4495,7 +4585,7 @@ def create_app(
 
     # Issue #309: OIDC SSO (Authentik) — local register/login are gone. The
     # provider client secret is resolved HERE, at API construction, with the
-    # same fail-closed pattern as get_secret: api.require_secret=true (pinned
+    # same fail-closed pattern as get_secret — api.require_secret=true (pinned
     # by production.yaml) raises at boot when the env var is missing;
     # dev/test fall back to an empty secret and the exchange fails at
     # request time. With the API enabled there is no local login to fall
@@ -4659,7 +4749,7 @@ def create_app(
 
     @app.post("/market/offers")
     def market_create_offer(
-        payload: dict = None, session: Session = Depends(db),
+        request: Request, payload: dict = None, session: Session = Depends(db),
         user: User = Depends(current_user),
     ):
         """012 (§74, R6): list an owned item for sale."""
@@ -4673,15 +4763,23 @@ def create_app(
         if char is None:
             raise HTTPException(status_code=409, detail="no character")
         try:
-            offer = list_object(
-                session, state["settings"].world.world_id,
-                _world_now(session), char,
-                int(data.get("object_id", 0)), int(data.get("price", 0)),
-            )
-        except MarketError as exc:
-            raise HTTPException(status_code=exc.status, detail=exc.code)
-        session.commit()
-        return {"offer_id": offer.id, "status": offer.status}
+            object_id, price = int(data.get("object_id", 0)), int(data.get("price", 0))
+        except (TypeError, ValueError):
+            raise HTTPException(422, "invalid market offer")
+        semantic = {
+            "object_id": object_id, "price": price, "idempotency_key": data.get("idempotency_key"),
+        }
+
+        def mutate(current):
+            try:
+                offer = list_object(
+                    session, current.world_id, _world_now(session), current, object_id, price,
+                )
+            except MarketError as exc:
+                raise HTTPException(exc.status, exc.code)
+            return {"offer_id": offer.id, "status": offer.status}
+
+        return _run_command(request, session, user, char, semantic, 200, mutate)
 
     @app.get("/market/offers")
     def market_list_offers(
@@ -4761,7 +4859,7 @@ def create_app(
 
     @app.post("/market/offers/{offer_id}/buy")
     def market_buy(
-        offer_id: int, payload: dict = None, session: Session = Depends(db),
+        offer_id: int, request: Request, payload: dict = None, session: Session = Depends(db),
         user: User = Depends(current_user),
     ):
         """012 (§74, R2-R3): buy — ledger + ownership, atomic.
@@ -4785,13 +4883,15 @@ def create_app(
         if char is None:
             raise HTTPException(status_code=409, detail="no character")
 
+        semantic = {"idempotency_key": data.get("idempotency_key")}
         if state["settings"].world.presence_authority_enabled:
             from app.actions import arbiter
             from app.db.models import CharacterPresence, MarketOffer
             from app.presence import lease as _lease
 
             expected_epoch = data.get("expected_epoch")
-            idempotency_key = data.get("idempotency_key")
+            key = _command_key(request, semantic)
+            idempotency_key = data.get("idempotency_key") or key
             if expected_epoch is None or idempotency_key is None:
                 raise HTTPException(status_code=409, detail="authority_required")
             try:
@@ -4852,6 +4952,11 @@ def create_app(
                     )
                 except _lease.PresenceError as exc:
                     raise HTTPException(status_code=exc.status, detail=exc.code)
+                scope, common = _locked_receipt(
+                    request, session, locked_char, user_id, key, semantic,
+                )
+                if common is not None:
+                    return JSONResponse(status_code=common[0], content=common[1])
                 if receipt is not None:
                     if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
                         raise HTTPException(
@@ -4899,24 +5004,22 @@ def create_app(
                     except _lease.PresenceError as exc:
                         raise HTTPException(status_code=exc.status, detail=exc.code)
                     result = {"offer_id": offer.id, "status": offer.status}
+                _record_locked(request, session, scope, 200, result)
             session.commit()
             return result
 
-        # Flag OFF: the legacy path, byte-for-byte unchanged.
-        try:
-            offer = buy_offer(
-                session, state["settings"].world.world_id,
-                _world_now(session), char, offer_id,
-            )
-        except MarketError as exc:
-            session.rollback()
-            raise HTTPException(status_code=exc.status, detail=exc.code)
-        session.commit()
-        return {"offer_id": offer.id, "status": offer.status}
+        def mutate(current):
+            try:
+                offer = buy_offer(session, current.world_id, _world_now(session), current, offer_id)
+            except MarketError as exc:
+                raise HTTPException(exc.status, exc.code)
+            return {"offer_id": offer.id, "status": offer.status}
+
+        return _run_command(request, session, user, char, semantic, 200, mutate)
 
     @app.post("/market/offers/{offer_id}/cancel")
     def market_cancel(
-        offer_id: int, session: Session = Depends(db),
+        offer_id: int, request: Request, payload: dict = None, session: Session = Depends(db),
         user: User = Depends(current_user),
     ):
         """012 (AE3): cancel — seller only."""
@@ -4928,19 +5031,19 @@ def create_app(
         ).first()
         if char is None:
             raise HTTPException(status_code=409, detail="no character")
-        try:
-            cancel_offer(
-                session, state["settings"].world.world_id,
-                _world_now(session), char, offer_id,
-            )
-        except MarketError as exc:
-            raise HTTPException(status_code=exc.status, detail=exc.code)
-        session.commit()
-        return {"ok": True}
+        def mutate(current):
+            try:
+                cancel_offer(session, current.world_id, _world_now(session), current, offer_id)
+            except MarketError as exc:
+                raise HTTPException(exc.status, exc.code)
+            return {"ok": True}
+
+        semantic = {"idempotency_key": (payload or {}).get("idempotency_key")}
+        return _run_command(request, session, user, char, semantic, 200, mutate)
 
     @app.post("/build")
     def build_construct(
-        payload: dict = None, session: Session = Depends(db),
+        request: Request, payload: dict = None, session: Session = Depends(db),
         user: User = Depends(current_user),
     ):
         """012 (§75, R4): enqueue a CONSTRUCT task for the character."""
@@ -4974,7 +5077,9 @@ def create_app(
         # outcome after creation. Flag OFF is the legacy path untouched.
         authority_on = arbiter.flag_enabled(state["settings"])
         expected_epoch = data.get("expected_epoch", data.get("authority_epoch"))
-        idempotency_key = data.get("idempotency_key")
+        semantic = {"object_type": object_type, "idempotency_key": data.get("idempotency_key")}
+        key = _command_key(request, semantic)
+        idempotency_key = data.get("idempotency_key") or key
         # The route's single CharacterTask constructor (the writer inventory
         # pins exactly one per writer). Under the flag the in-memory row is
         # persisted only inside the serialized transaction below, so the
@@ -4990,23 +5095,19 @@ def create_app(
             ends_at=now + days * 1440,
         )
         if not authority_on:
-            # Wave-5 #405: the one-active-task rule is enforced on /actions
-            # via _validated_enqueue; /build must arbitrate the same BUSY
-            # state instead of letting a CONSTRUCT task stack on top of an
-            # active one. Same detail string so the client maps the busy
-            # caption (app.js:actionSubmitErrorText).
-            active_task = session.query(CharacterTask).filter_by(
-                character_id=char.id, status="active"
-            ).first()
-            if active_task is not None:
-                raise HTTPException(
-                    status_code=409,
-                    detail="character already has an active task",
-                )
-            session.add(task)
-            session.commit()
-            return {"task_id": task.id, "object_type": object_type,
-                    "ends_at": task.ends_at}
+            def mutate(current):
+                active_task = session.query(CharacterTask).filter_by(
+                    character_id=current.id, status="active",
+                ).first()
+                if active_task is not None:
+                    raise HTTPException(409, "character already has an active task")
+                task.created_at = _world_now(session)
+                task.ends_at = task.created_at + days * 1440
+                session.add(task)
+                session.flush()
+                return {"task_id": task.id, "object_type": object_type, "ends_at": task.ends_at}
+
+            return _run_command(request, session, user, char, semantic, 200, mutate)
 
         if expected_epoch is None or idempotency_key is None:
             raise HTTPException(status_code=409, detail="authority_required")
@@ -5062,6 +5163,9 @@ def create_app(
                 )
             except _lease.PresenceError as exc:
                 raise HTTPException(status_code=exc.status, detail=exc.code)
+            scope, common = _locked_receipt(request, session, locked_char, user_id, key, semantic)
+            if common is not None:
+                return JSONResponse(status_code=common[0], content=common[1])
             if receipt is not None:
                 if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
                     raise HTTPException(
@@ -5094,6 +5198,8 @@ def create_app(
                         status_code=409,
                         detail="character already has an active task",
                     )
+                task.created_at = _world_now(session)
+                task.ends_at = task.created_at + days * 1440
                 session.add(task)
                 session.flush()
                 try:
@@ -5127,7 +5233,7 @@ def create_app(
                         raise HTTPException(
                             status_code=409, detail="command_rejected"
                         )
-                    result = {
+                    return {
                         "task_id": replayed.id, "object_type": object_type,
                         "ends_at": replayed.ends_at,
                     }
@@ -5143,6 +5249,7 @@ def create_app(
                         "task_id": task.id, "object_type": object_type,
                         "ends_at": task.ends_at,
                     }
+            _record_locked(request, session, scope, 200, result)
         session.commit()
         return result
 
@@ -5198,7 +5305,7 @@ def create_app(
 
     @app.post("/wear")
     def wear_route(
-        payload: dict = None, session: Session = Depends(db),
+        request: Request, payload: dict = None, session: Session = Depends(db),
         user: User = Depends(current_user),
     ):
         """018 (§28): toggle worn on own wearable item.
@@ -5226,13 +5333,15 @@ def create_app(
         except (TypeError, ValueError):
             raise HTTPException(status_code=422, detail="bad_object_id")
 
+        semantic = {"object_id": object_id, "idempotency_key": data.get("idempotency_key")}
         if state["settings"].world.presence_authority_enabled:
             from app.actions import arbiter
             from app.db.models import CharacterPresence, WorldObject
             from app.presence import lease as _lease
 
             expected_epoch = data.get("expected_epoch")
-            idempotency_key = data.get("idempotency_key")
+            key = _command_key(request, semantic)
+            idempotency_key = data.get("idempotency_key") or key
             if expected_epoch is None or idempotency_key is None:
                 raise HTTPException(status_code=409, detail="authority_required")
             try:
@@ -5293,6 +5402,11 @@ def create_app(
                     )
                 except _lease.PresenceError as exc:
                     raise HTTPException(status_code=exc.status, detail=exc.code)
+                scope, common = _locked_receipt(
+                    request, session, locked_char, user_id, key, semantic,
+                )
+                if common is not None:
+                    return JSONResponse(status_code=common[0], content=common[1])
                 if receipt is not None:
                     if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
                         raise HTTPException(
@@ -5338,24 +5452,21 @@ def create_app(
                         )
                     except _lease.PresenceError as exc:
                         raise HTTPException(status_code=exc.status, detail=exc.code)
+                _record_locked(request, session, scope, 200, result)
             session.commit()
             return result
 
-        # Flag OFF: the legacy path, byte-for-byte unchanged.
-        try:
-            result = toggle_wear(
-                session, state["settings"].world.world_id, char.id,
-                object_id,
-            )
-        except WearError as exc:
-            session.rollback()
-            raise HTTPException(status_code=exc.status, detail=exc.code)
-        session.commit()
-        return result
+        def mutate(current):
+            try:
+                return toggle_wear(session, current.world_id, current.id, object_id)
+            except WearError as exc:
+                raise HTTPException(exc.status, exc.code)
+
+        return _run_command(request, session, user, char, semantic, 200, mutate)
 
     @app.post("/messages")
     def send_message_route(
-        payload: dict = None, session: Session = Depends(db),
+        request: Request, payload: dict = None, session: Session = Depends(db),
         user: User = Depends(current_user),
     ):
         """013 (R5): letter to a contact; NPC auto-replies deterministically."""
@@ -5368,18 +5479,22 @@ def create_app(
         ).first()
         if char is None:
             raise HTTPException(status_code=409, detail="no character")
-        try:
-            msg = send_message(
-                session, state["settings"].world.world_id,
-                _world_now(session), char,
-                str(data.get("to_character_id", "")),
-                str(data.get("body", "")),
-            )
-        except MessageError as exc:
-            session.rollback()
-            raise HTTPException(status_code=exc.status, detail=exc.code)
-        session.commit()
-        return {"message_id": msg.id, "status": "sent"}
+        recipient, message = str(data.get("to_character_id", "")), str(data.get("body", ""))
+        semantic = {
+            "to_character_id": recipient, "body": message,
+            "idempotency_key": data.get("idempotency_key"),
+        }
+
+        def mutate(current):
+            try:
+                msg = send_message(
+                    session, current.world_id, _world_now(session), current, recipient, message,
+                )
+            except MessageError as exc:
+                raise HTTPException(exc.status, exc.code)
+            return {"message_id": msg.id, "status": "sent"}
+
+        return _run_command(request, session, user, char, semantic, 200, mutate)
 
     @app.get("/messages")
     def inbox_route(

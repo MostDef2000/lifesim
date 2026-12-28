@@ -55,7 +55,13 @@ from app.db.models import (
 )
 from app.presence import lease
 
-__all__ = ["acquiring_events", "build_return_summary", "latest_event_id"]
+__all__ = [
+    "acquiring_events",
+    "build_return_summary",
+    "latest_event_id",
+    "relevance_filter",
+    "render_qualifying_events",
+]
 
 # Output cap: the summary shows at most this many latest qualifying events.
 RETURN_SUMMARY_LIMIT = 5
@@ -234,8 +240,12 @@ def _has_intervening_transition(
     )
 
 
-def _relevance(character_id: str):
-    """Column-only relevance: never location, never payload."""
+def relevance_filter(character_id: str):
+    """Column-only relevance: never location, never payload.
+
+    Shared #441 allowlist (also used by the reconnect/reconciliation read
+    route without relaxing the projector's rules).
+    """
     return or_(
         and_(
             WorldEvent.event_type.in_(sorted(_ACTOR_RELEVANT)),
@@ -249,6 +259,38 @@ def _relevance(character_id: str):
             ),
         ),
     )
+
+
+def render_qualifying_events(
+    session: Session, rows: list[WorldEvent]
+) -> list[dict[str, Any]]:
+    """Render rows in input order, skipping unrenderable/raw-code events.
+
+    Shared #441 rule: an event whose text falls back to the raw event code
+    (unknown type / template failure) is skipped, and only the four public
+    fields leave the projector.
+    """
+    if not rows:
+        return []
+    from app.events.texts import render_event_texts
+
+    texts = render_event_texts(session, rows)
+    picked: list[dict[str, Any]] = []
+    for row in rows:
+        text = texts.get(row.id)
+        if not text or text == row.event_type:
+            continue  # unknown type / template failure -> raw code: skip
+        picked.append({
+            "id": row.id,
+            "event_type": row.event_type,
+            "game_timestamp": row.game_timestamp,
+            "text": text,
+        })
+    return picked
+
+
+def _relevance(character_id: str):
+    return relevance_filter(character_id)
 
 
 def _project_events(
@@ -268,31 +310,13 @@ def _project_events(
             WorldEvent.id > loss_watermark,
             WorldEvent.id <= join_watermark,
             WorldEvent.game_timestamp <= int(game_timestamp),
-            _relevance(character_id),
+            relevance_filter(character_id),
         )
         .order_by(WorldEvent.id.desc())
         .limit(RETURN_SUMMARY_SCAN_LIMIT)
         .all()
     )
-    if not rows:
-        return []
-
-    from app.events.texts import render_event_texts
-
-    texts = render_event_texts(session, rows)
-    picked: list[dict[str, Any]] = []
-    for row in rows:  # newest first until the cap, then flipped
-        text = texts.get(row.id)
-        if not text or text == row.event_type:
-            continue  # unknown type / template failure -> raw code: skip
-        picked.append({
-            "id": row.id,
-            "event_type": row.event_type,
-            "game_timestamp": row.game_timestamp,
-            "text": text,
-        })
-        if len(picked) >= RETURN_SUMMARY_LIMIT:
-            break
+    picked = render_qualifying_events(session, rows)[:RETURN_SUMMARY_LIMIT]
     picked.reverse()
     return picked
 
