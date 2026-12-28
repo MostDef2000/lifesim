@@ -130,6 +130,7 @@ function resetGameUiContext() {
   // #399 PR4 A4: the presence client dies with the session (timers, retry,
   // indicator) — a new session joins fresh.
   presenceStop();
+  commonTimeReset();
 }
 
 /* ---------- helpers ---------- */
@@ -273,6 +274,8 @@ function hideConnBanner() {
 }
 
 async function api(path, opts = {}) {
+  const { command, ...request } = opts;
+  if (command) return sendCommand(command, path, request);
   // #269: private routing metadata — never forwarded to fetch.
   // #311: feedPoll rides the same lane — the poll flight's session token,
   // used to exempt a STALE flight's 401 from the global fail-closed deauth.
@@ -281,7 +284,8 @@ async function api(path, opts = {}) {
   // while the GET flew) must not deauthenticate the NEW session. A CURRENT
   // flight's genuine 401 keeps the fail-closed deauth + reroute.
   const { worldBootstrap: bootstrapFlight, feedPoll: feedPollFlight,
-    taskFlight: taskPollFlight, portraitFlight, weatherBootstrap, lensFlight, ...fetchOpts } = opts;
+    taskFlight: taskPollFlight, portraitFlight, weatherBootstrap, lensFlight,
+    commonTimeFlight, headers, ...fetchOpts } = opts;
   // #269: /world GETs join the pending cold-entry bootstrap flight for the
   // SAME session context (one GET during a route handoff, S17/S18); with no
   // bootstrap in flight every caller still fetches fresh (existing loader
@@ -297,8 +301,8 @@ async function api(path, opts = {}) {
   }
   const res = await fetch(path, {
     credentials: "same-origin",
-    headers: fetchOpts.body ? { "content-type": "application/json" } : {},
     ...fetchOpts,
+    headers: { ...(fetchOpts.body ? { "content-type": "application/json" } : {}), ...headers },
     body: fetchOpts.body ? JSON.stringify(fetchOpts.body) : undefined,
   });
   if (res.status === 401) {
@@ -329,7 +333,8 @@ async function api(path, opts = {}) {
         || !S.character || S.character.id !== taskPollFlight.charId))
       || (portraitFlight && (!portraitFlight.required || !canonicalPortraitCurrent(portraitFlight)))
       || (weatherBootstrap && !mmoWeatherCurrent(weatherBootstrap))
-      || (lensFlight && !lensFlightCurrent(lensFlight));
+      || (lensFlight && !lensFlightCurrent(lensFlight))
+      || (commonTimeFlight && !commonTimeCurrent(commonTimeFlight));
     if (!stale) {
       S.user = null;
       // #311: fail-closed — a 401 just proved this session dead, so mark it
@@ -502,6 +507,7 @@ async function route() {
   }
   if (placeMatch) return viewLocation(Number(placeMatch[1]));
   (routes[hash] || viewWorld)();
+  commonTimeColdEntry();
 }
 
 /* ---------- auth (OIDC SSO via Authentik, issue #309) ---------- */
@@ -2493,7 +2499,7 @@ async function submitSceneAct(refreshScene = true, textOverride = null, extras =
     if (extras.idempotency_key != null) body.idempotency_key = extras.idempotency_key;
   }
   try {
-    const r = await api("/scene/act", { method: "POST", body });
+    const r = await api("/scene/act", { command: "scene", method: "POST", body });
     // #304: guard (a) — navigation must not discard the task id, but a
     // session change must not accept it. The acceptance runs while the
     // token still owns the latch; the release is independent of the
@@ -3261,6 +3267,7 @@ function hydrateWorldClock() {
       || S.character.id !== charId) return;
     S.world = world;
     presenceReconcile();  // #399 PR4 A4: the flag rides the world snapshot
+    commonTimeColdEntry();
     updateMmoClock(dayTime(world.game_timestamp));
   }, () => {
     if (worldGet !== flight) return;
@@ -3469,6 +3476,7 @@ async function viewWorld() {
       S.weather = weather;
     }
     presenceReconcile();  // #399 PR4 A4: ON→OFF cutover stops presence here
+    commonTimeColdEntry();
     S.character = { ...S.character, ...me };
     // #453: Place → World return restores the map origin captured on entry
     // (LOD + selected POI). Consumed once on every outcome: a return after
@@ -5859,7 +5867,7 @@ async function doAction(actionType, params = {}, after = () => {}) {
       body.expected_epoch = presenceClient.epoch;
       body.idempotency_key = `action-${S.character.id}-${actionType}-${presenceClient.epoch}-${seq}`;
     }
-    const r = await api("/actions", { method: "POST", body });
+    const r = await api("/actions", { command: "action", method: "POST", body });
     // #304: guard (a) — navigation must not discard the task id, but a
     // session change must not accept it. The acceptance runs while the
     // token still owns the latch; the release below is independent of the
@@ -5962,7 +5970,7 @@ async function moveTo(loc) {
       body.expected_epoch = presenceClient.epoch;
       body.idempotency_key = `move-${S.character.id}-${loc.id}-${presenceClient.epoch}-${seq}`;
     }
-    const r = await api("/actions", { method: "POST", body });
+    const r = await api("/actions", { command: "move", method: "POST", body });
     // #304: guard (a) — the acceptance runs while the token still owns the
     // latch; the release is independent of the acceptance's detail GET.
     if (!taskContinuationCurrent(token)) return;
@@ -6058,7 +6066,7 @@ async function submitTravel() {
       body.expected_epoch = presenceClient.epoch;
       body.idempotency_key = `travel-${S.character.id}-${presenceClient.epoch}-${seq}`;
     }
-    const plan = await api("/travel/plan", { method: "POST", body });
+    const plan = await api("/travel/plan", { command: "travel", method: "POST", body });
     // #304: guard (a) — a session change must not accept the plan's task.
     // The acceptance runs while the token still owns the latch.
     if (!taskContinuationCurrent(token)) return;
@@ -6796,6 +6804,7 @@ async function viewLocation(locId) {
     S.world = world;
     S.weather = weather;
   }
+  commonTimeColdEntry();
   // #303: publish only after the stale guard — same discipline as world/weather; renderPlace derives isCurrent / «Вы сейчас» / placeDialogueNpcs from it.
   if (charData) S.character = { ...S.character, ...charData };
   // #312: publish the catalog + reconcile the scene cache BEFORE the place
@@ -7380,7 +7389,7 @@ function renderExternal(catalog) {
                 body.expected_epoch = presenceClient.epoch;
                 body.idempotency_key = `travel-external-${S.character.id}-${presenceClient.epoch}-${seq}`;
               }
-              await api("/actions", { method: "POST", body });
+              await api("/actions", { command: "external-travel", method: "POST", body });
               toast("Поездка запланирована (транзит через порт)");
               // #77: no yank after navigation away — the task exists
               // server-side either way; only a still-current screen
@@ -7762,6 +7771,7 @@ async function pollEvents() {
       thoughtsMaybeReload();
     }
     presenceReconcile();  // #399 PR4 A4: the poll observes flag flips too
+    commonTimeColdEntry();
     // #312: reconcile the scene cache against the fresh publish (identity +
     // context key), then patch the mounted place stage IN PLACE — a tick
     // never generates (no POST from the poll path).
@@ -7951,13 +7961,18 @@ function sendWsCursor() {
   try { S.ws.send(JSON.stringify({ type: "cursor", id: S.cursor })); S.wsCursorSent = true; } catch (e) { /* closing */ }
 }
 
+function parseJsonOrNull(raw) {
+  try { return JSON.parse(raw); } catch (e) { return null; }
+}
+
 function connectWs() {
   if (!S.user || S.ws) return;
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.onmessage = (msg) => {
     try {
-      const data = JSON.parse(msg.data);
+      const data = parseJsonOrNull(msg.data);
+      if (!data) return;
       // #258: the hello carries the per-world snapshot tail — handle it
       // BEFORE any events frame, only while init is still pending. The
       // stream starts 100 events below the tail; the boot replay marker is
@@ -8058,6 +8073,9 @@ function connectWs() {
     /* иначе остаётся polling */
   };
   ws.onopen = () => { S.wsTries = 0; sendWsCursor(); };
+  if (S.wsTries > 0) ws.addEventListener?.("open", () => {
+    if (S.ws === ws) reconcileCommonTime();
+  });
   S.ws = ws;
   armHelloDeadline(ws);  // #258: the 5s hello window starts when the connect is initiated
 }
@@ -8283,6 +8301,418 @@ function presenceReconcile() {
   presenceJoin();
 }
 
+/* ---------- #481: command receipts and acknowledged return snapshots ---------- */
+const COMMAND_UNCERTAIN = "Не удалось подтвердить команду. Повторно она не отправлена.";
+const COMMAND_STORE_PREFIX = "vl1.command.v1:";
+const commandMemory = new Map();  // metadata only, also used without localStorage
+const commandMemoryScopes = new Set();
+const commandIntents = new Map(); // retry payloads and results in this session's RAM only
+const commandSending = new Set();
+const commandVerifications = new Map();
+const chatOpeners = new Map();
+let commandStorageLimited = false;
+let commandOutcome = "";
+let commonTimeFlight = null;
+let commonTimeCold = null;
+let commonTimeGeneration = 0;
+
+function commonTimeWorldId() {
+  return S.world?.id ?? (commonTimeCold && commonTimeCold.user === S.user
+    ? commonTimeCold.ids[0] : null);
+}
+
+function commonTimeContext(allowUnknownWorld = false) {
+  if (!S.world) return null;
+  const ids = [commonTimeWorldId(), S.user?.id, S.character?.id];
+  if ((!allowUnknownWorld && ids[0] == null) || ids[1] == null || ids[2] == null) return null;
+  return { ids, user: S.user, nav: navEpoch, on: presenceFlagOn(), gen: commonTimeGeneration,
+    path: `/characters/${encodeURIComponent(ids[2])}` };
+}
+
+function commonTimeSameSession(ctx) {
+  return ctx.user === S.user && ctx.ids[0] === commonTimeWorldId() && ctx.ids[2] === S.character?.id;
+}
+
+function commonTimeCurrent(ctx) {
+  return ctx.gen === commonTimeGeneration && commonTimeSameSession(ctx)
+    && ctx.nav === navEpoch && ctx.on === presenceFlagOn();
+}
+
+function commonTimeNotice(text, degraded = commandStorageLimited) {
+  commandOutcome = text;
+  let node = document.getElementById("command-recovery");
+  if (!text && !degraded) {
+    node?.remove();
+    return;
+  }
+  if (!node) {
+    node = el("div", { id: "command-recovery", class: "command-recovery", role: "status" });
+    document.body.append(node);
+  }
+  node.textContent = [text, degraded
+    ? "Запись команд доступна только в этой вкладке, до её закрытия или перезагрузки." : ""]
+    .filter(Boolean).join(" ");
+}
+
+function commonTimeReset() {
+  commonTimeGeneration++;
+  for (const prefix of commandMemoryScopes) {
+    for (const id of commandMemory.keys()) {
+      if (id.startsWith(prefix)) commandMemory.delete(id);
+    }
+  }
+  commandMemoryScopes.clear();
+  commonTimeCold = null;
+  commandIntents.clear();
+  chatOpeners.clear();
+  commandOutcome = "";
+  document.getElementById("command-recovery")?.remove();
+}
+
+function commandStorage(ctx, operation) {
+  if (commandStorageLimited || ctx.ids[0] == null) return;
+  try {
+    return operation(window.localStorage);
+  } catch (e) {
+    commandStorageLimited = true;
+    if (commonTimeSameSession(ctx)) commonTimeNotice(commandOutcome);
+  }
+}
+
+function commandPrefix(ctx) { return COMMAND_STORE_PREFIX + JSON.stringify(ctx.ids) + ":"; }
+function commandId(ctx, key) { return commandPrefix(ctx) + key; }
+
+function rememberCommand(ctx, id, row) {
+  if (ctx.gen !== commonTimeGeneration) return;
+  commandMemoryScopes.add(commandPrefix(ctx));
+  commandMemory.set(id, row);
+}
+
+function readCommandRow(store, id, ctx) {
+  const row = parseJsonOrNull(store.getItem(id));
+  if (row?.world_id !== ctx.ids[0] || row?.owner_id !== ctx.ids[1]
+    || row?.character_id !== ctx.ids[2] || typeof row.key !== "string"
+    || commandId(ctx, row.key) !== id) return null;
+  return row;
+}
+
+function commandState(ctx, row, state) {
+  row.state = state;
+  const id = commandId(ctx, row.key);
+  if (state === "reconciled") {
+    if (ctx.gen === commonTimeGeneration) commandMemory.delete(id);
+    commandStorage(ctx, store => store.removeItem(id));
+  } else {
+    rememberCommand(ctx, id, row);
+    commandStorage(ctx, store => store.setItem(id, JSON.stringify(row)));
+  }
+}
+
+function pendingCommands(ctx) {
+  const prefix = commandPrefix(ctx);
+  const saved = commandStorage(ctx, store => {
+    const rows = new Map();
+    for (const id of new Set([...Object.keys(store), ...commandMemory.keys()])) {
+      if (!id.startsWith(prefix)) continue;
+      const row = readCommandRow(store, id, ctx);
+      if (row) rows.set(id, row);
+    }
+    return rows;
+  });
+  const rows = saved || new Map();
+  for (const [id, row] of commandMemory) {
+    if (!id.startsWith(prefix)) continue;
+    if (!saved || commandSending.has(id)) rows.set(id, row);
+    else if (!rows.has(id)) commandMemory.delete(id);
+  }
+  for (const [id, row] of rows) rememberCommand(ctx, id, row);
+  return rows;
+}
+
+function commandUuid() {
+  const crypto = globalThis.crypto;
+  if (crypto?.randomUUID) return crypto.randomUUID();
+  // An opaque deduplication token, not an authentication secret.
+  const bytes = new Uint8Array(16);
+  if (crypto?.getRandomValues) crypto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+// Keep the legacy body-key format even when a reload or a second tab joins
+// the same presence epoch. Reserve its sequence before constructing the key.
+function commandSequence(ctx, stream, epoch, fallback) {
+  return commandStorage(ctx, store => {
+    const key = "vl1.command-seq.v1:" + JSON.stringify([...ctx.ids, stream, epoch]);
+    const next = Number(store.getItem(key));
+    const seq = Number.isSafeInteger(next) ? Math.max(fallback, next) : fallback;
+    store.setItem(key, String(seq + 1));
+    return seq;
+  }) ?? fallback;
+}
+
+function commandUncertain() {
+  return Object.assign(new Error(COMMAND_UNCERTAIN), { commandUncertain: true });
+}
+
+async function sendCommand(kind, path, opts) {
+  const user = S.user;
+  const cid = S.character?.id;
+  const nav = navEpoch;
+  if (!S.world && user && cid != null) {
+    hydrateWorldClock();
+    await worldGet?.promise;
+  }
+  const ctx = commonTimeContext(true);
+  if (!ctx || ctx.user !== user || ctx.ids[2] !== cid || ctx.nav !== nav) {
+    throw new Error("Мир ещё не готов принять команду.");
+  }
+  const request = { ...opts };
+  if (request.body && typeof structuredClone === "function") request.body = structuredClone(request.body);
+  const { idempotency_key: legacyKey, expected_epoch: epoch, ...intent } = request.body || {};
+  const sequence = legacyKey && epoch != null && !legacyKey.startsWith("scene-act-")
+    ? Number(legacyKey.slice(legacyKey.lastIndexOf("-") + 1)) : null;
+  const fingerprint = JSON.stringify([ctx.ids, kind, path, intent]);
+  const prior = commandIntents.get(fingerprint);
+  if (prior) {
+    if (!prior.failed) throw commandUncertain();
+    if (!prior.receipt && ctx.ids[0] != null) {
+      await verifyCommand(ctx, prior.row);
+    }
+    if (!commonTimeCurrent(ctx) || commandIntents.get(fingerprint) !== prior
+      || !prior.failed) throw commandUncertain();
+    if (prior.receipt) {
+      commandIntents.delete(fingerprint);
+      return commandReceiptResult(prior.receipt);
+    }
+    // An explicit retry while lookup is unavailable can safely use the
+    // exact original request. A definitive COMMAND_NOT_FOUND is unresolved.
+    if (!prior.request || prior.row.state !== "uncertain") throw commandUncertain();
+  }
+  // Also guards submissions from controls that have no shared screen latch.
+  const retry = prior || {};
+  retry.failed = false;
+  commandIntents.set(fingerprint, retry);
+  let key = retry.row?.key || legacyKey || commandUuid();
+  let row = retry.row;
+  let id;
+  let ownsKey = false;
+  let sent = false;
+  try {
+    if (!prior && sequence != null && !commandStorageLimited) {
+      const seq = commandSequence(ctx, kind === "move" ? "move" : "action", epoch, sequence);
+      key = legacyKey.slice(0, legacyKey.lastIndexOf("-") + 1) + seq;
+    }
+    id = commandId(ctx, key);
+    if (commandSending.has(id)) throw commandUncertain();
+    commandSending.add(id);
+    ownsKey = true;
+    retry.key = key;
+    if (!prior && legacyKey && sequence == null) {
+      const existing = commandStorage(ctx, store => readCommandRow(store, id, ctx))
+        ?? commandMemory.get(id);
+      if (existing && existing.state !== "confirmed") {
+        retry.row = existing;
+        retry.failed = true;
+        throw commandUncertain();
+      }
+    }
+    if (!prior) {
+      if (legacyKey) request.body = { ...request.body, idempotency_key: key };
+      else request.headers = { ...request.headers, "Idempotency-Key": key };
+      const [world_id, owner_id, character_id] = ctx.ids;
+      row = { key, world_id, owner_id, character_id, command_kind: kind,
+        request_start_cursor: S.cursor, created_at: Date.now(), state: "prepared" };
+      retry.row = row;
+      retry.request = request;
+      commandState(ctx, row, "prepared");
+    }
+    commandState(ctx, row, "sent");
+    if (ctx.ids[0] == null) commonTimeNotice(commandOutcome, true);
+    const sentEpoch = retry.request.body?.expected_epoch ?? retry.request.body?.authority_epoch;
+    if (!commonTimeCurrent(ctx) || (sentEpoch != null
+      && (!presenceAuthorityLive() || presenceClient.epoch !== sentEpoch))) {
+      if (prior) {
+        retry.failed = true;
+        commandState(ctx, row, "uncertain");
+        throw commandUncertain();
+      }
+      throw new Error("Контекст команды изменился — команда не отправлена.");
+    }
+    sent = true;
+    const result = await api(path, { ...retry.request, commonTimeFlight: ctx });
+    if (result == null) throw commandUncertain();
+    commandState(ctx, row, "confirmed");
+    return result;
+  } catch (e) {
+    if (sent && (!e.status || e.status >= 500)) {
+      retry.failed = true;
+      commandState(ctx, row, "uncertain");
+      if (commonTimeCurrent(ctx)) commonTimeNotice(COMMAND_UNCERTAIN,
+        commandStorageLimited || ctx.ids[0] == null);
+      throw commandUncertain();
+    }
+    if (row && !retry.failed) commandState(ctx, row, "reconciled");
+    throw e;
+  } finally {
+    if (ownsKey) commandSending.delete(id);
+    if (!retry.failed && commandIntents.get(fingerprint) === retry) commandIntents.delete(fingerprint);
+  }
+}
+
+function commandReceiptResult(receipt) {
+  if (receipt.http_status < 400) return receipt.result;
+  const detail = receipt.result?.detail || `HTTP ${receipt.http_status}`;
+  throw Object.assign(new Error(String(detail)), { status: receipt.http_status,
+    detail, data: receipt.result });
+}
+
+function verifyCommand(ctx, row) {
+  const id = commandId(ctx, row.key);
+  if (commandVerifications.has(id)) return commandVerifications.get(id);
+  const verification = fetchCommandReceipt(ctx, row).finally(() => commandVerifications.delete(id));
+  commandVerifications.set(id, verification);
+  return verification;
+}
+
+async function fetchCommandReceipt(ctx, row) {
+  const wasUnresolved = row.state === "unresolved";
+  commandState(ctx, row, "verifying");
+  if (!commonTimeCurrent(ctx)) return false;
+  try {
+    const receipt = await api(`${ctx.path}/commands/${encodeURIComponent(row.key)}`,
+      { cache: "no-store", commonTimeFlight: ctx });
+    if (!commonTimeCurrent(ctx)) return false;
+    if (receipt?.state !== "committed" || !Number.isInteger(receipt.http_status)) {
+      throw commandUncertain();
+    }
+    for (const intent of commandIntents.values()) {
+      if (intent.key === row.key) intent.receipt = receipt;
+    }
+    commandState(ctx, row, "confirmed");
+    return true;
+  } catch (e) {
+    if (!commonTimeCurrent(ctx)) return false;
+    const missing = e.status === 404 && e.detail === "COMMAND_NOT_FOUND";
+    for (const intent of commandIntents.values()) {
+      if (intent.key === row.key) intent.row = row;
+    }
+    commandState(ctx, row, wasUnresolved || missing ? "unresolved" : "uncertain");
+    return false;
+  }
+}
+
+async function readCommonTimeSummary(ctx) {
+  const url = `${ctx.path}/return-summary`;
+  // Omit since on page one so the server uses its checkpoint (or 0) and
+  // distinguishes first entry. Only continuations send since.
+  let page = await api(url, { cache: "no-store", commonTimeFlight: ctx });
+  if (!commonTimeCurrent(ctx)) return null;
+  const through = page?.through;
+  const first = page?.state === "first";
+  const events = new Map();
+  const completed = new Map();
+  for (let n = 0; n < 4; n++) {
+    if (!page || page.boundary !== "acknowledged_snapshot"
+      || !Object.hasOwn(RETURN_MESSAGES, page.state)
+      || !Number.isSafeInteger(through) || through < 0 || page.through !== through
+      || !Number.isSafeInteger(page.next) || typeof page.has_more !== "boolean"
+      || !Array.isArray(page.events) || !page.hero || !Array.isArray(page.tasks?.active)
+      || !Array.isArray(page.tasks.planned) || !Array.isArray(page.tasks.completed)) return null;
+    if (page.state === "returned") {
+      for (const event of page.events) events.set(event.id, event);
+      for (const task of page.tasks.completed) completed.set(task.id, task);
+    }
+    if (!page.has_more || n === 3 || page.next >= through) break;
+    const next = page.next;
+    try {
+      const more = await api(`${url}?since=${next}&through=${through}`,
+        { cache: "no-store", commonTimeFlight: ctx });
+      if (!commonTimeCurrent(ctx)) return null;
+      if (!more || more.next <= next) break;
+      page = more;
+    } catch (e) { break; }
+  }
+  const complete = !page.has_more && page.state !== "incomplete" && page.next === through;
+  const state = !complete ? "incomplete" : first ? "first"
+    : events.size || completed.size ? "returned" : "empty";
+  return { state, offMode: true, location: page.hero.location, alive: page.hero.alive,
+    task: page.tasks.active[0], currentTasks: [...page.tasks.active, ...page.tasks.planned],
+    completed: [...completed.values()], events: [...events.values()],
+    checkpoint: complete ? through : null };
+}
+
+async function reconcileCommonTimeRun(ctx) {
+  const confirmed = [];
+  let recovered = 0;
+  let unresolved = false;
+  for (const [id, row] of pendingCommands(ctx)) {
+    if (!commonTimeCurrent(ctx)) return;
+    if (commandSending.has(id)) continue;
+    if (row.state === "confirmed") {
+      confirmed.push(row);
+      continue;
+    }
+    if (await verifyCommand(ctx, row)) {
+      confirmed.push(row);
+      recovered++;
+    } else {
+      unresolved = true;
+    }
+  }
+  if (!commonTimeCurrent(ctx)) return;
+  commonTimeNotice(unresolved ? COMMAND_UNCERTAIN
+    : recovered ? "Получен результат ранее отправленной команды." : "");
+  if (!ctx.on) {
+    const summary = await readCommonTimeSummary(ctx);
+    if (!summary || !commonTimeCurrent(ctx)) return;
+    Object.assign(returnRuntime, { summary, state: summary.state, hidden: false,
+      characterId: ctx.ids[2], epoch: null });
+    returnRender();
+    if (!commonTimeCurrent(ctx)) return;
+    if (summary.checkpoint != null) {
+      await api(`${ctx.path}/return-checkpoint`, { method: "POST",
+        body: { event_id: summary.checkpoint }, commonTimeFlight: ctx });
+    }
+  }
+  if (!commonTimeCurrent(ctx)) return;
+  for (const row of confirmed) {
+    if (!commonTimeCurrent(ctx)) return;
+    commandState(ctx, row, "reconciled");
+  }
+}
+
+function reconcileCommonTime() {
+  const ctx = commonTimeContext();
+  if (!ctx) return Promise.resolve();
+  if (commonTimeFlight) {
+    if (!commonTimeCurrent(commonTimeFlight)) {
+      return commonTimeFlight.promise.then(reconcileCommonTime);
+    }
+    return commonTimeFlight.promise;
+  }
+  commonTimeFlight = ctx;
+  ctx.promise = reconcileCommonTimeRun(ctx).catch(() => {
+    // Nothing was acknowledged if the summary could not be applied.
+  }).finally(() => { commonTimeFlight = null; });
+  return ctx.promise;
+}
+
+function commonTimeColdEntry() {
+  const ctx = commonTimeContext();
+  if (!ctx) return;
+  if (commonTimeCold && commonTimeSameSession(commonTimeCold) && commonTimeCold.on === ctx.on) {
+    if (commonTimeFlight && !commonTimeCurrent(commonTimeFlight)) reconcileCommonTime();
+    return;
+  }
+  if (ctx.on && returnRuntime.summary?.offMode) returnReset();
+  commonTimeCold = ctx;
+  reconcileCommonTime();
+}
+
 /* ---------- #441 PR5a: session-owned return-summary runtime ----------
    The client half of the «while you were away» surface: the state (PR5a)
    and its non-modal render (PR5b, below the capture).
@@ -8297,7 +8727,7 @@ function presenceReconcile() {
      newer session.
    A successful join without a summary (reconnect/session fence) parks the
    state as "none". Flag OFF: there is no /presence/* traffic at all, so the
-   summary rides only the existing join attempt.
+   legacy summary rides only the existing join attempt.
    States: idle | none | first | returned | empty | incomplete. */
 const RETURN_IDLE = {
   characterId: null, epoch: null, summary: null, state: "idle", hidden: true,
@@ -8376,8 +8806,11 @@ function returnNowText(summary) {
   const bits = [];
   const loc = summary && summary.location;
   if (loc && loc.name) bits.push(String(loc.name));
-  const task = returnTaskText(summary && summary.task);
-  if (task) bits.push(task);
+  for (const task of summary?.currentTasks || [summary?.task]) {
+    const text = returnTaskText(task);
+    if (text) bits.push(text);
+  }
+  if (summary?.alive === false) bits.push("Персонаж погиб");
   return bits.length ? `Сейчас: ${bits.join(" · ")}` : "";
 }
 
@@ -8392,7 +8825,7 @@ function returnEventsList(summary) {
   const events = summary && Array.isArray(summary.events) ? summary.events : [];
   const items = [];
   for (const evt of events) {
-    if (items.length >= RETURN_EVENT_CAP) break;  // server caps at 5 too
+    if (!summary?.offMode && items.length >= RETURN_EVENT_CAP) break;
     if (!evt || typeof evt.text !== "string" || !evt.text) continue;
     const ts = Number(evt.game_timestamp);
     items.push(el("li", { class: "return-event" },
@@ -8408,7 +8841,9 @@ function returnBuildNode(summary) {
   const now = returnNowText(summary);
   const message = returnMessageText(summary);
   const events = returnEventsList(summary);
+  const completed = (summary?.completed || []).map(task => el("li", {}, returnTaskText(task)));
   const task = summary && summary.task;
+  const closeOnNavigate = summary?.offMode === true ? returnClose : null;
   return el("aside", { id: "return-summary", class: "return-summary",
       "aria-label": "Сводка возвращения" },
     el("header", { class: "return-head" },
@@ -8417,19 +8852,25 @@ function returnBuildNode(summary) {
         "aria-label": "Закрыть", onclick: () => returnClose() }, "×")),
     now ? el("p", { class: "return-now" }, now) : null,
     message ? el("p", { class: "return-message" }, message) : null,
+    completed.length ? el("div", { class: "return-note" },
+      el("strong", {}, "Завершённые задачи"), el("ul", { class: "return-events" }, ...completed)) : null,
     events.length ? el("ol", { class: "return-events" }, ...events) : null,
     state === "incomplete"
       ? el("p", { class: "return-note" },
         "События за это время могли не сохраниться.") : null,
     el("nav", { class: "return-links", "aria-label": "Куда вернуться" },
       el("a", { href: "#/world", onclick: () => returnClose() }, "К миру"),
-      el("a", { href: "#/events" }, "Журнал событий"),
-      task ? el("a", { href: "#/tasks" }, "Продолжить задачу") : null));
+      el("a", { href: "#/events", onclick: closeOnNavigate }, "Журнал событий"),
+      task && summary.alive !== false
+        ? el("a", { href: "#/tasks", onclick: closeOnNavigate }, "Продолжить задачу") : null));
 }
 
 function returnPlace(node) {
   if (!node) return;
   let bottom = thoughtsHudBottom();
+  if (typeof window.matchMedia === "function" && window.matchMedia("(max-width: 720px)").matches) {
+    bottom += 20;  // clear the mobile map attribution above the nav pill
+  }
   const bubble = document.getElementById("thoughts-bubble");
   if (bubble && bubble.classList
       && bubble.classList.contains("thoughts-bubble--hud")
@@ -8458,8 +8899,8 @@ function returnRender() {
   if (!returnDom.node) returnDom.focus = document.activeElement || null;
   returnRemoveNode();
   const node = returnBuildNode(returnRuntime.summary);
-  document.body.append(node);
   returnPlace(node);
+  document.body.append(node);
   returnDom.node = node;
 }
 
@@ -8786,7 +9227,7 @@ async function thoughtsCommand(kind, offer) {
       body.context_revision = offer.context_revision;
     }
     const r = await api(`/characters/${cid}/wishes/${wishId}/${kind}`,
-      { method: "POST", body });
+      { command: `wish-${kind}`, method: "POST", body });
     if (!thoughtsCurrent(gen, cid, epoch, seq)) return;
     if (thoughtsRuntime.intentKey !== key) return;
     const current = thoughtsRuntime.offers.find(
@@ -8832,9 +9273,8 @@ function thoughtsDefer(offer) { return thoughtsCommand("defer", offer); }
    key. Every continuation re-checks the captured generation/seq/epoch, and
    thoughtsReset drops the pending command. */
 
-function thoughtsCommandKey(cid, text, epoch) {
-  const intent = String(text || "").trim().replace(/\s+/g, " ");
-  return `scene-act-${cid}-${epoch}-${intent}`;
+function thoughtsCommandKey(cid, epoch) {
+  return `scene-act-${cid}-${epoch}-${commandUuid()}`;
 }
 
 /* The own-command authority token: the presence generation, character, epoch
@@ -8977,7 +9417,7 @@ function thoughtsCommandSubmit() {
   // an edited text mints a fresh one.
   const key = thoughtsRuntime.commandKey && thoughtsRuntime.commandText === text
     ? thoughtsRuntime.commandKey
-    : thoughtsCommandKey(cid, text, epoch);
+    : thoughtsCommandKey(cid, epoch);
   thoughtsOwnCommand(text, key);
 }
 
@@ -8991,7 +9431,7 @@ function thoughtsCommandChoose(option) {
   if (!text) return;
   // The pick resolves the SAME pending command: reuse its key.
   const key = thoughtsRuntime.commandKey
-    || thoughtsCommandKey(cid, text, epoch);
+    || thoughtsCommandKey(cid, epoch);
   thoughtsOwnCommand(text, key);
 }
 
@@ -9560,6 +10000,7 @@ function renderChat(session, locName) {
       if (!targetNpc) return;
       partnerBtn.disabled = true;
       try {
+        // No receipt: see specs/046-common-world-time/spec.md (Registry exemptions).
         const r = await api(`/characters/${targetNpc}/partnership`,
           { method: "POST" });
         if (r.accepted) {
@@ -9807,9 +10248,12 @@ function renderChat(session, locName) {
         toast(PRESENCE_HINT, true);
         return;
       }
-      const sid = curSession ? curSession.session_id
-        : (await api("/dialogue/start",
-          { method: "POST", body: { npc_id: sentNpc } })).session_id;
+      let sid = curSession?.session_id ?? chatOpeners.get(sentNpc);
+      if (sid == null) {
+        sid = (await api("/dialogue/start",
+          { command: "dialogue-start", method: "POST", body: { npc_id: sentNpc } })).session_id;
+        if (S.user === rt.userRef && S.character?.id === rt.charId) chatOpeners.set(sentNpc, sid);
+      }
       // #305: identity check AFTER /dialogue/start, BEFORE the message
       // POST — an NPC switch (a fresh render) discards the stale start:
       // no message POST on the stale session, the fresh render's shared
@@ -9851,8 +10295,9 @@ function renderChat(session, locName) {
         msgBody.idempotency_key = `dialogue-${S.character.id}-${sid}-${presenceClient.epoch}-${seq}`;
       }
       const r = await api(`/dialogue/${sid}/message`,
-        { method: "POST", body: msgBody });
+        { command: "dialogue-message", method: "POST", body: msgBody });
       acknowledged = true;
+      if (S.user === rt.userRef && S.character?.id === rt.charId) chatOpeners.delete(sentNpc);
       clearInterval(tick);
       typingBubble.remove();
       rt.typingTimer = null;
@@ -9959,7 +10404,9 @@ function renderChat(session, locName) {
       // text typed during the flight must survive (m305 test_17); the
       // restore line was a pre-#305 mechanism for a flow that cleared the
       // input before the ack.
-      status.textContent = "Не удалось отправить — проверьте связь и повторите";
+      status.textContent = e.commandUncertain
+        ? "Не удалось отправить сообщение с подтверждением — результат неизвестен"
+        : "Не удалось отправить — проверьте связь и повторите";
       // #63: the error is ALSO an inline row in the chatlog (the toast and
       // the assistive status line stay).
       chatErrorRow(`Не удалось отправить: ${e.message}`);
@@ -10263,7 +10710,7 @@ async function wearToggle(objectId) {
       body.expected_epoch = presenceClient.epoch;
       body.idempotency_key = `wear-${S.character.id}-${objectId}-${presenceClient.epoch}-${seq}`;
     }
-    await api("/wear", { method: "POST", body });
+    await api("/wear", { command: "wear", method: "POST", body });
     invActionBusy.delete(objectId);
     if (gen !== invActionGen || epoch !== navEpoch) return;
     // #65: re-render the ACTIVE screen after the authoritative toggle —
@@ -10301,7 +10748,8 @@ function invSellRow(objectId) {
       const epoch = navEpoch;
       go.disabled = true;
       try {
-        await api("/market/offers", { method: "POST", body: { object_id: objectId, price: p } });
+        await api("/market/offers", { command: "market-create", method: "POST",
+          body: { object_id: objectId, price: p } });
         invActionBusy.delete(objectId);
         // #368: drop a late answer from a superseded view (no mutation).
         if (gen !== invActionGen || epoch !== navEpoch) return;
@@ -10596,7 +11044,7 @@ function renderAppearance(items) {
       && S.character.id === charId && "#/appearance" === location.hash;
     try {
       const r = await api(`/characters/${S.character.id}/outfit`, {
-        method: "PATCH", body: { outfit_mode: mode } });
+        command: "outfit", method: "PATCH", body: { outfit_mode: mode } });
       if (!current()) return;  // late answer from a superseded session/screen
       S.character.outfit_mode = (r && r.outfit_mode) || mode;
       toast("Режим одежды обновлён — сохранён только режим, не вещи");
@@ -10884,7 +11332,7 @@ function shopCancelBtn(o, status) {
       if (btn.disabled) return;  // no double-submit while in flight
       btn.disabled = true;
       try {
-        await api(`/market/offers/${o.id}/cancel`, { method: "POST" });
+        await api(`/market/offers/${o.id}/cancel`, { command: "market-cancel", method: "POST" });
         toast("Предложение отменено");
         await refreshShop();  // authoritative state after the mutation
       } catch (e) {
@@ -10988,7 +11436,7 @@ function renderShop(offers, me, items) {
               idempotency_key: `market-buy-${S.character.id}-${buy.id}-${presenceClient.epoch}-${seq}`,
             } };
           }
-          await api(`/market/offers/${buy.id}/buy`, opts);
+          await api(`/market/offers/${buy.id}/buy`, { ...opts, command: "market-buy" });
           S.shopConfirm = null;
           toast(`Покупка состоялась: ${buy.item_name} за ${buy.price} ₽`);
           await refreshShop();  // balance refresh comes from the read model
@@ -11052,7 +11500,7 @@ function renderShop(offers, me, items) {
           // The ONLY create site: the authoritative market validator
           // (price>0, own item, one active offer per object) decides.
           await api("/market/offers", {
-            method: "POST",
+            command: "market-create", method: "POST",
             body: { object_id: Number(sel.value), price: p },
           });
           toast("Предложение создано");
@@ -12164,6 +12612,7 @@ function profileDesireBlock(extraDesireNode) {
       if (saveBtn.disabled) return;
       saveBtn.disabled = true;
       try {
+        // No receipt: see specs/046-common-world-time/spec.md (Registry exemptions).
         const r = await api(`/characters/${S.character.id}/desire`,
           { method: "POST", body: { text: input.value } });
         if (r && r.clarification) {
@@ -12790,7 +13239,7 @@ function renderProfile() {
           class: "primary", onclick: async () => {
             try {
               await api(`/characters/${S.character.id}/outfit`, {
-                method: "PATCH", body: { outfit_mode: outfitSel.value } });
+                command: "outfit", method: "PATCH", body: { outfit_mode: outfitSel.value } });
               S.character.outfit_mode = outfitSel.value;
               toast("Одежда обновлена");
             } catch (e) { toast(e.message, true); }
@@ -13149,4 +13598,8 @@ window.addEventListener("resize", onViewportResize);
 // (and therefore before the world's #310 POI binding), so the handler that
 // runs first can suppress the #313 contextual back when it closes the panel.
 bindReturnKeys();
+document.addEventListener?.("visibilitychange", () => {
+  if (document.visibilityState === "visible") reconcileCommonTime();
+});
+window.addEventListener("online", () => reconcileCommonTime());
 route();
