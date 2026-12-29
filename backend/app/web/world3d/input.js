@@ -236,6 +236,7 @@ export function createInputController({
     if (modalOpen()) return;
     const key = handlers.pickEntity?.(ev.clientX, ev.clientY);
     if (key) handlers.onPickEntity?.(key);
+    else handlers.onCanvasMiss?.(ev.clientX, ev.clientY);
   }
 
   function onContextMenu(ev) {

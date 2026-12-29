@@ -5040,6 +5040,13 @@ body.m3 .map-attribution { bottom: 44px; }
   body.m3 .topbar.m3-hud .tabs button { padding-inline: 2px; }
 }
 
+/* #479 PR-4E: route dash keyframes (keyframes live before the opt-in block
+   so the scoped-selector pin holds; the reduced-motion freeze is toggled by
+   route-overlay.js via the .world3d-route-reduced layer class). */
+@keyframes world3d-route-dash {
+  to { stroke-dashoffset: -18; }
+}
+
 /* #479 opt-in 3D stage — existing world and MMO HUD tokens. */
 .world3d-host {
   position: absolute;
@@ -5052,7 +5059,7 @@ body.m3 .map-attribution { bottom: 44px; }
 .world3d-canvas, .world3d-anchors { position: absolute; inset: 0; width: 100%; height: 100%; }
 .world3d-canvas { display: block; touch-action: none; cursor: grab; }
 .world3d-canvas:active { cursor: grabbing; }
-.world3d-anchors { pointer-events: none; }
+.world3d-anchors { pointer-events: none; z-index: 3; }
 .world3d-anchor {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -5430,6 +5437,148 @@ body.m3 .map-attribution { bottom: 44px; }
     width: auto;
     max-height: 62vh;
   }
+}
+
+.world3d-route-line-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.world3d-route-line-layer[hidden] { display: none; }
+.world3d-route-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+}
+.world3d-route-layer[hidden] { display: none; }
+.world3d-route-line {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.world3d-route-outline {
+  fill: none;
+  stroke: rgba(20, 16, 12, 0.78);
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.world3d-route-stroke {
+  fill: none;
+  stroke: var(--m3-gold);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 10 8;
+  animation: world3d-route-dash 0.9s linear infinite;
+}
+.world3d-route-reduced .world3d-route-stroke {
+  animation: none;
+}
+.world3d-route-pin {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: translate(-50%, -100%);
+  pointer-events: auto;
+  z-index: 4;
+}
+.world3d-route-pin[hidden] { display: none; }
+.world3d-route-pin-head {
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid var(--m3-gold);
+  background: transparent;
+  box-shadow: 0 0 0 1px var(--m3-enamel);
+}
+.world3d-route-pin-stem {
+  width: 2px;
+  height: 14px;
+  background: var(--m3-gold);
+  box-shadow: 0 0 0 1px var(--m3-enamel);
+}
+.world3d-route-pin-fixed .world3d-route-pin-head {
+  width: 16px;
+  height: 16px;
+  background: var(--m3-gold);
+  border-color: var(--m3-enamel);
+  box-shadow: 0 0 0 2px var(--m3-gold), 0 0 0 3px var(--m3-enamel);
+}
+.world3d-route-pin-label {
+  position: absolute;
+  bottom: calc(100% + 2px);
+  padding: 1px 5px;
+  border: 1px solid var(--m3-edge);
+  border-radius: 6px;
+  background: var(--m3-enamel);
+  color: var(--m3-cream);
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.world3d-route-pin-label[hidden] { display: none; }
+.world3d-route-chip {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: min(18rem, calc(100vw - 16px));
+  padding: 3px 6px;
+  border: 1px solid var(--m3-edge);
+  border-radius: 10px;
+  background: var(--m3-enamel);
+  color: var(--m3-cream);
+  box-shadow: var(--m3-shadow);
+  font-size: .7rem;
+  line-height: 1.2;
+  pointer-events: auto;
+  z-index: 6;
+}
+.world3d-route-chip[hidden] { display: none; }
+.world3d-route-meta { color: var(--m3-gold); font-weight: 600; }
+.world3d-route-state { color: var(--m3-cream); }
+.world3d-route-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.world3d-route-btn {
+  box-sizing: border-box;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 2px 8px;
+  border: 1px solid var(--m3-edge);
+  border-radius: 8px;
+  background: var(--m3-gold);
+  color: var(--m3-enamel);
+  font-size: .75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.world3d-route-btn[hidden] { display: none; }
+.world3d-route-btn:disabled { opacity: .55; cursor: default; }
+.world3d-route-btn:focus-visible {
+  outline: 2px solid var(--m3-cream);
+  outline-offset: 2px;
+}
+.world3d-route-cancel {
+  background: transparent;
+  color: var(--m3-cream);
+}
+.world3d-route-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 /* #175: connection banner — persistent offline signal driven by consecutive

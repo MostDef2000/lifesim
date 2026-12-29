@@ -15,7 +15,7 @@ const INIT_TIMEOUT_MS = 8000;
 // HUD/card obstacles excluded from label fitting and card placement.
 const hudSelector = ".m3-hero, .world3d-diag, .world-pill, .m3-toppill, .world3d-compass,"
   + " .world3d-help-btn, .world3d-help, .world-panel, .welcome-card, .place-context,"
-  + " .place-topbar, .world3d-chat-dock";
+  + " .place-topbar, .world3d-chat-dock, .topbar.m3-hud";
 const intersects = (a, b) => a.left < b.right && a.right > b.left
   && a.top < b.bottom && a.bottom > b.top;
 const keyKind = (key) => {
@@ -24,7 +24,7 @@ const keyKind = (key) => {
   return cut >= 0 ? text.slice(0, cut) : "";
 };
 
-export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelContext, onFailure }) {
+export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelContext, onFailure, onBackgroundClick }) {
   let renderer, canvas, post;
   const overlay = createOverlay(host, {
     onSelectEntity: (key) => onSelectEntity?.(key),
@@ -181,6 +181,14 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
   let overlayDirty = false;
   let selectedKey = null;
   const objectFocusNodes = new Map();
+  // #479 PR-4E: the route chip rect from the previous frame joins the label
+  // fitting obstacles; the scoring list excludes it (chip avoids labels, then
+  // labels avoid the chip on the next frame).
+  let chipObstacle = null;
+  let pinObstacle = null;
+  let lastObstacles = [];
+  let lastLabelRects = [];
+  let lastHudRects = [];
 
   const aspectCompensation = () => cam.aspectCompensation();
   const effectiveDistance = () => cam.effectiveDistance();
@@ -250,6 +258,7 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
       keyZoom: (factor) => zoom(factor),
       pickEntity: (x, y) => pickEntity(x, y),
       onPickEntity: (key) => onSelectEntity?.(key),
+      onCanvasMiss: () => onBackgroundClick?.(),
       cancelContext: () => onCancelContext?.(),
     },
   });
@@ -803,6 +812,18 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     return null;
   }
 
+  /* #479 PR-4E round 4: when no slot avoids the opaque route chip the label
+     HIDES (never sits under the chip) — honest declutter; the chip already
+     hard-rejects label rects while any alternative slot exists. */
+  function fitLabelAvoidingChip(point, w, h, topOffset, occupied) {
+    if (!chipObstacle) return fitLabel(point, w, h, topOffset, occupied);
+    const withChip = [...occupied, chipObstacle];
+    const placed = fitLabel(point, w, h, topOffset, withChip);
+    if (!placed) return null;
+    occupied.push(withChip[withChip.length - 1]);
+    return placed;
+  }
+
   function fitMarker(labelRect, occupied) {
     if (!labelRect) return null;
     const { left, right, top, bottom } = labelRect;
@@ -881,6 +902,10 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     post.render();
     const occupied = exclusionRects();
     const hud = occupied.slice();
+    // #479 PR-4E round 3: the destination pin (head+stem+«Цель» badge) is a
+    // hard obstacle for label fitting — labels displace or hide, never sit
+    // under the pin.
+    if (pinObstacle) occupied.push(pinObstacle);
     const heroPoint = anchorsVisible && hero.visible ? project(hero.position) : null;
     heroBounds = heroPoint ? projectHeroBounds() : null;
     if (heroBounds) occupied.push(heroBounds);
@@ -903,15 +928,19 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     }
     // Occupant labels are anchored tightly to their own body, so fit them
     // before the flexible location labels claim the space around a pin.
+    const labelRects = [];
     const occupantPlacements = [...characterMeshes.entries()].map(([key, { mesh, label }]) => {
       const point = anchorsVisible && detailGroup.visible && label.textContent
         ? project(mesh.position) : null;
+      const before = occupied.length;
       const pos = point && fitOccupantLabel(point, avatarScreens.get(key),
         label.offsetWidth, label.offsetHeight, occupied);
+      if (pos && occupied.length > before) labelRects.push(occupied[occupied.length - 1]);
       return { label, pos };
     });
     const heroPlacement = heroLabel && fitLabel(heroPoint, heroLabel.offsetWidth,
       heroLabel.offsetHeight, 18, occupied);
+    if (heroPlacement) labelRects.push(occupied[occupied.length - 1]);
     // Measure max-content boxes before writing positions; hidden labels still have layout.
     const fittedLabels = new Map();
     const placements = [...anchorsByKey.values()].map(({ id, position, node, pin }) => {
@@ -921,8 +950,13 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
       const pinBox = { left: x - 3, right: x + 3, top: y - 3, bottom: y + 3 };
       const pinPoint = hud.some(box => intersects(pinBox, box)) ? null : groundPoint;
       const h = node.offsetHeight;
-      const labelPoint = fitLabel({ x, y: Math.round(y - h / 2 - 8) }, node.offsetWidth, h, -h / 2, occupied);
-      if (labelPoint) fittedLabels.set(id, occupied.at(-1));
+      const labelPoint = fitLabelAvoidingChip(
+        { x, y: Math.round(y - h / 2 - 8) }, node.offsetWidth, h, -h / 2, occupied);
+      if (labelPoint) {
+        const box = occupied[occupied.length - 1];
+        fittedLabels.set(id, box);
+        labelRects.push(box);
+      }
       return { node, pin, pinPoint, labelPoint };
     });
     if (heroLabel) place(heroLabel, heroPlacement);
@@ -963,6 +997,17 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
       thoughts.style.left = `${Math.round(heroPoint.x)}px`;
       thoughts.style.top = `${Math.round(heroBounds.top)}px`;
     }
+    lastObstacles = occupied
+      .filter((rect) => rect !== chipObstacle && rect)
+      .map((rect) => ({
+        left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
+      }));
+    lastLabelRects = labelRects.map((rect) => ({
+      left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
+    }));
+    lastHudRects = hud.map((rect) => ({
+      left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
+    }));
     return {
       width: canvas.width, height: canvas.height, scale,
       triangles: renderer.info.render.triangles, drawCalls: renderer.info.render.drawCalls,
@@ -1121,6 +1166,25 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     projectGround(x, z) {
       groundPoint.set(x, 0, z);
       return project(groundPoint);
+    },
+    /* #479 PR-4E: projected screen point on the terrain surface (slightly
+       lifted) so the route polyline follows the island instead of y=0. */
+    projectTerrain(x, z) {
+      groundPoint.set(x, surfaceY(x, z) + 0.15, z);
+      return project(groundPoint);
+    },
+    obstacleRects: () => ({
+      all: lastObstacles, labels: lastLabelRects, hud: lastHudRects,
+    }),
+    setChipObstacle(rect) {
+      chipObstacle = rect
+        ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }
+        : null;
+    },
+    setPinObstacle(rect) {
+      pinObstacle = rect
+        ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }
+        : null;
     },
     entityData(key) {
       if (key?.startsWith("location:")) {

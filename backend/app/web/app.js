@@ -218,6 +218,108 @@ function world3dCancelContext() {
   }
 }
 
+/* #479 PR-4E: 3D route interaction backend effects. Quote is the read-only
+   authoritative preview; confirm reuses moveTo() with the frozen
+   quote_context; stop/reroute ride the command receipt path. The moveTo
+   byte-pins (m147) stay untouched: the quote travels through
+   pendingRouteQuote and the caught error through the routeErrorCapture
+   side-channel recorded by the pinned refusal matcher. */
+let pendingRouteQuote = null;
+let routeErrorCapture = null;
+
+function recordRouteError(error) {
+  if (routeErrorCapture && error) routeErrorCapture.error = error;
+}
+
+function world3dRouteLocation(raw) {
+  const text = String(raw);
+  return /^\d+$/.test(text) ? Number(text) : raw;
+}
+
+function world3dRouteQuote(locationId) {
+  if (!S.character) return Promise.reject(new Error("character not ready"));
+  return api("/travel/quote", { method: "POST", body: {
+    character_id: S.character.id, location_id: world3dRouteLocation(locationId),
+  } });
+}
+
+async function world3dRouteConfirm({ locationId, quoteContext }) {
+  if (!S.character) throw new Error("character not ready");
+  const loc = (S.mapLocations || []).find((l) => String(l.id) === String(locationId));
+  if (!loc) {
+    throw Object.assign(new Error("location not found"),
+      { status: 422, detail: "ROUTE_UNREACHABLE" });
+  }
+  if (String(loc.id) === String(S.character.location_id)) {
+    throw Object.assign(new Error("already there"),
+      { status: 422, detail: "already_there" });
+  }
+  if (!presenceFlagOn() && S.character.control_mode === "AUTONOMOUS") {
+    throw Object.assign(new Error("autonomous"), { status: 409, detail: "autonomous" });
+  }
+  if (presenceFlagOn() && !presenceAuthorityLive()) {
+    throw Object.assign(new Error("authority_required"),
+      { status: 409, detail: "authority_required" });
+  }
+  if (actionSubmission) {
+    throw Object.assign(new Error("busy"), { status: 409, detail: "busy" });
+  }
+  const capture = { error: null };
+  routeErrorCapture = capture;
+  pendingRouteQuote = quoteContext || null;
+  try {
+    const result = await moveTo(loc);
+    if (capture.error) throw capture.error;
+    if (result === undefined) {
+      // moveTo returned without accepting (continuation token went stale
+      // after the POST): the route flow cancels silently instead of a
+      // generic failure toast.
+      throw Object.assign(new Error("route cancelled"),
+        { status: 0, detail: "route_cancelled", cancelled: true });
+    }
+    return result;
+  } finally {
+    pendingRouteQuote = null;
+    if (routeErrorCapture === capture) routeErrorCapture = null;
+  }
+}
+
+function world3dRouteReroute({ locationId, quoteContext }) {
+  if (!S.character) return Promise.reject(new Error("character not ready"));
+  if (presenceFlagOn() && !presenceAuthorityLive()) {
+    return Promise.reject(Object.assign(new Error("authority_required"),
+      { status: 409, detail: "authority_required" }));
+  }
+  const body = {
+    character_id: S.character.id,
+    location_id: world3dRouteLocation(locationId),
+  };
+  if (quoteContext) body.quote_context = quoteContext;
+  if (presenceAuthorityLive()) {
+    const seq = S.actionSeq;
+    S.actionSeq += 1;
+    body.expected_epoch = presenceClient.epoch;
+    body.idempotency_key = `travel-reroute-${S.character.id}-${presenceClient.epoch}-${seq}`;
+  }
+  return api("/travel/reroute", { command: "travel-reroute", method: "POST", body });
+}
+
+function world3dRouteStop() {
+  if (!S.character) return Promise.reject(new Error("character not ready"));
+  if (presenceFlagOn() && !presenceAuthorityLive()) {
+    return Promise.reject(Object.assign(new Error("authority_required"),
+      { status: 409, detail: "authority_required" }));
+  }
+  const body = { character_id: S.character.id };
+  if (presenceAuthorityLive()) {
+    const seq = S.actionSeq;
+    S.actionSeq += 1;
+    body.expected_epoch = presenceClient.epoch;
+    body.idempotency_key = `travel-stop-${S.character.id}-${presenceClient.epoch}-${seq}`;
+  }
+  return api("/travel/stop", { command: "travel-stop", method: "POST", body });
+}
+
 function world3dObjectCache() {
   const user = S.user;
   const charId = S.character ? S.character.id : null;
@@ -343,6 +445,21 @@ async function mountWorld3d(host) {
       onCancelContext() {
         world3dCancelContext();
       },
+      travel: {
+        quote: world3dRouteQuote,
+        confirm: world3dRouteConfirm,
+        reroute: world3dRouteReroute,
+        stop: world3dRouteStop,
+      },
+      onRouteToast(message, warn) {
+        if (current()) toast(message, warn);
+      },
+      onRouteArrived(destinationId) {
+        if (!current()) return;
+        const loc = (S.mapLocations || []).find(
+          (l) => String(l.id) === String(destinationId));
+        toast(`Вы прибыли: ${(loc && loc.name) || "место"}`);
+      },
     });
     session.runtime.setView("world", { restore: false });
     syncWorld3d();
@@ -427,8 +544,10 @@ const AUTONOMOUS_HINT = "Персонаж действует сам — пере
 // #144/§61: matches the server detail regardless of which error surface
 // (message/detail) the api() wrapper populated; used by every direct-control
 // catch so a stale-state 409 still speaks the localized hint.
-const isAutonomousRefusal = (e) =>
-  String(e.message ?? e.detail ?? "").includes("character is AUTONOMOUS");
+const isAutonomousRefusal = (e) => {
+  recordRouteError(e);
+  return String(e.message ?? e.detail ?? "").includes("character is AUTONOMOUS");
+};
 
 /* #93 (A11): shared load-failure state for alpha-critical screens — the
    failed view keeps its topbar, explains the failure, and offers an explicit
@@ -6194,10 +6313,12 @@ async function moveTo(loc) {
   const token = beginActionSubmission();
   if (!token) return;
   try {
+    const routeQuote = pendingRouteQuote;
     const body = {
       character_id: S.character.id, action_type: "MOVE",
       params: { location_id: loc.id },
     };
+    if (routeQuote) body.quote_context = routeQuote;
     // #399/#441: under the presence authority the command must carry the
     // live fencing epoch and a stable idempotency key (the backend rejects
     // a flag-on command without both: 409 authority_required). Flag OFF
@@ -6221,6 +6342,7 @@ async function moveTo(loc) {
     if (r && r.task_id != null) acceptTask(r, token);
     finishActionSubmission(token);
     toast("Запрос на перемещение принят");
+    return r;
   } catch (e) {
     finishActionSubmission(token);
     if (isAutonomousRefusal(e)) {
