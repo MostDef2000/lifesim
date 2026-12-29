@@ -456,12 +456,12 @@ def _distance(a, b):
 
 
 def _install_active_move(page, path, *, started=100, ends=200,
-                         game_ts=130, scale=600):
+                         game_ts=130, scale=600, paused=False):
     """Align the harness poll fixtures with the manual snapshot so a poll
     tick cannot overwrite the moving state mid-measurement."""
     world = page.js("window.__api['GET /world'].body")
     world = {**world, "game_timestamp": game_ts, "time_scale": scale,
-             "is_paused": False}
+             "is_paused": paused}
     page.js("window.__api['GET /world'] = "
             + json.dumps({"body": world, "status": 200}))
     tasks = {
@@ -477,7 +477,7 @@ def _install_active_move(page, path, *, started=100, ends=200,
             + json.dumps({"body": tasks, "status": 200}))
     locations = page.js("window.__api['GET /locations'].body")
     world_literal = json.dumps({
-        "game_timestamp": game_ts, "time_scale": scale, "is_paused": False,
+        "game_timestamp": game_ts, "time_scale": scale, "is_paused": paused,
     })
     page.js(f"""{DEBUG}.applySnapshot({world_literal},
       {json.dumps(locations)},
@@ -861,8 +861,8 @@ def test_mobile_hover_quote_fixed_moving_screenshots(chromium):
 
 def test_long_route_visuals_pin_densified_collision_and_hero_progress(chromium):
     """Round 3 UI: HUD hard-reject chip placement + layering, pin/label
-    separation, task-path-following route line and hero progress visible
-    between polls."""
+    separation, task-path-following route line and hero progress across
+    snapshots and between polls."""
     overrides = {**BASE, "POST /travel/quote": _reply(QUOTE7),
                  "GET /world": _reply(WORLD_FAST)}
     page = chromium(1440, 900, overrides=overrides, events=EVENTS)
@@ -934,8 +934,12 @@ def test_long_route_visuals_pin_densified_collision_and_hero_progress(chromium):
 
     # Authoritative task path differs from the quote path: the route line and
     # hero follow the server task waypoints once moving.
-    _install_active_move(page, [1, 3, 7], started=1480, ends=1580,
-                         game_ts=1500, scale=600)
+    world_ts = WORLD_FAST["game_timestamp"]
+    task_path = [1, 3, 7]
+    started, ends = world_ts - 10, world_ts + 600
+    # Freeze interpolation so only the snapshot timestamp can move the hero.
+    _install_active_move(page, task_path, started=started, ends=ends,
+                         game_ts=world_ts, paused=True)
     _frames(page, 2)
     task_line = _polyline_metrics(page)
     assert task_line and task_line["count"] > quote_line["count"], (quote_line, task_line)
@@ -943,9 +947,20 @@ def test_long_route_visuals_pin_densified_collision_and_hero_progress(chromium):
     near_loc3 = min(((p[0] - loc3["x"]) ** 2 + (p[1] - loc3["y"]) ** 2) ** 0.5
                     for p in task_line["points"])
     assert near_loc3 < 8, (near_loc3, loc3)
+    first_hero = _hero_projection(page)
+    assert first_hero
+
+    _install_active_move(page, task_path, started=started, ends=ends,
+                         game_ts=world_ts + 120, paused=True)
+    _frames(page, 2)
     mid_hero = _hero_projection(page)
     assert mid_hero
+    assert _distance(mid_hero, first_hero) > 2, (first_hero, mid_hero)
+    assert _distance(mid_hero, dest_point) < _distance(first_hero, dest_point), (
+        first_hero, mid_hero, dest_point)
     assert _distance(mid_hero, origin_hero) > 10, (origin_hero, mid_hero)
+
+    _install_active_move(page, task_path, started=started, ends=ends, game_ts=world_ts + 120)
     page.js("new Promise(r => setTimeout(r, 2000))", await_promise=True)
     after_hero = _hero_projection(page)
     assert after_hero
