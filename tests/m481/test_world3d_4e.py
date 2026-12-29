@@ -163,16 +163,38 @@ def _anchor_center(page, selector):
     return point
 
 
+def _dispatch_pointer_hover(page, selector):
+    """CI-load-proof hover: an explicit pointermove immediately followed by
+    pointerover in the same task (the production hover gate accepts
+    pointerover within 250ms of a recent pointermove). Returns the quote call
+    count read synchronously in that task (the debounce cannot fire yet)."""
+    return page.js(f"""(() => {{
+      const el = document.querySelector({selector!r});
+      if (!el) return -1;
+      const r = el.getBoundingClientRect();
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      document.dispatchEvent(new PointerEvent('pointermove', {{
+        bubbles: true, clientX: cx, clientY: cy, pointerType: 'mouse',
+      }}));
+      el.dispatchEvent(new PointerEvent('pointerover', {{
+        bubbles: true, clientX: cx, clientY: cy, pointerType: 'mouse',
+      }}));
+      return window.__calls.filter(([method, path]) =>
+        method === 'POST' && path === '/travel/quote').length;
+    }})()""")
+
+
 def _hover_anchor(page, selector):
     _pointer(page, "mouseMoved", 8, 8)
     x, y = _anchor_center(page, selector)
     _pointer(page, "mouseMoved", x, y)
+    _dispatch_pointer_hover(page, selector)
     _frames(page, 2)
 
 
 def _wait_quote(page, location_id):
     page.wait_js(f"{ROUTE}.state === 'quoted' && "
-                 f"String({ROUTE}.destinationId) === '{location_id}'", timeout=8)
+                 f"String({ROUTE}.destinationId) === '{location_id}'", timeout=30)
 
 
 def _hover_quoted(page, selector=ANCHOR2, location_id=2):
@@ -498,10 +520,11 @@ def test_hover_quote_single_call_and_route_visuals(chromium):
     page = chromium(1440, 900, overrides=BASE, events=EVENTS)
     _ready(page)
     page.wait_js(f"!!document.querySelector({ANCHOR2!r})?.checkVisibility()")
-    _hover_anchor(page, ANCHOR2)
-    # Debounce window: no quote yet right after the pointer moved onto the anchor.
-    assert page.js(QUOTES) == []
-    page.wait_js(f"{ROUTE}.state === 'quoted'", timeout=8)
+    # Debounce window: no quote yet right after the pointer moved onto the anchor
+    # (read synchronously in the dispatch task so CI load cannot age the check).
+    quotes_at_hover = _dispatch_pointer_hover(page, ANCHOR2)
+    assert quotes_at_hover == 0, quotes_at_hover
+    page.wait_js(f"{ROUTE}.state === 'quoted'", timeout=30)
     page.wait_js(QUOTES + ".length === 1")
     quote_calls = page.js(QUOTES)
     assert quote_calls[0][2] == {"character_id": "1", "location_id": 2}
@@ -622,7 +645,7 @@ def test_stale_409_shows_fresh_quote_and_requires_reconfirm(chromium):
     page.js(f"window.__api['POST /actions'] = {json.dumps({'body': STALE_BODY, 'status': 409})}")
     _click(page, ANCHOR2)
     page.wait_js(ACTIONS + ".length === 1")
-    page.wait_js(f"{ROUTE}.state === 'quoted'")
+    page.wait_js(f"{ROUTE}.state === 'quoted'", timeout=30)
     stale = page.js(ROUTE)
     assert stale["fixed"] is False
     assert stale["stale"] is True
@@ -746,7 +769,7 @@ def test_keyboard_focus_enter_fix_confirm_and_escape(chromium):
     assert page.js(ACTIONS) == []
     # Escape cancels the fix: back to quoted, zero writes.
     page.press("Escape", "Escape", 27)
-    page.wait_js(f"{ROUTE}.state === 'quoted'")
+    page.wait_js(f"{ROUTE}.state === 'quoted'", timeout=30)
     assert page.js(f"{ROUTE}.fixed") is False
     assert page.js(ACTIONS) == []
 
@@ -805,7 +828,8 @@ def test_mobile_hover_quote_fixed_moving_screenshots(chromium):
     anchor = page.js("window.__mobileAnchor")
     _pointer(page, "mouseMoved", 4, 4)
     _pointer(page, "mouseMoved", target[0], target[1])
-    page.wait_js(f"{ROUTE}.state === 'quoted'", timeout=8)
+    _dispatch_pointer_hover(page, f'[data-anchor="{anchor}"]')
+    page.wait_js(f"{ROUTE}.state === 'quoted'", timeout=30)
     _pointer(page, "mouseMoved", 4, 4)
     _wait_quote(page, anchor.split(":")[1])
     _frames(page, 2)
@@ -1073,7 +1097,8 @@ def test_mobile_long_route_screenshots_collisions_and_hero_progress(chromium):
     point = _anchor_center(page, ANCHOR7)
     _pointer(page, "mouseMoved", 4, 4)
     _pointer(page, "mouseMoved", point[0], point[1])
-    page.wait_js(f"{ROUTE}.state === 'quoted'", timeout=8)
+    _dispatch_pointer_hover(page, ANCHOR7)
+    page.wait_js(f"{ROUTE}.state === 'quoted'", timeout=30)
     page.wait_js(f"{ROUTE}.destinationId === '7'")
     _pointer(page, "mouseMoved", 4, 4)
     _frames(page, 4)

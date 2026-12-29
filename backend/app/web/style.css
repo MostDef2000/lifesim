@@ -5543,8 +5543,19 @@ body.m3 .map-attribution { bottom: 44px; }
   z-index: 6;
 }
 .world3d-route-chip[hidden] { display: none; }
-.world3d-route-meta { color: var(--m3-gold); font-weight: 600; }
-.world3d-route-state { color: var(--m3-cream); }
+.world3d-route-meta {
+  color: var(--m3-gold);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.world3d-route-state {
+  color: var(--m3-cream);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .world3d-route-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .world3d-route-btn {
   box-sizing: border-box;

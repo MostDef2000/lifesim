@@ -291,12 +291,15 @@ export function createRouteView(host, handlers = {}) {
       pinReject: pinOverlap > 0 ? 1 : 0,
       labelReject: labelOverlap > 0 ? 1 : 0,
       hudOverlap,
-      pinOverlap,
-      labelOverlap,
+      pinOverlapArea: pinOverlap,
+      labelOverlapArea: labelOverlap,
       overlap: allOverlap + (outOfBounds ? width * height : 0),
     };
   }
 
+  /* Round 5 CI repair: fallback ordering compares the overlap AREAS, not
+     only booleans — among rejected candidates minimize pin overlap area
+     first, then label overlap area (severity HUD > pin > labels). */
   function betterCandidate(candidate, current) {
     if (!current) return true;
     if (candidate.hudReject !== current.hudReject) {
@@ -305,17 +308,17 @@ export function createRouteView(host, handlers = {}) {
     if (candidate.pinReject !== current.pinReject) {
       return candidate.pinReject < current.pinReject;
     }
+    if (candidate.pinOverlapArea !== current.pinOverlapArea) {
+      return candidate.pinOverlapArea < current.pinOverlapArea;
+    }
     if (candidate.labelReject !== current.labelReject) {
       return candidate.labelReject < current.labelReject;
     }
+    if (candidate.labelOverlapArea !== current.labelOverlapArea) {
+      return candidate.labelOverlapArea < current.labelOverlapArea;
+    }
     if (candidate.hudOverlap !== current.hudOverlap) {
       return candidate.hudOverlap < current.hudOverlap;
-    }
-    if (candidate.pinOverlap !== current.pinOverlap) {
-      return candidate.pinOverlap < current.pinOverlap;
-    }
-    if (candidate.labelOverlap !== current.labelOverlap) {
-      return candidate.labelOverlap < current.labelOverlap;
     }
     return candidate.overlap < current.overlap;
   }
@@ -404,11 +407,19 @@ export function createRouteView(host, handlers = {}) {
     // badge union), never just the ground point.
     const pinTop = pinRect ? pinRect.top : anchorY;
     const pinBottom = pinRect ? pinRect.bottom : anchorY;
+    const pinLeft = pinRect ? pinRect.left : anchorX;
+    const pinRight = pinRect ? pinRect.right : anchorX;
+    const pinMidY = (pinTop + pinBottom) / 2;
     const candidates = [
       { left: anchorX - cw / 2, top: pinTop - ch - 8 },
       { left: anchorX - cw / 2, top: pinBottom + 8 },
       { left: anchorX + gap, top: anchorY - ch / 2 },
       { left: anchorX - cw - gap, top: anchorY - ch / 2 },
+      // Side slots anchored off the full pin rect at mid-height (narrow
+      // mobile candidates; clamping may still cross the pin — the pinOverlap
+      // area ranking picks the least-bad and rejects any crossing slot).
+      { left: pinLeft - cw - 8, top: pinMidY - ch / 2 },
+      { left: pinRight + 8, top: pinMidY - ch / 2 },
       // Viewport docks (bottom/top) keep the chip clear of crowded labels on
       // narrow screens; clamped into the host bounds below.
       { left: 8, top: height - ch - 8 },
