@@ -5281,6 +5281,9 @@ body.m3 .map-attribution { bottom: 44px; }
   color: var(--w-accent);
 }
 .world3d-card-docked { max-width: none; }
+@media (min-width: 721px) {
+  .world3d-card-docked { max-width: 420px; }
+}
 .world3d-object-focus {
   position: absolute;
   width: 1px;
@@ -5321,11 +5324,16 @@ body.m3 .map-attribution { bottom: 44px; }
   right: 8px;
   bottom: auto;
   width: min(13rem, calc(100% - 16px));
-  max-height: 180px;
+  max-height: 280px;
   overflow: auto;
   padding: 6px 8px;
   font-size: .6875rem;
   line-height: 1.3;
+}
+.world3d-active.place-shell .world3d-diag .world3d-diag-status,
+.world3d-active.place-shell .world3d-diag .world3d-diag-result {
+  font-size: .625rem;
+  line-height: 1.25;
 }
 .world3d-active.place-shell .world3d-diag .world3d-btn {
   min-height: 28px;
@@ -5512,6 +5520,16 @@ body.m3 .map-attribution { bottom: 44px; }
   border-color: var(--m3-enamel);
   box-shadow: 0 0 0 2px var(--m3-gold), 0 0 0 3px var(--m3-enamel);
 }
+.world3d-route-pin-blocked .world3d-route-pin-head {
+  width: 16px;
+  height: 16px;
+  border-color: var(--m3-coral);
+  background: transparent;
+  box-shadow: 0 0 0 2px var(--m3-coral), 0 0 0 3px var(--m3-enamel);
+}
+.world3d-route-pin-blocked .world3d-route-pin-stem {
+  background: var(--m3-coral);
+}
 .world3d-route-pin-label {
   position: absolute;
   bottom: calc(100% + 2px);
@@ -5596,6 +5614,10 @@ body.m3 .map-attribution { bottom: 44px; }
    pollEvents failures (WS close is routine on navigation, never drives it).
    Warm-warn family on the dark panel bg; fixed top-center, below nothing —
    .toast sits bottom, so same z-index as .toast is safe. */
+/* #479 PR-4F: 3D mode lifts the toast above the bottom nav pill only; the
+   global toast keeps its original bottom offset outside the 3D screens. */
+body.world3d-active .toast,
+body:has(.world3d-active) .toast { bottom: 128px; }
 .conn-banner {
   position: fixed;
   top: 14px;

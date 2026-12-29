@@ -788,7 +788,7 @@ def test_keyboard_focus_enter_fix_confirm_and_escape(chromium):
 def test_dom_mode_never_quotes_or_reroutes(chromium):
     """Without ?view3d=1 the DOM Living Map is untouched: hovering a map
     anchor issues no /travel/quote and no route writes."""
-    page = chromium(1440, 900, "", overrides=BASE, events=EVENTS)
+    page = chromium(1440, 900, "?view3d=0", overrides=BASE, events=EVENTS)
     page.wait_js("!!document.querySelector('.map-card .anchor[data-loc-id]')")
     center = page.js("""(() => {
       const el = document.querySelector('.map-card .anchor[data-loc-id="2"]')

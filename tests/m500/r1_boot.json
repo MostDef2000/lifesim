@@ -30,7 +30,24 @@
       "/static/static/map/tiles/lod1/1-2.webp",
       "/static/static/map/tiles/manifest.json",
       "/static/static/map/world-island.jpg",
-      "/static/style.css"
+      "/static/style.css",
+      "/static/vendor/three/three.core.js",
+      "/static/vendor/three/three.tsl.js",
+      "/static/vendor/three/three.webgpu.js",
+      "/static/world3d/bridge.js",
+      "/static/world3d/camera.js",
+      "/static/world3d/diagnostics.js",
+      "/static/world3d/entities.js",
+      "/static/world3d/input.js",
+      "/static/world3d/layout.js",
+      "/static/world3d/lod.js",
+      "/static/world3d/materials.js",
+      "/static/world3d/overlay.js",
+      "/static/world3d/renderer.js",
+      "/static/world3d/route-controller.js",
+      "/static/world3d/route-overlay.js",
+      "/static/world3d/runtime.js",
+      "/static/world3d/terrain.js"
     ]
   },
   "inventory": {

@@ -1,3 +1,4 @@
+import { emitEntityAction, emitEntitySelected, ensureHooks, entityHookPayload } from "./bridge.js";
 import { backendLabelFor, createDiagnosticsPanel } from "./diagnostics.js";
 import { createEntityRegistry, eventMarkers } from "./entities.js";
 import { layoutPosition } from "./layout.js";
@@ -10,6 +11,7 @@ import { heroPose } from "./terrain.js";
 export function mount(host, options = {}) {
   const doc = host.ownerDocument;
   const win = doc.defaultView;
+  ensureHooks(win);
   let disposed = false, initialized = false, raf = null, frameCount = 0;
   let width = 0, height = 0, pixelRatio = 0;
   let backendLabel = "", frameData = {};
@@ -23,6 +25,10 @@ export function mount(host, options = {}) {
     onCancelContext: cancelContext,
     onFailure: fail,
     onBackgroundClick: () => routeController?.backgroundClick(),
+    onLensRequest: (frame, point) => options.onLensRequest?.(
+      frame, entityHookPayload(stage.entityData(frame.hit?.entityId)), point),
+    isLensOpen: options.isLensOpen,
+    onEntityAction: (entity, action) => emitEntityAction(win, entity, action),
   });
   const diagnostics = createDiagnosticsPanel(host, {
     backendLabel: "Запуск 3D…",
@@ -54,8 +60,7 @@ export function mount(host, options = {}) {
 
   /* #479 PR-4E: route interaction. The DOM overlay projects the quote path
      each frame; the controller owns the state machine and backend effects.
-     Only ?view3d=1 mounts this runtime, so the DOM Living Map never sees
-     route quotes or route writes. */
+     The DOM Living Map never mounts this runtime or sees its route writes. */
   const routeView = createRouteView(host, {
     onHover: (locationId) => routeController?.hoverLocation(locationId),
     onHoverLeave: () => routeController?.hoverLeave(),
@@ -281,6 +286,9 @@ export function mount(host, options = {}) {
     const data = stage.entityData(key);
     if (!data) return;
     const idText = String(data.id);
+    const here = selfLocationId !== null
+      && String(data.locationId ?? (data.kind === "location" ? data.id : "")) === String(selfLocationId);
+    const entity = entityHookPayload(data, { here });
     if (data.kind === "location" && view === "world") {
       // #479 PR-4E: an active hover/fixed quote owns the location click —
       // first activation fixes, second confirms (never opens the POI card
@@ -289,10 +297,9 @@ export function mount(host, options = {}) {
       stage.hideEntityCard();
       stage.setSelectionKey(key);
       options.onSelect?.(idText);
+      emitEntitySelected(win, entity);
       return;
     }
-    const here = data.locationId !== null && data.locationId !== undefined
-      && selfLocationId !== null && String(data.locationId) === String(selfLocationId);
     let title = data.name || `#${idText}`;
     let subtitle;
     if (data.kind === "location") {
@@ -311,7 +318,10 @@ export function mount(host, options = {}) {
       key, title, subtitle,
       locationId: data.locationId ?? null,
       here,
+      entity,
+      actionSlot: typeof ensureHooks(win).onEntityAction === "function",
     });
+    emitEntitySelected(win, entity);
   }
 
   function clearSelection() {
@@ -344,8 +354,9 @@ export function mount(host, options = {}) {
       stage.setSelectionKey(key || null);
     },
     cancelContext,
-    getInteractionFrame: () => (disposed ? null : stage.getInteractionFrame()),
+    getInteractionFrame: (options) => (disposed ? null : stage.getInteractionFrame(options)),
     projectEntity: (key) => (disposed ? null : stage.projectEntity(key)),
+    projectFootprint: (key) => (disposed ? null : stage.projectFootprint(key)),
     projectGround: (x, z) => (disposed ? null : stage.projectGround(x, z)),
     getViewContext: () => ({
       view, ...stage.cameraState(), context: { ...context },

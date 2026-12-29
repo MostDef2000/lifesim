@@ -10,8 +10,10 @@
      - scene: LMB / one-finger drag pan, RMB drag rotate, wheel zoom-to-cursor,
        two-finger pinch zoom + twist yaw, keyboard pan/zoom, LMB click / tap
        pick, RMB click cancel.
-   Lens conflict prep (#491): the wheel at the near zoom limit is a no-op —
-   the lens is NOT opened in PR-4C; getInteractionFrame() exposes the stub. */
+   Lens bridge (#491, wired in PR-4F): a zoom-in wheel that cannot move the
+   camera at the near limit requests the lens at the pointer point
+   (handlers.lensWheel); getInteractionFrame().wheel reports the bridge and
+   the current lens open state. */
 
 export const INPUT_PRIORITY = Object.freeze(["modal", "card", "scene"]);
 const DRAG_THRESHOLD = 5;
@@ -251,7 +253,13 @@ export function createInputController({
     const height = canvas ? canvas.height : 0;
     const pixels = ev.deltaY * (ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? height : 1);
     const factor = Math.exp(Math.max(-0.6, Math.min(0.6, pixels * 0.0015)));
-    handlers.zoomAt?.(factor, ev.clientX, ev.clientY);
+    const atLimit = handlers.atDistanceLimit?.() === true;
+    const changed = handlers.zoomAt?.(factor, ev.clientX, ev.clientY);
+    // #479 PR-4F lens bridge: further zoom-in at the near limit opens the
+    // lens through the runtime bridge (raycast at the pointer).
+    if (factor < 1 && changed === false && atLimit) {
+      handlers.lensWheel?.(ev.clientX, ev.clientY);
+    }
   }
 
   listen(host, "keydown", onKeyDown);
@@ -277,8 +285,7 @@ export function createInputController({
       events.abort();
     },
     isDragging: () => Boolean(drag),
-    /* Lens hook stub (#491): reports who owns input and that the wheel never
-       opens a lens in 4C. */
+    /* Input arbitration (#491): who owns input and the lens wheel bridge. */
     getInteractionFrame() {
       const modal = modalOpen();
       const card = cardOpen();
@@ -287,7 +294,10 @@ export function createInputController({
         order: [...INPUT_PRIORITY],
         modal, card, scene: !modal,
         pointers: pointers.size, multi: Boolean(multi),
-        wheel: { lensOpen: false, lensHook: "stub" },
+        wheel: {
+          lensOpen: Boolean(handlers.isLensOpen?.()),
+          lensHook: "bridge",
+        },
       };
     },
   };

@@ -79,9 +79,8 @@ export function createCamera(options = {}) {
       yaw -= dx * 0.008;
       pitch = clamp(pitch + dy * 0.007, limits.minPitch, limits.maxPitch);
     },
-    /* Returns true when the distance actually changed (lens hook stub in
-       input.js uses this: a wheel at the near limit is a no-op, never a
-       lens trigger in PR-4C). */
+    /* Returns true when the distance actually changed; the wheel bridge
+       uses an unchanged zoom-in at the near limit to request the lens. */
     zoom(factor) {
       if (!Number.isFinite(factor) || factor <= 0) return false;
       const next = clamp(distance * factor, minDistance(), limits.maxDistance);

@@ -193,7 +193,7 @@ def open_page(tmp_path):
                             "features": [{"name": "prefers-reduced-motion", "value": "reduce"}],
                         })
                         origin = f"http://127.0.0.1:{server.socket.getsockname()[1]}"
-                        page.call("Page.navigate", {"url": f"{origin}/#/{route}"})
+                        page.call("Page.navigate", {"url": f"{origin}/?view3d=0#/{route}"})
                         ready = ".world-shell" if route == "world" else "#scene-act-input"
                         page.wait_js(
                             "document.readyState === 'complete' && "

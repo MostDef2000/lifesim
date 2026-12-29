@@ -507,13 +507,13 @@ def test_gestures_selection_card_and_help(chromium):
     page.wait_js("!document.querySelector('#poi-card')")
     assert page.js(f"{VIEW}.selection") is None
 
-    # Lens conflict prep: wheel at the near limit does not open a lens.
+    # 4F: wheel zoom-in beyond the near limit opens the lens bridge.
     for _ in range(6):
         cx, cy = _canvas_center(page)
         _wheel_at(page, cx, cy, -1200)
     page.wait_js(f"{DEBUG}.getInteractionFrame().zoom.atLimit === true")
     frame = page.js(f"{DEBUG}.getInteractionFrame()")
-    assert frame["wheel"] == {"lensOpen": False, "lensHook": "stub"}
+    assert frame["wheel"] == {"lensOpen": True, "lensHook": "bridge"}
     assert page.js(ACTIONS) == []
     _no_script_errors(page)
 

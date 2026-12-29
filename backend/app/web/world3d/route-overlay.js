@@ -357,6 +357,10 @@ export function createRouteView(host, handlers = {}) {
       return empty;
     }
     const hasQuote = Boolean(snapshot.quote);
+    // #479 PR-4F: a blocked (unavailable, non-stale) route keeps a red
+    // outline pin on the hovered entity ground point; the stale-null case
+    // keeps the existing no-pin behaviour.
+    const blocked = snapshot.state === "unavailable" && !snapshot.stale;
     const points = [];
     if (hasQuote) {
       for (const point of geometry.pathPoints || []) {
@@ -371,21 +375,24 @@ export function createRouteView(host, handlers = {}) {
     outline.setAttribute("points", pointsAttr);
     polyline.setAttribute("points", pointsAttr);
     let dest = null;
-    if (hasQuote && snapshot.destinationId !== null && snapshot.destinationId !== undefined) {
-      dest = handlers.projectLocation?.(snapshot.destinationId) || null;
+    const destinationId = snapshot.destinationId;
+    if ((hasQuote || blocked) && destinationId !== null && destinationId !== undefined) {
+      dest = handlers.projectLocation?.(destinationId) || null;
       if (!dest && geometry.destination) {
         dest = handlers.projectGround?.(geometry.destination.x, geometry.destination.z) || null;
       }
     }
     const hostRect = host.getBoundingClientRect();
-    if (dest && hasQuote) {
+    if (dest && (hasQuote || blocked)) {
       // The pin stays at the ground point (projected destination); its rect
       // (head+stem+visible «Цель» badge) is the label-fitting obstacle.
       pin.hidden = false;
+      pin.classList.toggle("world3d-route-pin-blocked", blocked);
       pin.style.left = `${Math.round(dest.x)}px`;
       pin.style.top = `${Math.round(dest.y)}px`;
     } else {
       pin.hidden = true;
+      pin.classList.remove("world3d-route-pin-blocked");
     }
     let pinRect = null;
     if (!pin.hidden) {
@@ -410,7 +417,7 @@ export function createRouteView(host, handlers = {}) {
     const pinLeft = pinRect ? pinRect.left : anchorX;
     const pinRight = pinRect ? pinRect.right : anchorX;
     const pinMidY = (pinTop + pinBottom) / 2;
-    const candidates = [
+    const entityCandidates = [
       { left: anchorX - cw / 2, top: pinTop - ch - 8 },
       { left: anchorX - cw / 2, top: pinBottom + 8 },
       { left: anchorX + gap, top: anchorY - ch / 2 },
@@ -420,6 +427,18 @@ export function createRouteView(host, handlers = {}) {
       // area ranking picks the least-bad and rejects any crossing slot).
       { left: pinLeft - cw - 8, top: pinMidY - ch / 2 },
       { left: pinRight + 8, top: pinMidY - ch / 2 },
+      // Wider entity-anchored ring (keeps the chip spatially tied to the
+      // hovered entity even when the nearest slots are crowded).
+      { left: anchorX - cw / 2, top: pinTop - ch * 2 - 16 },
+      { left: anchorX - cw / 2, top: pinBottom + ch + 16 },
+      { left: pinLeft - cw - 28, top: pinMidY - ch / 2 },
+      { left: pinRight + 28, top: pinMidY - ch / 2 },
+    ];
+    // #479 PR-4F: the blocked frame must anchor the chip to the hovered
+    // entity (never an unanchored viewport-edge dock). Other states keep
+    // the original viewport-dock fallbacks for crowded narrow screens.
+    const candidates = blocked ? entityCandidates : [
+      ...entityCandidates.slice(0, 6),
       // Viewport docks (bottom/top) keep the chip clear of crowded labels on
       // narrow screens; clamped into the host bounds below.
       { left: 8, top: height - ch - 8 },

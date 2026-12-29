@@ -80,6 +80,7 @@ let observedPlayerLocId = null;
 let navEpoch = 0;
 
 let world3d = null;
+let world3dFailed = false;
 /* #479 PR-4C: bounded per-location object projection cache for the 3D view.
    Keyed to one session identity; invalidated by object/item feed events
    (generic envelope only) and dropped with the runtime. */
@@ -94,7 +95,7 @@ let world3dHold = null;
 let world3dRestoreOrigin = false;
 
 function world3dOptIn(search) {
-  return typeof search === "string" && search.slice(1).split("&").includes("view3d=1");
+  return !(typeof search === "string" && search.slice(1).split("&").includes("view3d=0"));
 }
 
 function disposeWorld3d() {
@@ -414,6 +415,7 @@ async function mountWorld3d(host) {
   function fallback() {
     if (!current()) return;
     const stage = host.parentElement;
+    world3dFailed = true;
     disposeWorld3d();
     stage.append(el("p", { class: "world3d-unavailable", role: "status" },
       "Не удалось открыть 3D. Доступна обычная карта."));
@@ -424,6 +426,19 @@ async function mountWorld3d(host) {
     if (!current()) return;
     session.runtime = mount(host, {
       onFailure: fallback,
+      isLensOpen: () => lensState.open,
+      onLensRequest(frame, entity, point) {
+        if (!current()) return;
+        if (!lensState.open) toggleLens();
+        const box = lensBounds(host.querySelector(".world3d-canvas"));
+        if (frame.hit && entity?.id != null && box) {
+          const kind = entity.kind === "object" ? "world_object" : entity.kind;
+          startLensObservation({ kind, id: String(entity.id) }, entity.name,
+            lensArea(point, point, box, false), "scene");
+        } else {
+          showLensHint("Выберите место или объект. Для области без цели сначала откройте снимок.");
+        }
+      },
       onReady() {
         if (!current()) return;
         applyWorld3dChrome(session);
@@ -474,6 +489,7 @@ async function mountWorld3d(host) {
    live binding S.chatDraft keeps its m175 semantics WITHIN a session. */
 function resetGameUiContext() {
   disposeWorld3d();
+  world3dFailed = false;
   resetLens();
   clearCanonicalPortrait();
   mmoWeatherRead = null;
@@ -5677,7 +5693,7 @@ function renderWorld(locs, tasksData) {
   const inspectBtn = el("button", { class: "world-inspect", type: "button",
       onclick: () => setMapLod("region"), title: "Приблизить карту до района" },
     svgIcon(ICON_EYE), "Осмотреть окрестности");
-  const world3dHost = world3dOptIn(location.search)
+  const world3dHost = !world3dFailed && world3dOptIn(location.search)
     ? (world3d?.host || el("div", { class: "world3d-host" })) : null;
 
   app.replaceChildren(

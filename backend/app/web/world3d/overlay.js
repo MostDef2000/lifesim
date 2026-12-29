@@ -100,9 +100,11 @@ function scoreCandidate(box, obstacles, viewport) {
 }
 
 /* Card placement: desktop picks the side of the anchor with the most free
-   space (zero-overlap candidates first, avoiding hero + HUD rects); mobile
-   uses a docked sheet spanning the viewport width, placed in the free band
-   (preferring the bottom sheet) that avoids the same obstacles. */
+   space (zero-overlap candidates first, avoiding hero + HUD + label rects
+   and the selected entity's projected footprint); mobile uses a docked sheet
+   spanning the viewport width, placed in the free band (preferring the
+   bottom sheet) that avoids the same obstacles. If no desktop side is free,
+   the docked fallback takes over instead of covering labels/footprints. */
 export function chooseCardPlacement(input = {}) {
   const viewport = input.viewport || { width: 0, height: 0 };
   const card = input.cardSize || { width: 0, height: 0 };
@@ -110,6 +112,9 @@ export function chooseCardPlacement(input = {}) {
   const gap = input.gap ?? 10;
   const obstacles = [
     ...(input.hudRects || []),
+    ...(input.labelRects || []),
+    ...(input.entityRects || []),
+    ...(input.footprints || []),
     ...(input.heroRect ? [input.heroRect] : []),
   ].filter((r) => r && r.right > r.left && r.bottom > r.top)
     .map((r) => ({ left: r.left, right: r.right, top: r.top, bottom: r.bottom }));
@@ -133,7 +138,7 @@ export function chooseCardPlacement(input = {}) {
   }
   const mobile = input.mobile === true || viewport.width <= 720;
 
-  if (mobile) {
+  const dockedSheet = () => {
     const width = Math.max(120, viewport.width - margin * 2);
     const h = Math.max(1, card.height || 1);
     const candidates = [];
@@ -158,41 +163,96 @@ export function chooseCardPlacement(input = {}) {
       box: { left: margin, right: margin + width, top, bottom: top + h },
       overlaps: best ? best.score : 0,
     };
-  }
+  };
+
+  if (mobile) return dockedSheet();
+
+  /* #479 PR-4F round 3: desktop fallback is COMPACT (max 420px), anchored
+     bottom-right above the nav/HUD instead of a full-width sheet. */
+  const dockedCompact = () => {
+    const width = Math.min(420, Math.max(120, viewport.width - margin * 2));
+    const h = Math.max(1, card.height || 1);
+    const left = Math.max(margin, viewport.width - margin - width);
+    const topCandidates = [
+      viewport.height - margin - h,
+      ...obstacles.filter((r) => r.bottom > viewport.height * 0.65)
+        .map((r) => r.top - gap - h),
+      margin,
+    ];
+    let best = null;
+    topCandidates.forEach((raw, i) => {
+      const top = clamp(raw, margin, Math.max(margin, viewport.height - h - margin));
+      const box = { left, right: left + width, top, bottom: top + h };
+      const score = scoreCandidate(box, obstacles, viewport);
+      // Among equally clear slots prefer the lowest one (above the nav pill).
+      if (!best || score < best.score - 1e-6
+          || (Math.abs(score - best.score) <= 1e-6 && top > best.top)) {
+        best = { top, score, box, index: i };
+      }
+    });
+    return {
+      docked: true, side: "bottom",
+      left, top: best ? best.top : margin, width,
+      box: best ? best.box : { left, right: left + width, top: margin, bottom: margin + h },
+      overlaps: best ? best.score : 0,
+    };
+  };
 
   const w = Math.max(1, card.width || 1);
   const h = Math.max(1, card.height || 1);
-  const cx = (anchor.left + anchor.right) / 2;
-  const cy = (anchor.top + anchor.bottom) / 2;
+  // Desktop side candidates start outside the union of the anchor and the
+  // selected entity's projected footprint (never over the pier deck).
+  let base = anchor;
+  for (const rect of [...(input.entityRects || []), ...(input.footprints || [])]) {
+    if (rect && rect.right > rect.left && rect.bottom > rect.top) {
+      base = {
+        left: Math.min(base.left, rect.left), right: Math.max(base.right, rect.right),
+        top: Math.min(base.top, rect.top), bottom: Math.max(base.bottom, rect.bottom),
+      };
+    }
+  }
+  const cx = (base.left + base.right) / 2;
+  const cy = (base.top + base.bottom) / 2;
   const heroCenter = input.heroRect
     ? { x: (input.heroRect.left + input.heroRect.right) / 2,
         y: (input.heroRect.top + input.heroRect.bottom) / 2 }
     : null;
   const sides = [
-    { side: "right", left: anchor.right + gap, top: cy - h / 2 },
-    { side: "left", left: anchor.left - gap - w, top: cy - h / 2 },
-    { side: "bottom", left: cx - w / 2, top: anchor.bottom + gap },
-    { side: "top", left: cx - w / 2, top: anchor.top - gap - h },
+    { side: "right", axis: "y", left: base.right + gap, top: cy - h / 2 },
+    { side: "left", axis: "y", left: base.left - gap - w, top: cy - h / 2 },
+    { side: "bottom", axis: "x", left: cx - w / 2, top: base.bottom + gap },
+    { side: "top", axis: "x", left: cx - w / 2, top: base.top - gap - h },
   ];
+  const shifts = [0, -24, 24, -48, 48];
   let best = null;
-  sides.forEach((c, i) => {
-    const left = clamp(c.left, margin, Math.max(margin, viewport.width - w - margin));
-    const top = clamp(c.top, margin, Math.max(margin, viewport.height - h - margin));
-    const box = { left, right: left + w, top, bottom: top + h };
-    let score = scoreCandidate(box, obstacles, viewport);
-    // Hero-adjacent character/object anchors prefer the side away from the
-    // hero projection so the card never drifts over the face/hands area.
-    if (heroCenter && (input.anchorKind === "character" || input.anchorKind === "object")) {
-      const awayX = (box.left + box.right) / 2 - cx;
-      const heroX = heroCenter.x - cx;
-      if (awayX * heroX > 0) score += 0.25 * Math.min(w, h);
+  let index = 0;
+  for (const side of sides) {
+    for (const shift of shifts) {
+      const leftRaw = side.left + (side.axis === "x" ? shift : 0);
+      const topRaw = side.top + (side.axis === "y" ? shift : 0);
+      const left = clamp(leftRaw, margin, Math.max(margin, viewport.width - w - margin));
+      const top = clamp(topRaw, margin, Math.max(margin, viewport.height - h - margin));
+      const box = { left, right: left + w, top, bottom: top + h };
+      let score = scoreCandidate(box, obstacles, viewport);
+      // Hero-adjacent character/object anchors prefer the side away from the
+      // hero projection so the card never drifts over the face/hands area.
+      if (heroCenter && (input.anchorKind === "character" || input.anchorKind === "object")) {
+        const awayX = (box.left + box.right) / 2 - cx;
+        const heroX = heroCenter.x - cx;
+        if (awayX * heroX > 0) score += 0.25 * Math.min(w, h);
+      }
+      if (!best || score < best.score - 1e-6) {
+        best = { side: side.side, left, top, score, index, box };
+      }
+      index += 1;
     }
-    if (!best || score < best.score - 1e-6) best = { ...c, left, top, score, index: i, box };
-  });
+  }
+  // No free anchored side: fall back to the compact desktop dock.
+  if (!best || best.score > 1e-6) return dockedCompact();
   return {
-    docked: false, side: best ? best.side : "right",
-    left: best ? best.left : margin, top: best ? best.top : margin,
-    box: best ? best.box : null, overlaps: best ? best.score : 0,
+    docked: false, side: best.side,
+    left: best.left, top: best.top,
+    box: best.box, overlaps: best.score,
   };
 }
 
@@ -343,6 +403,17 @@ export function createOverlay(host, handlers = {}) {
       }
     }
     if (actions.childNodes.length) node.append(actions);
+    if (spec.actionSlot) {
+      const slot = doc.createElement("div");
+      slot.className = "world3d-card-slot";
+      listen(slot, "click", event => {
+        const action = event.target.closest("[data-entity-action]");
+        if (action && slot.contains(action)) {
+          handlers.onEntityAction?.(spec.entity, action.dataset.entityAction);
+        }
+      });
+      node.append(slot);
+    }
     host.append(node);
     card = node;
     selectedKey = spec.key || null;

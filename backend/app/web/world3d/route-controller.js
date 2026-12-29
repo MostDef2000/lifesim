@@ -110,8 +110,13 @@ export function routeStep(state, event, payload = {}) {
     case "quoteFailed": {
       if (state.state !== "hovering" && state.state !== "quoted") return state;
       const error = payload.error || "Маршрут недоступен";
+      // #479 PR-4F: an unavailable route still remembers the HOVERED entity
+      // so the blocked pin/chip anchor to the entity the player pointed at.
+      const destinationId = state.hoverId !== null && state.hoverId !== undefined
+        ? String(state.hoverId) : state.destinationId;
       return copy({
         state: "unavailable",
+        destinationId,
         quote: state.inMotion ? state.quote : null,
         fixed: false,
         fixedContext: null,
