@@ -82,16 +82,67 @@ export function heroPose(self, locations, tasksData, gameTimestamp, position = l
   const active = tasksData && Array.isArray(tasksData.active) ? tasksData.active[0] : null;
   if (!active || active.task_type !== "MOVE") return pose;
   const params = active.parameters || {};
-  const targetId = params.path && params.path.length
-    ? params.path[params.path.length - 1] : params.location_id;
+  const pathIds = Array.isArray(params.path) && params.path.length ? params.path : null;
+  const targetId = pathIds ? pathIds[pathIds.length - 1] : params.location_id;
   const targetLoc = locations.find((l) => l.id == targetId);
   const started = Number(active.started_at);
   const ends = Number(active.ends_at);
   const ts = Number(gameTimestamp);
-  const to = targetLoc ? position(targetLoc) : null;
-  if (!to || base === null || !Number.isFinite(started) || !Number.isFinite(ends)
+  if (base === null || !Number.isFinite(started) || !Number.isFinite(ends)
       || !Number.isFinite(ts) || ends <= started) return pose;
   const f = clamp((ts - started) / (ends - started), 0, 1);
+  // #479 PR-4E: multi-waypoint quote path — the hero walks the polyline
+  // through every intermediate location (client-side visual only). The
+  // 1–2 waypoint legacy path keeps its exact linear behavior and pinned shape.
+  if (pathIds && pathIds.length > 2) {
+    // The task path normally already starts at the origin location — only
+    // prepend the base pose when the first waypoint is a different location.
+    const startsAtBase = String(pathIds[0]) === String(startLoc.id);
+    const waypoints = startsAtBase ? [] : [base];
+    for (const id of pathIds) {
+      const loc = locations.find((l) => l.id == id);
+      const point = loc ? position(loc) : null;
+      // An incomplete waypoint chain never fabricates a trajectory.
+      if (!point) return pose;
+      waypoints.push(point);
+    }
+    if (waypoints.length < 2) return pose;
+    const spans = [];
+    let total = 0;
+    for (let i = 1; i < waypoints.length; i += 1) {
+      const length = hypot(waypoints[i].x - waypoints[i - 1].x,
+        waypoints[i].z - waypoints[i - 1].z);
+      spans.push(length);
+      total += length;
+    }
+    let x = waypoints[waypoints.length - 1].x;
+    let z = waypoints[waypoints.length - 1].z;
+    if (total > 0) {
+      let remaining = f * total;
+      x = waypoints[0].x;
+      z = waypoints[0].z;
+      for (let i = 0; i < spans.length; i += 1) {
+        const span = spans[i];
+        if (remaining <= span || i === spans.length - 1) {
+          const ratio = span > 0 ? clamp(remaining / span, 0, 1) : 1;
+          x = waypoints[i].x + (waypoints[i + 1].x - waypoints[i].x) * ratio;
+          z = waypoints[i].z + (waypoints[i + 1].z - waypoints[i].z) * ratio;
+          break;
+        }
+        remaining -= span;
+      }
+    }
+    return {
+      x,
+      z,
+      locId: startLoc.id,
+      moving: f < 1,
+      targetId: targetLoc ? targetLoc.id : pathIds[pathIds.length - 1],
+      progress: f,
+    };
+  }
+  const to = targetLoc ? position(targetLoc) : null;
+  if (!to) return pose;
   return {
     x: base.x + (to.x - base.x) * f,
     z: base.z + (to.z - base.z) * f,

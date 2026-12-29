@@ -3,6 +3,8 @@ import { createEntityRegistry, eventMarkers } from "./entities.js";
 import { layoutPosition } from "./layout.js";
 import { createLod } from "./lod.js";
 import { createRenderer } from "./renderer.js";
+import { createRouteController } from "./route-controller.js";
+import { createRouteView } from "./route-overlay.js";
 import { heroPose } from "./terrain.js";
 
 export function mount(host, options = {}) {
@@ -14,11 +16,13 @@ export function mount(host, options = {}) {
   let view = "world", context = {};
   let selfLocationId = null;
   const events = new AbortController();
+  let routeController = null;
   const stage = createRenderer(host, {
     onSelectEntity: selectEntity,
     onMoveLocation: (locationId) => options.onMoveLocation?.(locationId),
     onCancelContext: cancelContext,
     onFailure: fail,
+    onBackgroundClick: () => routeController?.backgroundClick(),
   });
   const diagnostics = createDiagnosticsPanel(host, {
     backendLabel: "Запуск 3D…",
@@ -37,6 +41,116 @@ export function mount(host, options = {}) {
   const lod = createLod();
   let lastLocations = [];
   const objectCache = new Map(); // location id -> { signature, list }
+  // #479 PR-4E: per-frame hero interpolation between polls. The authoritative
+  // snapshot timestamp + wall-clock elapsed × time_scale advances the hero
+  // along the active MOVE path, capped by the task's ends_at.
+  let lastSelf = null;
+  let lastOwnTasks = null;
+  let lastMoveTask = null;
+  let lastTaskPath = null;
+  let lastWorld = { ts: null, scale: 1, paused: false, wall: 0 };
+  const nowMs = () => (win.performance && typeof win.performance.now === "function"
+    ? win.performance.now() : Date.now());
+
+  /* #479 PR-4E: route interaction. The DOM overlay projects the quote path
+     each frame; the controller owns the state machine and backend effects.
+     Only ?view3d=1 mounts this runtime, so the DOM Living Map never sees
+     route quotes or route writes. */
+  const routeView = createRouteView(host, {
+    onHover: (locationId) => routeController?.hoverLocation(locationId),
+    onHoverLeave: () => routeController?.hoverLeave(),
+    onConfirm: () => routeController?.confirm(),
+    onStop: () => routeController?.stop(),
+    onCancel: () => routeController?.cancel(),
+    onPinActivate: (locationId) => routeController?.activateLocation(locationId),
+    projectGround: (x, z) => (disposed ? null : stage.projectTerrain(x, z)),
+    projectLocation: (id) => (disposed ? null : stage.projectEntity(`location:${id}`)),
+  });
+
+  const ROUTE_DENSIFY_STEP = 1;
+
+  /* Densify the quote waypoints into ~1 terrain unit samples so the polyline
+     hugs the terrain heightfield instead of cutting straight through hills. */
+  function densifyRoute(points) {
+    if (!points || points.length < 2) return points ? points.slice() : [];
+    const out = [];
+    for (let i = 1; i < points.length; i += 1) {
+      const from = points[i - 1];
+      const to = points[i];
+      const distance = Math.hypot(to.x - from.x, to.z - from.z);
+      const steps = Math.max(1, Math.ceil(distance / ROUTE_DENSIFY_STEP));
+      for (let step = 0; step < steps; step += 1) {
+        const t = step / steps;
+        out.push({ x: from.x + (to.x - from.x) * t, z: from.z + (to.z - from.z) * t });
+      }
+    }
+    out.push({ x: points[points.length - 1].x, z: points[points.length - 1].z });
+    return out;
+  }
+
+  /* Route line path source (round 3): the quote path is shown while
+     previewing/fixing; once the move is confirmed and running, the server
+     task's authoritative parameters.path wins (the hero interpolates along
+     the same task path in updateHeroProgress). */
+  function routeDisplayPath(snapshot) {
+    const quotePath = Array.isArray(snapshot.path) ? snapshot.path : [];
+    if (["moving", "stopping", "stopped", "arrived"].includes(snapshot.state)) {
+      const active = Array.isArray(lastOwnTasks?.active)
+        ? lastOwnTasks.active.find((t) => t.task_type === "MOVE") : null;
+      const taskPath = active?.parameters?.path;
+      if (Array.isArray(taskPath) && taskPath.length) return taskPath;
+      // Keep the last observed task path across a transient poll omission.
+      if (lastTaskPath) return lastTaskPath;
+    }
+    return quotePath;
+  }
+
+  function routeGeometry(snapshot) {
+    const points = [];
+    for (const id of routeDisplayPath(snapshot)) {
+      const loc = lastLocations.find((l) => String(l.id) === String(id));
+      const pos = loc ? layoutPosition(loc) : null;
+      if (pos) points.push(pos);
+    }
+    let destination = null;
+    if (snapshot.destinationId !== null && snapshot.destinationId !== undefined) {
+      const loc = lastLocations.find((l) => String(l.id) === String(snapshot.destinationId));
+      destination = loc ? layoutPosition(loc) : null;
+    }
+    return { pathPoints: densifyRoute(points), destination };
+  }
+
+  function syncRouteView(snapshot) {
+    if (disposed) return;
+    // A fresh preview (not a reroute over an active move) drops the previous
+    // task's waypoints; moving states keep the authoritative task path.
+    if (!snapshot.inMotion && ["idle", "hovering", "quoted", "fixed", "unavailable",
+      "submitting", "arrived", "stopped"].includes(snapshot.state)) {
+      lastTaskPath = null;
+    }
+    routeView.setRoute(snapshot, routeGeometry(snapshot));
+  }
+
+  const routeTravel = options.travel || {};
+  routeController = createRouteController({
+    requestQuote: (locationId) => routeTravel.quote
+      ? routeTravel.quote(locationId)
+      : Promise.reject(Object.assign(new Error("quote unavailable"),
+        { status: 0, detail: "quote unavailable" })),
+    confirmMove: (spec) => routeTravel.confirm ? routeTravel.confirm(spec)
+      : Promise.reject(Object.assign(new Error("confirm unavailable"),
+        { status: 0, detail: "confirm unavailable" })),
+    requestReroute: (spec) => routeTravel.reroute ? routeTravel.reroute(spec)
+      : Promise.reject(Object.assign(new Error("reroute unavailable"),
+        { status: 0, detail: "reroute unavailable" })),
+    requestStop: () => routeTravel.stop ? routeTravel.stop()
+      : Promise.reject(Object.assign(new Error("stop unavailable"),
+        { status: 0, detail: "stop unavailable" })),
+    debounceMs: 250,
+    onChange: syncRouteView,
+    onToast: (message, warn) => options.onRouteToast?.(message, warn),
+    onArrived: (destinationId) => options.onRouteArrived?.(destinationId),
+  });
 
   /* Cache per location + appearance versions: unchanged lists are skipped;
      object entities keep stable visual_instance_id keys. */
@@ -65,9 +179,53 @@ export function mount(host, options = {}) {
     const list = Array.isArray(locations) ? locations : [];
     lastLocations = list;
     selfLocationId = self?.location_id ?? null;
+    lastSelf = self || null;
+    const activeMoveTask = Array.isArray(ownTasks?.active)
+      ? ownTasks.active.find((t) => t.task_type === "MOVE") : null;
+    if (activeMoveTask?.parameters?.path?.length) {
+      lastTaskPath = activeMoveTask.parameters.path.slice();
+    }
+    if (activeMoveTask) lastMoveTask = activeMoveTask;
+    const routeSnap = routeController ? routeController.snapshot() : null;
+    const routeInMotion = Boolean(routeSnap
+      && (routeSnap.inMotion || ["moving", "stopping"].includes(routeSnap.state)));
+    const taskRows = [
+      ...(ownTasks?.active || []), ...(ownTasks?.planned || []),
+      ...(ownTasks?.recent_terminal || []), ...(ownTasks?.recentTerminal || []),
+    ];
+    const activeMove = Array.isArray(ownTasks?.active)
+      && ownTasks.active.some((t) => t.task_type === "MOVE");
+    const terminalMove = taskRows.some((t) => t.task_type === "MOVE"
+      && ["completed", "failed", "cancelled"].includes(t.status));
+    // Hold the last active MOVE task across a transient snapshot omission so
+    // the hero keeps interpolating instead of snapping back to the origin.
+    const effectiveTasks = !activeMove && lastMoveTask && routeInMotion && !terminalMove
+      ? { active: [lastMoveTask], planned: [], recent_terminal: [] }
+      : (ownTasks || null);
+    lastOwnTasks = effectiveTasks;
+    // A fresh task snapshot may carry the authoritative MOVE path — refresh
+    // the route line geometry (moving/stopping states use the task path).
+    if (routeController) syncRouteView(routeController.snapshot());
+    const snapshotTs = Number(world?.game_timestamp);
+    const sameTs = lastWorld.ts !== null && Number.isFinite(snapshotTs)
+      && snapshotTs === lastWorld.ts;
+    lastWorld = {
+      ts: Number.isFinite(snapshotTs) ? snapshotTs : null,
+      scale: Number.isFinite(Number(world?.time_scale)) && Number(world.time_scale) > 0
+        ? Number(world.time_scale) : 1,
+      paused: world?.is_paused === true,
+      // An unchanged snapshot timestamp must not discard the wall-time
+      // interpolation anchor (a repeated poll would snap the hero back).
+      wall: sameTs ? lastWorld.wall : nowMs(),
+    };
     mergeObjects(extras.objects);
     pruneObjects(list);
-    const pose = heroPose(self, list, ownTasks, world?.game_timestamp, layoutPosition);
+    const pose = heroPose(self, list, effectiveTasks, world?.game_timestamp, layoutPosition);
+    routeController?.observeMotion({
+      activeMove,
+      locationId: self?.location_id ?? null,
+      finishedMove: terminalMove,
+    });
     const hero = self && pose
       ? { id: self.id, name: self.name || "", x: pose.x, z: pose.z,
           locationId: pose.locId, moving: pose.moving }
@@ -124,6 +282,10 @@ export function mount(host, options = {}) {
     if (!data) return;
     const idText = String(data.id);
     if (data.kind === "location" && view === "world") {
+      // #479 PR-4E: an active hover/fixed quote owns the location click —
+      // first activation fixes, second confirms (never opens the POI card
+      // for a route click). Without a quote the 4C selection flow is intact.
+      if (routeController?.activateLocation(idText)) return;
       stage.hideEntityCard();
       stage.setSelectionKey(key);
       options.onSelect?.(idText);
@@ -163,6 +325,9 @@ export function mount(host, options = {}) {
      handled before this is reached. */
   function cancelContext() {
     if (disposed) return;
+    // #479 PR-4E: Escape / RMB cancels the route fix first, then the chip;
+    // only when no route preview was consumed does the 4C cancel run.
+    if (routeController?.cancel()) return;
     if (stage.isCardOpen()) stage.hideEntityCard();
     stage.setSelectionKey(null);
     options.onCancelContext?.();
@@ -188,7 +353,9 @@ export function mount(host, options = {}) {
       heroElevation: stage.heroElevation(),
       band: lod.band, lodPending: lod.pending,
       entities: stage.entitySummary(),
+      route: routeController ? routeController.snapshot() : null,
     }),
+    getRouteState: () => (routeController ? routeController.snapshot() : null),
     /* #479 PR-4C: persistent views. World → Place saves a one-shot target
        origin and retargets the camera to the place anchor (yaw/pitch/distance
        preserved); Place → World restores the origin only through the
@@ -227,6 +394,18 @@ export function mount(host, options = {}) {
     }
   }
 
+  /* #479 PR-4E: per-frame hero interpolation — the last snapshot timestamp
+     plus elapsed wall time × time_scale/60 (game minutes per real second),
+     exactly the server ticker ratio; heroPose caps the fraction at ends_at. */
+  function updateHeroProgress(now) {
+    if (!lastSelf || lastWorld.ts === null) return;
+    const wall = typeof now === "number" ? now : nowMs();
+    const elapsed = lastWorld.paused ? 0 : Math.max(0, (wall - lastWorld.wall) / 1000);
+    const timestamp = lastWorld.ts + (elapsed * lastWorld.scale) / 60;
+    const pose = heroPose(lastSelf, lastLocations, lastOwnTasks, timestamp, layoutPosition);
+    if (pose) stage.applyHero(lastSelf, pose);
+  }
+
   function render(now) {
     raf = null;
     if (!host.isConnected) { dispose(); return; }
@@ -238,8 +417,12 @@ export function mount(host, options = {}) {
         stage.applyLodBand(band);
         options.onBandChange?.(band);
       }
+      updateHeroProgress(now);
       frameData = stage.render();
       if (disposed) return;
+      const placed = routeView.frame(stage.obstacleRects());
+      stage.setChipObstacle(placed.chip);
+      stage.setPinObstacle(placed.pin);
       frameCount++;
       diagnostics.applyFrame({ now, backendLabel, ...frameData });
       if (frameCount === 1) options.onReady?.();
@@ -288,6 +471,8 @@ export function mount(host, options = {}) {
     events.abort();
     observer.disconnect();
     diagnostics.dispose();
+    routeController.dispose();
+    routeView.dispose();
     registry.reset();
     objectCache.clear();
     stage.dispose();
