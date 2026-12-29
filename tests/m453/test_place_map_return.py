@@ -259,7 +259,7 @@ def test_place_round_trips_and_explicit_move_in_chromium(chromium, width, height
     cdp.call("Emulation.setDeviceMetricsOverride", {
         "width": width, "height": height, "deviceScaleFactor": 1, "mobile": False,
     })
-    cdp.call("Page.navigate", {"url": f"{origin}/#/world"})
+    cdp.call("Page.navigate", {"url": f"{origin}/?view3d=0#/world"})
     cdp.wait_js("!!document.querySelector('.living-map')")
     assert cdp.js("[innerWidth, innerHeight]") == [width, height]
     _click(cdp, '[aria-label="Масштаб карты"] button', "Район")

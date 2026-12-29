@@ -207,7 +207,7 @@ test("input priority is modal > card > scene and the wheel lens hook is a stub",
   });
   const scene = make({ isHelpOpen: () => false, getCard: () => null });
   assert.equal(scene.getInteractionFrame().priority, "scene");
-  assert.deepEqual(scene.getInteractionFrame().wheel, { lensOpen: false, lensHook: "stub" });
+  assert.deepEqual(scene.getInteractionFrame().wheel, { lensOpen: false, lensHook: "bridge" });
   const card = make({ isHelpOpen: () => false, getCard: () => ({}) });
   assert.equal(card.getInteractionFrame().priority, "card");
   const modal = make({

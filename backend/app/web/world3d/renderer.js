@@ -1,5 +1,6 @@
 import * as T from "../vendor/three/three.webgpu.js";
 import * as N from "../vendor/three/three.tsl.js";
+import { buildFrame, makeHit, ndcFromClient, normalizeRequestPoint } from "./bridge.js";
 import { CAMERA_INITIAL, createCamera } from "./camera.js";
 import { createInputController } from "./input.js";
 import { createOverlay, expandRect } from "./overlay.js";
@@ -24,12 +25,16 @@ const keyKind = (key) => {
   return cut >= 0 ? text.slice(0, cut) : "";
 };
 
-export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelContext, onFailure, onBackgroundClick }) {
+export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelContext,
+  onFailure, onBackgroundClick, onLensRequest, isLensOpen, onEntityAction }) {
   let renderer, canvas, post;
+  let frameRevision = 0;
+  let visibleEntityIds = [];
   const overlay = createOverlay(host, {
     onSelectEntity: (key) => onSelectEntity?.(key),
     onMoveLocation: (locationId) => onMoveLocation?.(locationId),
     onCloseCard: () => onCancelContext?.(),
+    onEntityAction,
   });
 
   const scene = new T.Scene();
@@ -213,11 +218,9 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
   }
 
   function pointOnGround(x, y) {
-    const rect = canvas.getBoundingClientRect();
-    ray.setFromCamera({
-      x: (x - rect.left) / rect.width * 2 - 1,
-      y: 1 - (y - rect.top) / rect.height * 2,
-    }, camera);
+    const ndc = ndcFromClient({ x, y }, canvas.getBoundingClientRect());
+    if (!ndc) return null;
+    ray.setFromCamera(ndc, camera);
     return ray.ray.intersectPlane(ground, new T.Vector3());
   }
 
@@ -249,6 +252,11 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
         updateCamera();
       },
       zoomAt: (factor, x, y) => zoom(factor, x, y),
+      atDistanceLimit: () => cam.atDistanceLimit(),
+      isLensOpen,
+      lensWheel(x, y) {
+        if (!isLensOpen?.()) onLensRequest?.(getInteractionFrame({ x, y }), { x, y });
+      },
       keyPan(dx, dy) {
         if (!canvas) return;
         const rect = canvas.getBoundingClientRect();
@@ -256,7 +264,7 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
         shift(pointOnGround(x, y), pointOnGround(x + dx, y + dy));
       },
       keyZoom: (factor) => zoom(factor),
-      pickEntity: (x, y) => pickEntity(x, y),
+      pickEntity: (x, y) => hitEntity({ x, y }, canvas?.getBoundingClientRect())?.entityId,
       onPickEntity: (key) => onSelectEntity?.(key),
       onCanvasMiss: () => onBackgroundClick?.(),
       cancelContext: () => onCancelContext?.(),
@@ -720,6 +728,74 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     return [[rx, 0, 0], [-rx, 0, 0], [0, ry, 0], [0, -ry, 0], [0, 0, rx], [0, 0, -rx]];
   }
 
+  const unionBox = (a, b) => (!a ? b : !b ? a : {
+    left: Math.min(a.left, b.left), right: Math.max(a.right, b.right),
+    top: Math.min(a.top, b.top), bottom: Math.max(a.bottom, b.bottom),
+  });
+
+  /* #479 PR-4F: projected screen footprint of a selected entity (overlay-
+     local pixels). The pier uses its whole deck + piling width; houses use
+     their footprint; other entities a bounded box around their mesh. */
+  function entityFootprintRect(key) {
+    if (!key) return null;
+    if (key.startsWith("location:")) {
+      const id = key.slice("location:".length);
+      const pier = pierDecks.find((p) => String(p.locationId) === id);
+      if (pier) {
+        const deck = pier.deck;
+        const hx = deck.scale.x / 2;
+        const hy = deck.scale.y / 2;
+        const hz = Math.max(deck.scale.z / 2, pier.lateral + pier.thickness / 2);
+        const center = { x: deck.position.x, y: deck.position.y, z: deck.position.z };
+        const ext = [];
+        for (const sx of [-hx, hx]) for (const sy of [-hy, hy]) for (const sz of [-hz, hz]) {
+          ext.push([sx, sy, sz]);
+        }
+        return projectExtents(center, ext, 0);
+      }
+      let out = null;
+      for (const house of houseBoxes.filter((h) => String(h.locationId) === id)) {
+        const center = { x: house.group.position.x, y: 0, z: house.group.position.z };
+        const ext = [];
+        for (const sx of [-house.halfW, house.halfW]) {
+          for (const sz of [-house.halfD, house.halfD]) {
+            ext.push([sx, 0, sz], [sx, house.top, sz]);
+          }
+        }
+        out = unionBox(out, projectExtents(center, ext, 0));
+      }
+      if (out) return out;
+      const rec = anchorsByKey.get(key);
+      if (rec) {
+        const r = 1.2;
+        return projectExtents(rec.position, [
+          [r, 0, r], [-r, 0, r], [r, 0, -r], [-r, 0, -r], [0, 0.8, 0],
+        ], 0);
+      }
+      return null;
+    }
+    if (key.startsWith("character:")) {
+      const mesh = hero.visible && heroKey !== undefined && key === `character:${heroKey}`
+        ? hero : characterMeshes.get(key)?.mesh;
+      if (!mesh) return null;
+      const s = mesh.scale?.x || 1;
+      return projectExtents(mesh.position, [
+        [s, 0, 0], [-s, 0, 0], [0, s, 0], [0, -s, 0], [0, 0, s], [0, 0, -s],
+      ], 0);
+    }
+    if (key.startsWith("object:")) {
+      const mesh = objectMeshes.get(key)?.mesh;
+      if (!mesh) return null;
+      const hx = mesh.scale.x / 2, hy = mesh.scale.y / 2, hz = mesh.scale.z / 2;
+      const ext = [];
+      for (const sx of [-hx, hx]) for (const sy of [-hy, hy]) for (const sz of [-hz, hz]) {
+        ext.push([sx, sy, sz]);
+      }
+      return projectExtents(mesh.position, ext, 0);
+    }
+    return null;
+  }
+
   function ringExtents(rec) {
     const r = 0.74 * rec.detail.scale.x;
     return [[r, 0, 0], [-r, 0, 0], [0, 0, r], [0, 0, -r], [0, 0.08, 0], [0, -0.08, 0]];
@@ -861,14 +937,7 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     return null;
   }
 
-  function pickEntity(clientX, clientY) {
-    if (!canvas) return null;
-    const rect = canvas.getBoundingClientRect();
-    if (!rect.width || !rect.height) return null;
-    ray.setFromCamera({
-      x: (clientX - rect.left) / rect.width * 2 - 1,
-      y: 1 - (clientY - rect.top) / rect.height * 2,
-    }, camera);
+  function entityMeshes() {
     const meshes = [];
     if (hero.visible && heroKey !== undefined) meshes.push(hero);
     for (const rec of characterMeshes.values()) {
@@ -877,25 +946,59 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     for (const rec of objectMeshes.values()) {
       if (rec.mesh.visible && objectGroup.visible) meshes.push(rec.mesh);
     }
-    const hits = ray.intersectObjects(meshes, false);
-    if (hits.length) {
-      const key = hits[0].object.userData?.entityKey;
-      if (key) return key;
+    return meshes;
+  }
+
+  function hitEntity(point, rect) {
+    const ndc = ndcFromClient(point, rect);
+    if (!ndc || Math.abs(ndc.x) > 1 || Math.abs(ndc.y) > 1) return null;
+    ray.setFromCamera(ndc, camera);
+    const label = host.ownerDocument.elementFromPoint(point.x, point.y)?.closest("[data-anchor]");
+    const anchor = label && host.contains(label) && anchorsByKey.get(label.dataset.anchor);
+    if (anchor) return makeHit({ entityId: anchor.key, point: anchor.position, origin: ray.ray.origin });
+    const [meshHit] = ray.intersectObjects(entityMeshes(), false);
+    if (meshHit?.object.userData.entityKey) {
+      return makeHit({ entityId: meshHit.object.userData.entityKey,
+        point: meshHit.point, depth: meshHit.distance });
     }
-    // Screen-space anchor fallback (the label itself is a DOM button too).
-    const localX = (clientX - rect.left) * width / rect.width;
-    const localY = (clientY - rect.top) * height / rect.height;
+    // Projected location pins are DOM overlays, not raycastable meshes.
+    const localX = (point.x - rect.left) * width / rect.width;
+    const localY = (point.y - rect.top) * height / rect.height;
     let best = null;
     if (anchorsVisible) {
       for (const [key, rec] of anchorsByKey) {
+        if (rec.pin.hidden && rec.node.hidden) continue;
         const point = project(rec.position);
         if (!point) continue;
         const d = Math.hypot(point.x - localX, point.y - localY);
-        if (d <= 20 && (!best || d < best.d)) best = { key, d };
+        if (d <= 20 && (!best || d < best.d)) best = { key, d, position: rec.position };
       }
     }
-    return best ? best.key : null;
+    return best && makeHit({ entityId: best.key, point: best.position, origin: ray.ray.origin });
   }
+
+  function getInteractionFrame(options) {
+    const rect = canvas?.getBoundingClientRect();
+    const snapshot = cam.snapshot();
+    return buildFrame({
+      camera: { ...snapshot, position: cam.position(), projectionMatrix: camera.projectionMatrix.toArray() },
+      viewport: rect,
+      visibleEntityIds,
+      hit: hitEntity(normalizeRequestPoint(options, rect), rect),
+      frameRevision,
+      extra: {
+        ...input.getInteractionFrame(),
+        zoom: {
+          distance: snapshot.distance,
+          effectiveDistance: snapshot.effectiveDistance,
+          atLimit: cam.atDistanceLimit(),
+        },
+      },
+    });
+  }
+
+  const frustum = new T.Frustum();
+  const viewProjection = new T.Matrix4();
 
   function render() {
     renderer.info.reset();
@@ -977,6 +1080,7 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     const cardKey = overlay.getCard() ? overlay.getCardKey() : selectedKey;
     const anchorPoint = cardKey ? projectEntityPosition(cardKey) : null;
     if (card && anchorPoint) {
+      const footprint = cardKey ? entityFootprintRect(cardKey) : null;
       overlay.placeCard(card, {
         anchorRect: {
           left: anchorPoint.x - 6, right: anchorPoint.x + 6,
@@ -985,6 +1089,13 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
         anchorKind: keyKind(cardKey),
         cardSize: { width: card.offsetWidth || 280, height: card.offsetHeight || 96 },
         hudRects: hud,
+        labelRects: labelRects.map((rect) => ({
+          left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
+        })),
+        entityRects: footprint ? [{
+          left: footprint.left, right: footprint.right,
+          top: footprint.top, bottom: footprint.bottom,
+        }] : [],
         heroRect: heroBounds,
         viewport: { width, height },
         mobile: (host.clientWidth || width) <= 720,
@@ -1008,6 +1119,14 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     lastHudRects = hud.map((rect) => ({
       left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
     }));
+    viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    frustum.setFromProjectionMatrix(viewProjection, camera.coordinateSystem);
+    visibleEntityIds = entityMeshes().filter(mesh => frustum.intersectsObject(mesh))
+      .map(mesh => mesh.userData.entityKey);
+    for (const rec of anchorsByKey.values()) {
+      if (!rec.node.hidden || !rec.pin.hidden) visibleEntityIds.push(rec.key);
+    }
+    frameRevision += 1;
     return {
       width: canvas.width, height: canvas.height, scale,
       triangles: renderer.info.render.triangles, drawCalls: renderer.info.render.drawCalls,
@@ -1149,19 +1268,10 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     toggleHelp() { overlay.toggleHelp(); },
     closeHelp() { overlay.closeHelp(); },
     isHelpOpen: () => overlay.isHelpOpen(),
-    getInteractionFrame() {
-      return {
-        ...input.getInteractionFrame(),
-        camera: cam.snapshot(),
-        zoom: {
-          distance: cam.snapshot().distance,
-          effectiveDistance: cam.effectiveDistance(),
-          atLimit: cam.atDistanceLimit(),
-        },
-      };
-    },
+    getInteractionFrame,
     /* Projected screen point (overlay-local px) of an entity key. */
     projectEntity(key) { return projectEntityPosition(key); },
+    projectFootprint(key) { return entityFootprintRect(key); },
     /* Projected screen point (overlay-local px) of a ground point (y=0). */
     projectGround(x, z) {
       groundPoint.set(x, 0, z);

@@ -23,6 +23,14 @@ thoughts_page = browser.open_page
 
 @pytest.fixture
 def open_page(monkeypatch, request):
+    call = browser._CDP.call
+
+    def navigate_with_dom_map(self, method, params=None):
+        if method == "Page.navigate":
+            params = {**params, "url": params["url"].replace("/#/", "/?view3d=0#/")}
+        return call(self, method, params)
+
+    monkeypatch.setattr(browser._CDP, "call", navigate_with_dom_map)
     monkeypatch.setattr(browser, "ENTRY_SUFFIX", b"\nexport { presenceClient };\n")
     return request.getfixturevalue("thoughts_page")
 

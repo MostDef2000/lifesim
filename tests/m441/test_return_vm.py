@@ -156,7 +156,7 @@ def return_results(tmp_path_factory):
     # Let Node deliver any unhandledRejection before each journey reports.
     marker = "const p = await runPhase(name, spec);"
     assert journey.HARNESS_JS.count(marker) == 1
-    harness = journey.HARNESS_JS.replace(
+    harness = journey.HARNESS_JS.replace('    search: "",', '    search: "?view3d=0",').replace(
         marker, marker + "\n  await new Promise(setImmediate);"
         "\n  p.unhandled = __unhandled.slice();",
     )

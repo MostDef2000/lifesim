@@ -240,7 +240,7 @@ def results():
     # shared harness snapshots it and moves to the next VM.
     original = "const p = await runPhase(name, spec);"
     assert journey.HARNESS_JS.count(original) == 1
-    draining = journey.HARNESS_JS.replace(
+    draining = journey.HARNESS_JS.replace('    search: "",', '    search: "?view3d=0",').replace(
         original,
         original + "\n  await new Promise(setImmediate);\n  p.unhandled = __unhandled.slice();",
     )

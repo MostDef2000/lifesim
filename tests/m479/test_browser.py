@@ -36,9 +36,12 @@ STORE = "vl1.world3d.measure.v1"
 def chromium(tmp_path):
     ws_events = []
     feed_sockets = []
+    missing_vendor = False
 
     def http(connection, request):
         path = urlsplit(request.path).path
+        if missing_vendor and path == "/static/vendor/three/three.webgpu.js":
+            return connection.respond(HTTPStatus.NOT_FOUND, "Not found")
         if path == "/ws":
             return None
         if path == "/":
@@ -90,9 +93,14 @@ def chromium(tmp_path):
                     page.call(f"{domain}.enable")
 
                 def navigate(width, height, query="?view3d=1", *, fail_init=False,
-                             overrides=None, events=()):
+                             fail_vendor=False, overrides=None, events=()):
+                    nonlocal missing_vendor
+                    missing_vendor = fail_vendor
                     ws_events[:] = events
                     data = _api(False)
+                    data["POST /visual/observations"] = _reply({
+                        "observation": {"id": "1", "status": "failed"},
+                    })
                     for loc in CATALOG:
                         data[f"GET /locations/{loc['id']}/objects"] = _reply([])
                     data.update(overrides or {})
@@ -359,10 +367,10 @@ def test_mobile_scene(chromium):
 
 
 @pytest.mark.parametrize("query,fail_init", [
-    ("", False), ("?view3d=0", False), ("?view3d=1", True),
+    ("?view3d=0", False), ("?view3d=1", True),
 ])
-def test_living_map_survives_default_and_init_failure(chromium, query, fail_init):
-    """Given default or failed 3D, when the map opens, then the original POIs still work."""
+def test_living_map_survives_opt_out_and_init_failure(chromium, query, fail_init):
+    """Given opt-out or failed 3D, when the map opens, then the original POIs still work."""
     page = chromium(1440, 900, query, fail_init=fail_init)
     if fail_init:
         page.wait_js("!!document.querySelector('.world3d-unavailable')?.checkVisibility()")
