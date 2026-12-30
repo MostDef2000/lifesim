@@ -90,7 +90,8 @@ export function createRouteView(host, handlers = {}) {
     node.hidden = true;
     listen(node, "click", (ev) => {
       ev.stopPropagation();
-      if (!node.disabled) onClick?.();
+      if (suspended || node.disabled) return;
+      onClick?.();
     });
     actions.append(node);
     return node;
@@ -106,6 +107,7 @@ export function createRouteView(host, handlers = {}) {
   // destination label is hidden under the chip (fix → confirm, same flow).
   listen(pin, "click", (ev) => {
     ev.stopPropagation();
+    if (suspended) return;
     if (snapshot && snapshot.destinationId !== null && snapshot.destinationId !== undefined) {
       handlers.onPinActivate?.(snapshot.destinationId);
     }
@@ -129,6 +131,9 @@ export function createRouteView(host, handlers = {}) {
   let focusedKey = null;
   let keyboardMode = false;
   let lastPointerMove = 0;
+  /* R5 (#503): hover/focus/activation dispatch is gated while the scene is
+     suspended; transient hover state is dropped so a resume starts clean. */
+  let suspended = false;
 
   /* Reduced motion: OS preference or the settings class freeze the dash
      animation via the layer class (no new CSS media/class selectors). */
@@ -469,6 +474,7 @@ export function createRouteView(host, handlers = {}) {
     lastPointerMove = Date.now();
   }, { capture: true, passive: true });
   listen(host, "pointerover", (ev) => {
+    if (suspended) return;
     const key = locationKeyOf(ev.target);
     if (!key || key === hoveredKey) return;
     // A label that re-fits under a stationary pointer must not start a hover
@@ -479,7 +485,7 @@ export function createRouteView(host, handlers = {}) {
     handlers.onHover?.(idFromKey(key));
   });
   listen(host, "pointerout", (ev) => {
-    if (!hoveredKey) return;
+    if (suspended || !hoveredKey) return;
     const fromKey = locationKeyOf(ev.target);
     if (!fromKey) return;
     const toKey = locationKeyOf(ev.relatedTarget);
@@ -500,7 +506,7 @@ export function createRouteView(host, handlers = {}) {
     keyboardMode = false;
   }, { capture: true });
   listen(host, "focusin", (ev) => {
-    if (!keyboardMode) return;
+    if (suspended || !keyboardMode) return;
     const key = locationKeyOf(ev.target);
     if (key) {
       focusedKey = key;
@@ -517,6 +523,13 @@ export function createRouteView(host, handlers = {}) {
     frame,
     snapshot: () => snapshot,
     announce,
+    setSuspended(next) {
+      suspended = Boolean(next);
+      if (!suspended) return;
+      hoveredKey = null;
+      hoverPoint = null;
+      focusedKey = null;
+    },
     dispose() {
       events.abort();
       layer.remove();

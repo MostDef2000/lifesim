@@ -13,6 +13,11 @@ export function mount(host, options = {}) {
   const win = doc.defaultView;
   ensureHooks(win);
   let disposed = false, initialized = false, raf = null, frameCount = 0;
+  let suspended = false;
+  /* R5 (#503): session-local applied-snapshot sequence. This is NOT a server
+     concurrency token — it merely counts snapshots applied to this scene so a
+     Pick can name the snapshot generation it was resolved against. */
+  let snapshotSeq = 0;
   let width = 0, height = 0, pixelRatio = 0;
   let backendLabel = "", frameData = {};
   let view = "world", context = {};
@@ -25,8 +30,16 @@ export function mount(host, options = {}) {
     onCancelContext: cancelContext,
     onFailure: fail,
     onBackgroundClick: () => routeController?.backgroundClick(),
+    // R5 (#503): lens requests carry the resolved Pick (copied world point,
+    // viewport bounds, session worldVersion) so the app never measures the
+    // canvas itself.
     onLensRequest: (frame, point) => options.onLensRequest?.(
-      frame, entityHookPayload(stage.entityData(frame.hit?.entityId)), point),
+      frame, entityHookPayload(stage.entityData(frame.hit?.entityId)), point,
+      makePick(point?.x, point?.y)),
+    onPicked: (key, x, y) => {
+      const pick = makePick(x, y);
+      if (pick) options.onPick?.(pick);
+    },
     isLensOpen: options.isLensOpen,
     onEntityAction: (entity, action) => emitEntityAction(win, entity, action),
   });
@@ -42,7 +55,9 @@ export function mount(host, options = {}) {
       scenario: `world3d-${view}`,
     }),
   });
-  const observer = new win.ResizeObserver(resize);
+  // R5 (#503): observer/window callbacks always pass numeric host dimensions,
+  // never the entries array or the event object.
+  const observer = new win.ResizeObserver(() => resizeTo(host.clientWidth, host.clientHeight));
   const registry = createEntityRegistry();
   const lod = createLod();
   let lastLocations = [];
@@ -136,21 +151,32 @@ export function mount(host, options = {}) {
     routeView.setRoute(snapshot, routeGeometry(snapshot));
   }
 
-  const routeTravel = options.travel || {};
+  /* R5 (#503) intent boundary: one callback owns every backend effect unless
+     a caller injects the legacy travel adapter — never both paths firing. */
+  const routeIntent = typeof options.onRouteIntent === "function"
+    ? options.onRouteIntent : null;
+  const routeTravel = routeIntent ? null : (options.travel || {});
+  const routeUnavailable = (detail) => Promise.reject(Object.assign(new Error(detail),
+    { status: 0, detail }));
   routeController = createRouteController({
-    requestQuote: (locationId) => routeTravel.quote
-      ? routeTravel.quote(locationId)
-      : Promise.reject(Object.assign(new Error("quote unavailable"),
-        { status: 0, detail: "quote unavailable" })),
-    confirmMove: (spec) => routeTravel.confirm ? routeTravel.confirm(spec)
-      : Promise.reject(Object.assign(new Error("confirm unavailable"),
-        { status: 0, detail: "confirm unavailable" })),
-    requestReroute: (spec) => routeTravel.reroute ? routeTravel.reroute(spec)
-      : Promise.reject(Object.assign(new Error("reroute unavailable"),
-        { status: 0, detail: "reroute unavailable" })),
-    requestStop: () => routeTravel.stop ? routeTravel.stop()
-      : Promise.reject(Object.assign(new Error("stop unavailable"),
-        { status: 0, detail: "stop unavailable" })),
+    requestQuote: (locationId) => routeIntent
+      ? routeIntent({ type: "quote", locationId })
+      : (routeTravel.quote ? routeTravel.quote(locationId)
+        : routeUnavailable("quote unavailable")),
+    confirmMove: (spec) => routeIntent
+      ? routeIntent({ type: "confirm", locationId: spec.locationId,
+        quoteContext: spec.quoteContext })
+      : (routeTravel.confirm ? routeTravel.confirm(spec)
+        : routeUnavailable("confirm unavailable")),
+    requestReroute: (spec) => routeIntent
+      ? routeIntent({ type: "reroute", locationId: spec.locationId,
+        quoteContext: spec.quoteContext })
+      : (routeTravel.reroute ? routeTravel.reroute(spec)
+        : routeUnavailable("reroute unavailable")),
+    requestStop: () => routeIntent
+      ? routeIntent({ type: "stop" })
+      : (routeTravel.stop ? routeTravel.stop()
+        : routeUnavailable("stop unavailable")),
     debounceMs: 250,
     onChange: syncRouteView,
     onToast: (message, warn) => options.onRouteToast?.(message, warn),
@@ -179,8 +205,14 @@ export function mount(host, options = {}) {
     }
   }
 
-  function applySnapshot(world, locations, self, ownTasks, extras = {}) {
+  /* R5 (#503): canonical snapshot entry. `data` mirrors the app snapshot
+     shape; `version` is the caller's optional snapshot label and is not
+     exposed as authority. The applied-snapshot sequence (worldVersion)
+     advances once per applied snapshot. */
+  function setSnapshot(data = {}, version = null) {
     if (disposed) return;
+    const { world, locations, self, ownTasks, objects, events, creatures } = data || {};
+    void version;
     const list = Array.isArray(locations) ? locations : [];
     lastLocations = list;
     selfLocationId = self?.location_id ?? null;
@@ -223,8 +255,9 @@ export function mount(host, options = {}) {
       // interpolation anchor (a repeated poll would snap the hero back).
       wall: sameTs ? lastWorld.wall : nowMs(),
     };
-    mergeObjects(extras.objects);
+    mergeObjects(objects);
     pruneObjects(list);
+    snapshotSeq += 1;
     const pose = heroPose(self, list, effectiveTasks, world?.game_timestamp, layoutPosition);
     routeController?.observeMotion({
       activeMove,
@@ -241,15 +274,23 @@ export function mount(host, options = {}) {
       hero,
       // #477 PR-6: resident creatures ride the /world payload separately from
       // the occupant roster (absent → registry despawns the entity).
-      creatures: Array.isArray(extras.creatures) ? extras.creatures : [],
+      creatures: Array.isArray(creatures) ? creatures : [],
     });
     stage.applyEntityOps(ops, { locations: list });
     stage.applyHero(self, pose);
     // Generic event envelope only (feed already deduped by id); markers reuse
     // the DOM map's criticality semantics. Cargo #489 plugs object reconcile
     // through `extras.objects` above — no fabricated cargo entities here.
-    stage.applyEventMarkers(eventMarkers(extras.events || [], list));
+    stage.applyEventMarkers(eventMarkers(events || [], list));
     stage.applyLodBand(lod.band);
+  }
+
+  /* Thin compatibility adapter — direct callers pass the positional tuple. */
+  function applySnapshot(world, locations, self, ownTasks, extras = {}) {
+    return setSnapshot({
+      world, locations, self, ownTasks,
+      objects: extras?.objects, events: extras?.events, creatures: extras?.creatures,
+    });
   }
 
   /* Bounded object-fetch targets: selected POI always, plus locations inside
@@ -353,8 +394,43 @@ export function mount(host, options = {}) {
     options.onCancelContext?.();
   }
 
+  /* R5 (#503): resolved pick for a client point. Rejects nonfinite/outside
+     viewport/inactive or suspended scene/HUD-intercepted points and missing
+     targets; emits nothing. `objectId` is the canonical entity data id and
+     `entityId` the namespaced key; `point` is a copied world point. */
+  function makePick(clientX, clientY) {
+    if (!active()) return null;
+    const x = Number(clientX), y = Number(clientY);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const raw = stage.pickPoint(x, y);
+    if (!raw) return null;
+    const data = stage.entityData(raw.hit.entityId);
+    if (!data) return null;
+    const camera = stage.getCamera();
+    if (!camera) return null;
+    return {
+      objectId: data.id,
+      entityId: raw.hit.entityId,
+      kind: data.kind,
+      point: raw.hit.point.slice(),
+      depth: raw.hit.depth,
+      camera,
+      worldVersion: snapshotSeq,
+      frameRevision: raw.frameRevision,
+      clientPoint: { x, y },
+      viewportBounds: { ...raw.viewportBounds },
+    };
+  }
+
   const handle = {
     applySnapshot,
+    setSnapshot,
+    pick: (clientX, clientY) => makePick(clientX, clientY),
+    getCamera: () => (disposed || !initialized ? null : stage.getCamera()),
+    get memory() { return stage.memory(); },
+    resize: (w, h) => resizeTo(w, h),
+    suspend,
+    resume,
     objectLocations,
     selectEntity,
     clearSelection,
@@ -413,10 +489,56 @@ export function mount(host, options = {}) {
   };
   host.__world3d = handle;
 
+  /* R5 (#503) active condition — enforced by the scheduler AND the render
+     callback: initialized && !disposed && !suspended && !hidden && sized. */
+  function active() {
+    return initialized && !disposed && !suspended && !doc.hidden
+      && width > 0 && height > 0;
+  }
+
+  /* Freeze/re-anchor the visual interpolation clock: on any inactive
+     interval the wall-time anchor resets so hidden wall time is never
+     replayed as motion; genuine snapshot timestamp progress still applies. */
+  function anchorClock() {
+    lastWorld.wall = nowMs();
+  }
+
   function schedule() {
-    if (raf === null && initialized && !disposed && !doc.hidden && width && height) {
+    if (raf === null && active()) {
       raf = win.requestAnimationFrame(render);
     }
+  }
+
+  /* R5 (#503): idempotent suspend — cancel the frame loop, reset timing and
+     interpolation anchors, gate every input/overlay dispatch boundary and
+     release in-flight gesture state; retain canvas, camera, selection,
+     registry/cache, GPU resources and resize/visibility registrations. */
+  function suspend() {
+    if (disposed || suspended) return false;
+    suspended = true;
+    if (raf !== null) win.cancelAnimationFrame(raf);
+    raf = null;
+    resetFrameTiming("suspended");
+    anchorClock();
+    stage.setInputEnabled(false);
+    stage.setOverlaySuspended(true);
+    routeView.setSuspended(true);
+    routeController?.hoverLeave();
+    return true;
+  }
+
+  /* Idempotent resume: re-anchor the interpolation clock to the latest
+     authoritative snapshot, then re-arm the single frame loop. Emits no
+     commands and replays no elapsed steps. */
+  function resume() {
+    if (disposed || !suspended) return false;
+    suspended = false;
+    anchorClock();
+    routeView.setSuspended(false);
+    stage.setOverlaySuspended(false);
+    stage.setInputEnabled(true);
+    schedule();
+    return true;
   }
 
   /* #479 PR-4E: per-frame hero interpolation — the last snapshot timestamp
@@ -434,7 +556,7 @@ export function mount(host, options = {}) {
   function render(now) {
     raf = null;
     if (!host.isConnected) { dispose(); return; }
-    if (disposed || doc.hidden) return;
+    if (!active()) return;
     try {
       const previousBand = lod.band;
       const band = lod.update(stage.effectiveDistance(), now);
@@ -462,24 +584,40 @@ export function mount(host, options = {}) {
     diagnostics.resetFrameTiming();
   }
 
-  function resize() {
-    if (disposed || !initialized) return;
-    const w = host.clientWidth, h = host.clientHeight, dpr = win.devicePixelRatio || 1;
-    if (w === width && h === height && dpr === pixelRatio) return;
+  /* Explicit numeric resize entry (never event/entry objects). */
+  function resizeTo(w, h) {
+    if (disposed || !initialized) return false;
+    const nextW = Number(w), nextH = Number(h);
+    if (!Number.isFinite(nextW) || !Number.isFinite(nextH)) return false;
+    if (!(nextW > 0) || !(nextH > 0)) return false;
+    const dpr = win.devicePixelRatio || 1;
+    if (nextW === width && nextH === height && dpr === pixelRatio) {
+      schedule();
+      return true;
+    }
     if (width && height) resetFrameTiming("resize");
-    width = w;
-    height = h;
+    width = nextW;
+    height = nextH;
     pixelRatio = dpr;
-    if (width && height) stage.resize(width, height);
+    stage.resize(width, height);
     schedule();
+    return true;
+  }
+
+  function onResize() {
+    resizeTo(host.clientWidth, host.clientHeight);
   }
 
   function visibility() {
     if (doc.hidden) {
       resetFrameTiming("hidden");
+      anchorClock();
       if (raf !== null) win.cancelAnimationFrame(raf);
       raf = null;
-    } else schedule();
+    } else {
+      anchorClock();
+      schedule();
+    }
   }
 
   function fail(error) {
@@ -492,7 +630,9 @@ export function mount(host, options = {}) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    suspended = false;
     if (raf !== null) win.cancelAnimationFrame(raf);
+    raf = null;
     events.abort();
     observer.disconnect();
     diagnostics.dispose();
@@ -510,9 +650,9 @@ export function mount(host, options = {}) {
     backendLabel = backendLabelFor(stage.renderer.backend.isWebGPUBackend === true);
     diagnostics.setBackend(backendLabel);
     doc.addEventListener("visibilitychange", visibility, { signal: events.signal });
-    win.addEventListener("resize", resize, { signal: events.signal });
+    win.addEventListener("resize", onResize, { signal: events.signal });
     observer.observe(host);
-    resize();
+    resizeTo(host.clientWidth, host.clientHeight);
   }).catch(fail);
   return handle;
 }

@@ -33,11 +33,16 @@ export function createInputController({
   let multi = null;
   const pointers = new Map();
   let suppressClick = false;
+  /* R5 (#503): scene suspension gates every dispatch boundary and releases
+     any in-flight gesture state; listeners stay registered (re-enabled on
+     resume) so the scene lifecycle keeps the same registrations. */
+  let enabled = true;
 
   const modalOpen = () => Boolean(overlay?.isHelpOpen?.());
   const cardOpen = () => Boolean(isCardOpen?.() || overlay?.getCard?.());
 
   function onKeyDown(ev) {
+    if (!enabled) return;
     if (ev.target !== getCanvas()) return;
     if (modalOpen()) return;
     const arrows = {
@@ -55,6 +60,7 @@ export function createInputController({
   }
 
   function onGlobalKey(ev) {
+    if (!enabled) return;
     const target = ev.target;
     const tag = target?.tagName;
     const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT"
@@ -102,7 +108,7 @@ export function createInputController({
   }
 
   function onPointerDown(ev) {
-    if (modalOpen()) return;
+    if (!enabled || modalOpen()) return;
     const canvas = getCanvas();
     if (!canvas) return;
     const touch = ev.pointerType === "touch";
@@ -147,6 +153,7 @@ export function createInputController({
   }
 
   function onPointerMove(ev) {
+    if (!enabled) return;
     if (pointers.has(ev.pointerId)) {
       pointers.set(ev.pointerId, {
         x: ev.clientX, y: ev.clientY,
@@ -177,6 +184,7 @@ export function createInputController({
   }
 
   function endDrag(ev) {
+    if (!enabled) return;
     if (multi) {
       if (!multi.ids.includes(ev.pointerId)) {
         // A third / untracked pointer ending during a pinch: drop only that
@@ -217,7 +225,7 @@ export function createInputController({
       // Touch tap = select (synthetic click after the tap is consumed).
       const key = handlers.pickEntity?.(ev.clientX, ev.clientY);
       if (key) {
-        handlers.onPickEntity?.(key);
+        handlers.onPickEntity?.(key, ev.clientX, ev.clientY);
         suppressClick = true;
       }
       return;
@@ -228,6 +236,7 @@ export function createInputController({
   }
 
   function onClickCapture(ev) {
+    if (!enabled) return;
     if (suppressClick && ev.detail) {
       suppressClick = false;
       ev.stopPropagation();
@@ -237,16 +246,18 @@ export function createInputController({
     if (ev.target !== getCanvas()) return;
     if (modalOpen()) return;
     const key = handlers.pickEntity?.(ev.clientX, ev.clientY);
-    if (key) handlers.onPickEntity?.(key);
+    if (key) handlers.onPickEntity?.(key, ev.clientX, ev.clientY);
     else handlers.onCanvasMiss?.(ev.clientX, ev.clientY);
   }
 
   function onContextMenu(ev) {
+    if (!enabled) return;
     if (ev.target === getCanvas() || ev.target?.closest?.(
       ".world3d-anchor, .world3d-object-focus, .world3d-card")) ev.preventDefault();
   }
 
   function onWheel(ev) {
+    if (!enabled) return;
     if (ev.target !== getCanvas() || modalOpen()) return;
     ev.preventDefault();
     const canvas = getCanvas();
@@ -273,15 +284,28 @@ export function createInputController({
   listen(host, "contextmenu", onContextMenu);
   listen(host, "wheel", onWheel, { passive: false });
 
+  /* Release any active gesture (pointer capture, drag, multi-touch and
+     click suppression) without removing listeners. Resuming re-enables the
+     same registrations; nothing remembered from the suspended gesture fires. */
+  function setEnabled(next) {
+    enabled = Boolean(next);
+    if (enabled) return;
+    const canvas = getCanvas();
+    if (drag && canvas?.hasPointerCapture?.(drag.id)) {
+      try { canvas.releasePointerCapture(drag.id); } catch { /* synthetic pointer */ }
+    }
+    drag = null;
+    multi = null;
+    pointers.clear();
+    suppressClick = false;
+  }
+
   return {
+    setEnabled,
+    suspend() { setEnabled(false); },
+    resume() { setEnabled(true); },
     dispose() {
-      const canvas = getCanvas();
-      if (drag && canvas?.hasPointerCapture?.(drag.id)) {
-        canvas.releasePointerCapture(drag.id);
-      }
-      drag = null;
-      multi = null;
-      pointers.clear();
+      setEnabled(false);
       events.abort();
     },
     isDragging: () => Boolean(drag),
