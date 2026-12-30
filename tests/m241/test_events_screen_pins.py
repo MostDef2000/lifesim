@@ -99,7 +99,8 @@ def test_events_route_registry_pins():
     assert routes_def < js.index('"#/events": viewEvents,') < routes_end
     # The registry comment records the honest row count (15→16 with #76,
     # 16→17 with #79) and keeps the #74/#75/#76 notes intact.
-    assert js.count("17 rows total") == 1
+    assert js.count("18 rows total") == 1
+    assert js.count("17 rows total") == 0
     assert js.count("16 rows total") == 0
     assert js.count("15 rows total") == 0
     assert js.count("14 rows total") == 0

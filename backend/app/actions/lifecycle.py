@@ -1087,6 +1087,10 @@ def fail_task(
     task: CharacterTask, game_timestamp: int, reason: str
 ):
     task.status = "failed"
+    # #482 PR-7a review: failed tasks carry their terminal timestamp too
+    # (diary projection reads completed_at for both completed and failed;
+    # recent_terminal ordering uses the same terminal field).
+    task.completed_at = game_timestamp
     _settle_goal_for_task(session, task, "failed", game_timestamp)  # M5 R6
     # #400 W2-B: a failed task settles its wish terminally; later writers
     # (death, admin cancel) must never overwrite that committed outcome.

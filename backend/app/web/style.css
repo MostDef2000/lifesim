@@ -5095,6 +5095,231 @@ body.m3 .map-attribution { bottom: 44px; }
 .place-shell .place-exila-away .place-exila-hint { color: var(--w-text); }
 .place-exila-btn[disabled] { opacity: .55; cursor: default; }
 
+/* ---------- #482 PR-7a: Diary screen (#/diary) — paper family ----------
+   Scoped .diary-* rules only; inserted before the #175 connection-banner
+   tail (m175 keeps .conn-banner.hidden the last rule). No --w-line token
+   definition (file-wide count stays 4); single-column responsive layout;
+   44px targets and visible keyboard focus. */
+.diary-book {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 44px;
+  min-height: 44px;
+  color: var(--m3-cream);
+  text-decoration: none;
+}
+.diary-book svg { display: block; width: 20px; height: 20px; margin: auto; }
+.world3d-diary-active .m3-hero,
+.world3d-diary-active .m3-compass,
+.world3d-diary-active .world3d-compass { display: none; }
+.diary-shell {
+  --w-bg: #f3ecdf;
+  --w-panel: rgba(255, 250, 242, 0.78);
+  --w-panel-deep: rgba(236, 224, 204, 0.7);
+  --w-text: #2a2118;
+  --w-dim: #6e5f4e;
+  --w-accent: #c98a2e;
+  --diary-ink: #1d1506;
+  --dim: var(--w-dim);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  width: 100%;
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 16px;
+  background: var(--w-bg);
+  color: var(--w-text);
+  overflow-wrap: anywhere;
+}
+.diary-shell a { color: #8a5a16; }
+.diary-shell .panel {
+  background: rgba(255, 253, 248, 0.92);
+  border-color: rgba(120, 96, 64, 0.35);
+  min-width: 0;
+}
+.diary-shell .muted { color: var(--w-dim); }
+.diary-shell button.primary {
+  background: var(--w-accent);
+  color: var(--diary-ink);
+}
+.diary-shell button:focus-visible,
+.diary-shell a:focus-visible,
+.diary-shell select:focus-visible,
+.diary-shell textarea:focus-visible {
+  outline: 2px solid var(--w-accent);
+  outline-offset: 2px;
+}
+.diary-head { display: grid; gap: 4px; }
+.diary-head h1 { margin: 0; font-size: 1.5rem; }
+.diary-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.diary-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 6px 14px;
+  border: 1px solid rgba(120, 96, 64, 0.35);
+  border-radius: 999px;
+  background: var(--w-panel-deep);
+  color: var(--w-text);
+  font: inherit;
+  cursor: pointer;
+}
+.diary-tab.active {
+  background: var(--w-accent);
+  border-color: #8a5a16;
+  color: var(--diary-ink);
+  font-weight: 600;
+}
+.diary-unread-badge[hidden] { display: none; }
+.diary-unread-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #93301f;
+  color: #fff4d8;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.diary-body { display: grid; gap: 12px; min-width: 0; }
+.diary-panel { display: grid; gap: 8px; min-width: 0; }
+.diary-panel h2, .diary-panel h3 { margin: 4px 0; }
+.diary-status { min-height: 1.2em; }
+.diary-entries { display: grid; gap: 8px; }
+.diary-entry {
+  padding: 8px 10px;
+  border: 1px solid rgba(120, 96, 64, 0.28);
+  border-radius: 8px;
+  background: rgba(255, 250, 242, 0.7);
+}
+.diary-entry-time, .diary-letter-time { font-size: 0.8rem; }
+.diary-entry-title { font-weight: 600; }
+.diary-entry-body { margin-top: 2px; white-space: pre-wrap; }
+.diary-more[hidden] { display: none; }
+.diary-more-btn, .diary-retry, .diary-mark-btn,
+.diary-send-btn {
+  min-height: 44px;
+  padding: 6px 14px;
+  border: 1px solid rgba(120, 96, 64, 0.35);
+  border-radius: 8px;
+  background: var(--w-panel-deep);
+  color: var(--w-text);
+  font: inherit;
+  cursor: pointer;
+}
+.diary-mark-btn:disabled, .diary-more-btn:disabled, .diary-retry:disabled,
+.diary-send-btn:disabled { opacity: 0.55; cursor: default; }
+.diary-unread-line { font-weight: 600; }
+.diary-letters, .diary-sent { display: grid; gap: 8px; }
+.diary-letter {
+  padding: 8px 10px;
+  border: 1px solid rgba(120, 96, 64, 0.28);
+  border-radius: 8px;
+  background: rgba(255, 250, 242, 0.7);
+}
+.diary-letter.unread { border-color: #c98a2e; }
+.diary-letter-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.diary-letter-from { font-weight: 600; }
+.diary-letter-body { margin-top: 4px; white-space: pre-wrap; }
+.diary-auto-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border: 1px solid rgba(120, 96, 64, 0.45);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  color: #6e5f4e;
+}
+.diary-unread-dot { color: #93301f; font-weight: 700; }
+.diary-compose { display: grid; gap: 8px; }
+.diary-compose-row { display: grid; gap: 4px; }
+.diary-compose select, .diary-compose textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid rgba(120, 96, 64, 0.35);
+  border-radius: 8px;
+  background: var(--w-panel-deep);
+  color: var(--w-text);
+  font: inherit;
+}
+.diary-compose textarea { min-height: 90px; resize: vertical; }
+.diary-compose-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.diary-snaps {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 10px;
+}
+.diary-snap {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid rgba(120, 96, 64, 0.28);
+  border-radius: 8px;
+  background: rgba(255, 250, 242, 0.7);
+}
+.diary-snap-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 220px;
+  object-fit: contain;
+  border-radius: 6px;
+}
+.diary-snap-kind { font-weight: 600; }
+.diary-snap-state, .diary-snap-stale { font-size: 0.85rem; }
+.diary-goal { display: grid; gap: 6px; }
+.diary-goal-quote {
+  padding: 2px 10px;
+  margin: 6px 0;
+  border-left: 3px solid #c98a2e;
+}
+
+@media (max-width: 720px) {
+  /* Keep the mobile HUD pill height unchanged (R3/3D mobile layout pins):
+     the book anchor sits just below the pill instead of wrapping the row. */
+  body.m3 .m3-lens-slot.diary-book {
+    position: absolute;
+    right: 8px;
+    top: calc(100% + 6px);
+  }
+  /* The 3D conversation dock owns the tight top-right chrome on mobile —
+     keep the book anchor off its summary control. */
+  body.m3:has(.world3d-chat-dock) .m3-lens-slot.diary-book { display: none; }
+  /* #482 review: diary hides fixed HUD hero/compass on mobile and reserves
+     bottom-nav clearance; tabs fit one row with 44px touch targets. */
+  .diary-shell { padding-bottom: 120px; }
+  .diary-tabs { flex-wrap: nowrap; gap: 4px; }
+  .diary-tab {
+    flex: 1 1 0;
+    min-width: 0;
+    justify-content: center;
+    gap: 4px;
+    padding: 4px 6px;
+    font-size: 0.75rem;
+    white-space: nowrap;
+  }
+}
+
 /* #479 opt-in 3D stage — existing world and MMO HUD tokens. */
 .world3d-host {
   position: absolute;

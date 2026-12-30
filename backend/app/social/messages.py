@@ -59,7 +59,7 @@ def send_message(
     msg = Message(
         world_id=world_id, from_character_id=sender.id,
         to_character_id=recipient.id, body=body,
-        created_at=game_timestamp,
+        created_at=game_timestamp, is_auto_reply=False,
     )
     session.add(msg)
     session.flush()
@@ -80,7 +80,7 @@ def send_message(
     reply = Message(
         world_id=world_id, from_character_id=recipient.id,
         to_character_id=sender.id, body=template.format(player=player_name),
-        created_at=game_timestamp,
+        created_at=game_timestamp, is_auto_reply=True,
     )
     session.add(reply)
     session.flush()
@@ -112,7 +112,45 @@ def sent(session: Session, world_id: str, char: Character) -> list[Message]:
     )
 
 
+def unread_count(session: Session, world_id: str, char: Character) -> int:
+    """Authoritative unread incoming count over ALL messages (never the
+    newest-100 inbox window)."""
+    return int(
+        session.query(Message)
+        .filter_by(world_id=world_id, to_character_id=char.id, read_at=None)
+        .count()
+    )
+
+
+def mark_read_for_ids(
+    session: Session, world_id: str, char: Character, ids: list[int], ts: int
+) -> int:
+    """#482 PR-7a: mark ONLY the given incoming message ids read in one
+    conditional UPDATE scoped world + recipient + ids + read_at IS NULL.
+    Foreign/missing/already-read ids are silently skipped; caller owns the
+    commit. Never a blanket mark_read."""
+    from sqlalchemy import update
+
+    unique_ids = list(dict.fromkeys(ids))
+    if not unique_ids:
+        return 0
+    result = session.execute(
+        update(Message)
+        .where(
+            Message.world_id == world_id,
+            Message.to_character_id == char.id,
+            Message.id.in_(unique_ids),
+            Message.read_at.is_(None),
+        )
+        .values(read_at=ts)
+    )
+    return int(result.rowcount or 0)
+
+
 def mark_read(session: Session, world_id: str, char: Character) -> int:
+    """DEPRECATED (#482 PR-7a): blanket mark-all helper kept ONLY for the
+    legacy ``GET /messages?mark_read=true`` compatibility path. New callers
+    must use ``mark_read_for_ids`` (ID-scoped conditional UPDATE)."""
     unread = (
         session.query(Message)
         .filter_by(world_id=world_id, to_character_id=char.id, read_at=None)
