@@ -58,18 +58,33 @@ def _host_rect(page, selector):
     }})()""")
 
 
-def _hud_rects(page):
-    return page.js(f"""(() => {{
-      const host = document.querySelector('.world3d-host').getBoundingClientRect();
-      return [...document.querySelectorAll({HUD_SELECTORS!r})]
-        .filter(n => n.checkVisibility())
-        .map(n => {{
+def _stable_hud_placement(page, selector):
+    sample = f"""(() => {{
+        const host = document.querySelector('.world3d-host').getBoundingClientRect();
+        const rect = n => {{
           const r = n.getBoundingClientRect();
           return {{ left: r.left - host.left, right: r.right - host.left,
-                    top: r.top - host.top, bottom: r.bottom - host.top }};
-        }})
-        .filter(r => r.right > r.left && r.bottom > r.top);
-    }})()""")
+                    top: r.top - host.top, bottom: r.bottom - host.top, width: r.width }};
+        }};
+        const node = document.querySelector({selector!r});
+        const hud = [...document.querySelectorAll({HUD_SELECTORS!r})]
+          .filter(n => n.checkVisibility()).map(rect)
+          .filter(r => r.right > r.left && r.bottom > r.top);
+        return [{DEBUG}.frameCount, node?.checkVisibility() ? rect(node) : null, hud];
+    }})()"""
+    deadline = time.monotonic() + 10
+    previous_frame, previous_box = None, None
+    # Placement can use the preceding frame's obstacles; require two rendered samples.
+    while time.monotonic() < deadline:
+        frame, box, hud = page.js(sample)
+        if box and hud and not any(_intersects(box, rect) for rect in hud):
+            if frame != previous_frame and box == previous_box:
+                return box, hud
+            previous_frame, previous_box = frame, box
+        else:
+            previous_frame, previous_box = None, None
+        time.sleep(0.05)
+    raise AssertionError(f"{selector} did not settle clear of HUD: {box=}, {hud=}")
 
 
 def _reload_world(page):
@@ -281,10 +296,9 @@ def test_recorded_garden_to_pier(chromium):
     page.wait_js("!!document.querySelector('#poi-card')")
     page.wait_js("document.querySelector('#poi-card')?.classList.contains('world3d-card-placed')")
     record("07", "place", "pier selected from afar")
-    card = _host_rect(page, "#poi-card")
+    card, hud = _stable_hud_placement(page, "#poi-card")
     label = _host_rect(page, ANCHOR7)
     footprint = page.js(f"{DEBUG}.projectFootprint('location:7')")
-    hud = _hud_rects(page)
     assert card and label and footprint and hud, (card, label, footprint, hud)
     assert card["width"] <= 440, card
     assert "Причал" in page.js(f"document.querySelector({ANCHOR7!r}).textContent")
@@ -342,6 +356,7 @@ def test_recorded_garden_to_pier(chromium):
     page.wait_js(f"{ROUTE}.state === 'fixed'")
     assert page.js(ACTIONS) == []
     record("08", "route", "pier route fixed, awaiting confirmation")
+    _stable_hud_placement(page, ".world3d-route-chip")
     _click(page, ".world3d-route-confirm")
     page.wait_js(f"{ROUTE}.state === 'moving'")
     page.wait_js("""(() => {

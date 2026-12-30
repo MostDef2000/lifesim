@@ -611,22 +611,30 @@ def test_click_fix_confirm_move_and_hero_progresses(chromium):
     visual = _route_visual(page)
     assert not visual["chipHidden"] and not visual["layerHidden"], visual
     assert visual["points"], visual
-    locations = page.js("window.__api['GET /locations'].body")
     start = page.js("""(async () => {
       const { layoutPosition } = await import('/static/world3d/layout.js');
       const body = window.__api['GET /locations'].body;
       return { one: layoutPosition(body.find(l => l.id === 1)),
                 two: layoutPosition(body.find(l => l.id === 2)) };
     })()""", await_promise=True)
-    page.js(f"""{DEBUG}.applySnapshot({{ game_timestamp: 150 }},
-      {json.dumps(locations)},
-      {{ id: '1', name: 'P', location_id: 1 }},
-      {{ active: [{{ task_type: 'MOVE', started_at: 100, ends_at: 200,
-                    parameters: {{ path: [1, 2] }} }}] }})""")
-    hero = page.js(f"{VIEW}.entities.characters.find(c => c.role === 'hero')")
+    world_ts = WORLD_FAST["game_timestamp"]
+    started, ends = world_ts - 10, world_ts + 600
+    midpoint = (started + ends) // 2
+    # Freeze interpolation so only the explicit game-time advance moves the hero.
+    _install_active_move(page, [1, 2], started=started, ends=ends,
+                         game_ts=midpoint, paused=True)
+    hero_expr = f"{VIEW}.entities.characters.find(c => c.role === 'hero')"
+    hero = page.js(hero_expr)
     assert hero["x"] != pytest.approx(start["one"]["x"], abs=0.01)
     assert hero["x"] == pytest.approx((start["one"]["x"] + start["two"]["x"]) / 2, abs=0.05)
     assert hero["z"] == pytest.approx((start["one"]["z"] + start["two"]["z"]) / 2, abs=0.05)
+    _install_active_move(page, [1, 2], started=started, ends=ends,
+                         game_ts=midpoint + 120, paused=True)
+    later = page.js(hero_expr)
+    fraction = (midpoint + 120 - started) / (ends - started)
+    for axis in ("x", "z"):
+        expected = start["one"][axis] + fraction * (start["two"][axis] - start["one"][axis])
+        assert later[axis] == pytest.approx(expected, abs=0.05)
     assert page.js(f"{ROUTE}.state") == "moving"
     _save(page, "desktop-moving")
     _no_script_errors(page)
