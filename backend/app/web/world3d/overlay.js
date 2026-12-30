@@ -296,6 +296,9 @@ export function createOverlay(host, handlers = {}) {
   let helpOpen = false;
   let card = null;
   let selectedKey = null;
+  /* R5 (#503): while the scene is suspended every overlay dispatch boundary
+     is gated; the DOM nodes stay mounted for a clean resume. */
+  let suspended = false;
 
   function setHelp(next) {
     helpOpen = Boolean(next);
@@ -306,11 +309,12 @@ export function createOverlay(host, handlers = {}) {
 
   listen(helpBtn, "click", (ev) => {
     ev.stopPropagation();
+    if (suspended) return;
     setHelp(!helpOpen);
   });
   // Outside click closes the help dialog (modal priority in input.js).
   listen(doc, "pointerdown", (ev) => {
-    if (!helpOpen) return;
+    if (suspended || !helpOpen) return;
     const target = ev.target;
     if (target === helpBtn || helpBtn.contains?.(target)) return;
     if (helpPanel.contains?.(target)) return;
@@ -318,6 +322,7 @@ export function createOverlay(host, handlers = {}) {
   }, { capture: true });
 
   listen(layer, "click", (ev) => {
+    if (suspended) return;
     const node = ev.target?.closest?.(".world3d-anchor, .world3d-object-focus");
     if (!node || node.hidden) return;
     const key = node.dataset.anchor || node.dataset.entity;
@@ -374,6 +379,7 @@ export function createOverlay(host, handlers = {}) {
     close.setAttribute("aria-label", "Закрыть");
     close.textContent = "×";
     listen(close, "click", () => {
+      if (suspended) return;
       hideCard();
       handlers.onCloseCard?.();
     });
@@ -398,7 +404,10 @@ export function createOverlay(host, handlers = {}) {
         go.type = "button";
         go.className = "world3d-card-btn world3d-card-go";
         go.textContent = "Пойти сюда";
-        listen(go, "click", () => handlers.onMoveLocation?.(spec.locationId));
+        listen(go, "click", () => {
+          if (suspended) return;
+          handlers.onMoveLocation?.(spec.locationId);
+        });
         actions.append(go);
       }
     }
@@ -407,6 +416,7 @@ export function createOverlay(host, handlers = {}) {
       const slot = doc.createElement("div");
       slot.className = "world3d-card-slot";
       listen(slot, "click", event => {
+        if (suspended) return;
         const action = event.target.closest("[data-entity-action]");
         if (action && slot.contains(action)) {
           handlers.onEntityAction?.(spec.entity, action.dataset.entityAction);
@@ -449,6 +459,7 @@ export function createOverlay(host, handlers = {}) {
     getCard: () => card,
     getCardKey: () => selectedKey,
     setCardKey(key) { selectedKey = key; },
+    setSuspended(next) { suspended = Boolean(next); },
     isHelpOpen: () => helpOpen,
     openHelp() { setHelp(true); },
     closeHelp() { setHelp(false); },

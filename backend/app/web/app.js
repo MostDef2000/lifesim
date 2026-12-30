@@ -93,6 +93,23 @@ let world3dObjects = null;
    counterpart of the #453 map-origin snapshot). */
 let world3dHold = null;
 let world3dRestoreOrigin = false;
+/* R5 (#503): app-owned blocking causes. The scene suspends iff the set is
+   non-empty; interactive HUD, route controls, help, thoughts and the
+   conversation overlay never add a cause. */
+const world3dBlockingCauses = new Set();
+
+function syncWorld3dBlocking() {
+  const runtime = world3d?.runtime;
+  if (!runtime) return;
+  if (world3dBlockingCauses.size) runtime.suspend();
+  else runtime.resume();
+}
+
+function setWorld3dBlockingCause(cause, active) {
+  if (active) world3dBlockingCauses.add(cause);
+  else world3dBlockingCauses.delete(cause);
+  syncWorld3dBlocking();
+}
 
 function world3dOptIn(search) {
   return !(typeof search === "string" && search.slice(1).split("&").includes("view3d=0"));
@@ -103,6 +120,7 @@ function disposeWorld3d() {
   world3d = null;
   world3dObjects = null;
   world3dRestoreOrigin = false;
+  removeMeetingWorld3dHooks(prev);
   prev?.runtime?.dispose();
   prev?.restore?.();
   prev?.host.remove();
@@ -402,9 +420,11 @@ function syncWorld3d() {
   const cache = world3dObjectCache();
   const feed = Array.isArray(S.feed) ? S.feed : [];
   world3dInvalidateFromEvents(cache, feed);
-  runtime.applySnapshot(S.world, S.mapLocations, S.character,
-    S.character?.is_owner ? latestTaskSnapshot : null,
-    { objects: cache.byLocation, events: feed, creatures: worldCreatures() });
+  runtime.setSnapshot({
+    world: S.world, locations: S.mapLocations, self: S.character,
+    ownTasks: S.character?.is_owner ? latestTaskSnapshot : null,
+    objects: cache.byLocation, events: feed, creatures: worldCreatures(),
+  });
   fetchWorld3dObjects(session, cache);
 }
 
@@ -412,10 +432,10 @@ function syncWorld3d() {
    The runtime exposes the card action slot (data-entity-action) and emits
    world3dHooks.onEntitySelected / onEntityAction; app fills the slot and
    wires the two actions (local chat tab / letter composer). */
-function installMeetingWorld3dHooks() {
+function installMeetingWorld3dHooks(session) {
   if (typeof window === "undefined") return;
   const hooks = window.world3dHooks || (window.world3dHooks = {});
-  hooks.onEntitySelected = (entity) => {
+  const onSelected = (entity) => {
     if (!entity || entity.kind !== "character" || entity.role !== "player") return;
     const slot = document.querySelector(".world3d-card-slot");
     if (!slot) return;
@@ -430,7 +450,7 @@ function installMeetingWorld3dHooks() {
     }, "Написать письмо");
     if (!here) talk.disabled = true;
     slot.replaceChildren(talk, letter);
-    hooks.onEntityAction = (ent, action) => {
+    const onAction = (ent, action) => {
       if (!ent || String(ent.id) !== String(entity.id)) return;
       if (action === "talk") {
         if (!here) { toast("Игрок в другом месте"); return; }
@@ -439,7 +459,26 @@ function installMeetingWorld3dHooks() {
         openLetterComposer({ id: ent.id, name: ent.name });
       }
     };
+    hooks.onEntityAction = onAction;
+    if (session) session.hookAction = onAction;
   };
+  hooks.onEntitySelected = onSelected;
+  if (session) session.hookSelected = onSelected;
+}
+
+/* R5 (#503): teardown removes ONLY the callbacks this session installed —
+   a hook installed by a plugin or test stays untouched. */
+function removeMeetingWorld3dHooks(session) {
+  const hooks = typeof window === "undefined" ? null : window.world3dHooks;
+  if (!hooks || !session) return;
+  if (session.hookSelected && hooks.onEntitySelected === session.hookSelected) {
+    delete hooks.onEntitySelected;
+  }
+  if (session.hookAction && hooks.onEntityAction === session.hookAction) {
+    delete hooks.onEntityAction;
+  }
+  session.hookSelected = null;
+  session.hookAction = null;
 }
 
 async function mountWorld3d(host) {
@@ -458,15 +497,18 @@ async function mountWorld3d(host) {
   try {
     const { mount } = await import("./world3d/runtime.js");
     if (!current()) return;
-    installMeetingWorld3dHooks();
+    installMeetingWorld3dHooks(session);
     session.runtime = mount(host, {
       onFailure: fallback,
       isLensOpen: () => lensState.open,
-      onLensRequest(frame, entity, point) {
+      onLensRequest(frame, entity, clientPoint, pick) {
         if (!current()) return;
         if (!lensState.open) toggleLens();
-        const box = lensBounds(host.querySelector(".world3d-canvas"));
-        if (frame.hit && entity?.id != null && box) {
+        // R5 (#503): viewport bounds and client point come from the resolved
+        // Pick — no direct canvas measurement in the app.
+        const box = pick?.viewportBounds || null;
+        const point = pick?.clientPoint || clientPoint;
+        if (frame.hit && entity?.id != null && box && point) {
           // #477 PR-6: a lens hit on the Exila avatar maps to her LOCATION.
           if (entity.kind === "exila" || entity.role === "exila") {
             const locId = entity.locationId ?? (exilaCreature() || {}).location_id;
@@ -509,11 +551,20 @@ async function mountWorld3d(host) {
       onCancelContext() {
         world3dCancelContext();
       },
-      travel: {
-        quote: world3dRouteQuote,
-        confirm: world3dRouteConfirm,
-        reroute: world3dRouteReroute,
-        stop: world3dRouteStop,
+      onRouteIntent(intent) {
+        const type = intent?.type;
+        if (type === "quote") return world3dRouteQuote(intent.locationId);
+        if (type === "confirm") {
+          return world3dRouteConfirm({ locationId: intent.locationId,
+            quoteContext: intent.quoteContext });
+        }
+        if (type === "reroute") {
+          return world3dRouteReroute({ locationId: intent.locationId,
+            quoteContext: intent.quoteContext });
+        }
+        if (type === "stop") return world3dRouteStop();
+        return Promise.reject(Object.assign(new Error("unknown route intent"),
+          { status: 0, detail: "unknown_route_intent" }));
       },
       onRouteToast(message, warn) {
         if (current()) toast(message, warn);
@@ -527,6 +578,7 @@ async function mountWorld3d(host) {
     });
     session.runtime.setView("world", { restore: false });
     syncWorld3d();
+    syncWorld3dBlocking();
   } catch {
     fallback();
   }
@@ -9824,10 +9876,21 @@ function returnRemoveNode() {
   }
 }
 
+/* R5 (#503): the authoritative return-summary panel is the first app-owned
+   blocking cause — while mounted, the 3D scene suspends; closing it resumes.
+   The legacy flag-OFF common-time summary (offMode) rides the pinned m485
+   surface where the 3D scene keeps rendering behind its non-modal card. */
+function returnBlockingSync() {
+  const summary = returnRuntime.summary;
+  const blocking = Boolean(returnDom.node) && !(summary && summary.offMode === true);
+  setWorld3dBlockingCause("return-summary", blocking);
+}
+
 function returnRender() {
   if (returnRuntime.hidden || !returnRuntime.summary) {
     returnRemoveNode();
     returnDom.focus = null;
+    returnBlockingSync();
     return;
   }
   // Capture where the player was BEFORE the panel exists; a re-render keeps
@@ -9838,6 +9901,7 @@ function returnRender() {
   returnPlace(node);
   document.body.append(node);
   returnDom.node = node;
+  returnBlockingSync();
 }
 
 /* Close: drop the node, then restore focus to the captured element when it is
@@ -9845,6 +9909,7 @@ function returnRender() {
    restarts or completes the active task -- it keeps running. */
 function returnClose() {
   returnRemoveNode();
+  returnBlockingSync();
   const target = returnDom.focus;
   returnDom.focus = null;
   if (target && target.isConnected && typeof target.focus === "function") {

@@ -26,9 +26,12 @@ const keyKind = (key) => {
 };
 
 export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelContext,
-  onFailure, onBackgroundClick, onLensRequest, isLensOpen, onEntityAction }) {
+  onFailure, onBackgroundClick, onLensRequest, isLensOpen, onEntityAction, onPicked }) {
   let renderer, canvas, post;
+  let disposedStage = false;
   let frameRevision = 0;
+  let cameraVersion = 0;
+  let cameraSignature = "";
   let visibleEntityIds = [];
   const overlay = createOverlay(host, {
     onSelectEntity: (key) => onSelectEntity?.(key),
@@ -268,7 +271,10 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
       },
       keyZoom: (factor) => zoom(factor),
       pickEntity: (x, y) => hitEntity({ x, y }, canvas?.getBoundingClientRect())?.entityId,
-      onPickEntity: (key) => onSelectEntity?.(key),
+      onPickEntity: (key, x, y) => {
+        onSelectEntity?.(key);
+        onPicked?.(key, x, y);
+      },
       onCanvasMiss: () => onBackgroundClick?.(),
       cancelContext: () => onCancelContext?.(),
     },
@@ -1302,6 +1308,67 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     return best && makeHit({ entityId: best.key, point: best.position, origin: ray.ray.origin });
   }
 
+  /* R5 (#503): camera contract — copied values plus a version that advances
+     ONLY when pose or projection changes (never per rendered frame). */
+  function getCameraContract() {
+    if (disposedStage || !canvas) return null;
+    const snapshot = cam.snapshot();
+    const position = cam.position();
+    const target = cam.targetCenter();
+    const projectionMatrix = camera.projectionMatrix.toArray();
+    const zoom = {
+      distance: snapshot.distance,
+      effectiveDistance: snapshot.effectiveDistance,
+      atLimit: cam.atDistanceLimit(),
+    };
+    const signature = JSON.stringify([
+      position.x, position.y, position.z,
+      target.x, target.y, target.z,
+      snapshot.yaw, snapshot.pitch, snapshot.distance,
+      snapshot.effectiveDistance, zoom.atLimit, projectionMatrix,
+    ]);
+    if (signature !== cameraSignature) {
+      cameraSignature = signature;
+      cameraVersion += 1;
+    }
+    return {
+      position: { ...position }, target: { ...target },
+      yaw: snapshot.yaw, pitch: snapshot.pitch,
+      distance: snapshot.distance, effectiveDistance: snapshot.effectiveDistance,
+      zoom, projectionMatrix, version: cameraVersion,
+    };
+  }
+
+  /* R5 (#503): point pick — rejects nonfinite/outside-viewport/HUD-intercepted
+     points, reuses the label lookup + raycast hit logic, and returns a copied
+     world point (never screen coords or fabricated ground). */
+  function pickPoint(clientX, clientY) {
+    if (disposedStage || !canvas) return null;
+    const x = Number(clientX), y = Number(clientY);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (!(rect.width > 0) || !(rect.height > 0)) return null;
+    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return null;
+    const top = host.ownerDocument.elementFromPoint?.(x, y);
+    if (!top) return null;
+    const label = top.closest?.("[data-anchor]");
+    const labelHit = Boolean(label && host.contains(label)
+      && anchorsByKey.has(label.dataset.anchor));
+    const objectLabel = top.closest?.(".world3d-object-focus");
+    const objectHit = Boolean(objectLabel && host.contains(objectLabel));
+    if (top !== canvas && !labelHit && !objectHit) return null;
+    const hit = hitEntity({ x, y }, rect);
+    if (!hit) return null;
+    return {
+      hit,
+      frameRevision,
+      viewportBounds: {
+        left: rect.left, top: rect.top, width: rect.width, height: rect.height,
+        right: rect.right, bottom: rect.bottom,
+      },
+    };
+  }
+
   function getInteractionFrame(options) {
     const rect = canvas?.getBoundingClientRect();
     const snapshot = cam.snapshot();
@@ -1646,6 +1713,14 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     ready, resize, render, applyEntityOps, applyHero, applyEventMarkers,
     applyLodBand, entitySummary, effectiveDistance,
     get renderer() { return renderer; },
+    getCamera: getCameraContract,
+    pickPoint,
+    memory: () => ({
+      geometries: renderer?.info?.memory?.geometries ?? 0,
+      textures: renderer?.info?.memory?.textures ?? 0,
+    }),
+    setInputEnabled(enabled) { input.setEnabled(Boolean(enabled)); },
+    setOverlaySuspended(next) { overlay.setSuspended(Boolean(next)); },
     cameraState: () => cam.snapshot(),
     heroElevation: () => hero.visible
       ? { center: hero.position.y, bottom: hero.position.y - heroRadius,
@@ -1779,17 +1854,49 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
       return null;
     },
     dispose() {
+      if (disposedStage) return;
+      disposedStage = true;
       input.dispose();
       events.abort();
       canvas?.remove();
+      canvas = null;
       overlay.dispose();
       post?.dispose();
+      post = null;
       pass.dispose();
       for (const rec of creatureMeshes.values()) rec.dispose();
       creatureMeshes.clear();
+      for (const rec of characterMeshes.values()) rec.label.remove();
+      characterMeshes.clear();
+      for (const rec of anchorsByKey.values()) { rec.node.remove(); rec.pin.remove(); }
+      anchorsByKey = new Map();
+      for (const node of objectFocusNodes.values()) node.remove();
+      objectFocusNodes.clear();
+      for (const rec of eventMarkersState.values()) rec.node.remove();
+      eventMarkersState.clear();
+      heroLabel?.remove();
+      heroLabel = null;
+      objectMeshes.clear();
+      houseBoxes = [];
+      pierDecks = [];
+      clusterBoxes = [];
+      previousCatalog = undefined;
+      selectedKey = null;
+      visibleEntityIds = [];
+      lastObstacles = [];
+      lastLabelRects = [];
+      lastHudRects = [];
+      chipObstacle = null;
+      pinObstacle = null;
+      avatarScreens = new Map();
       exilaShared?.dispose();
       exilaShared = null;
-      for (const item of scatterGeos) item.geo.dispose();
+      // Scatter instances own their instanced buffers as well as geometries.
+      for (const item of scatterGeos) {
+        item.geo.dispose();
+        item.mesh?.dispose?.();
+      }
+      scatterGeos.length = 0;
       for (const resource of [land, ocean.geometry, unitBox, roofGeo, avatarGeo, playerGeo, detailGeo,
         hero.geometry, groundMaterial, ocean.material, hero.material]) resource.dispose();
       palette.dispose();
