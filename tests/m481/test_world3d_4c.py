@@ -74,8 +74,25 @@ def _intersects(a, b):
             and a["top"] < b["bottom"] and a["bottom"] > b["top"])
 
 
-def _assert_card_clear(page, selector):
-    card = _rect(page, selector)
+def _stable_placed_card_rect(page, selector):
+    # A world refresh can replace a placed POI with an unplaced node between frames.
+    return page.js(f"""(async () => {{
+      let previousCard, previousRect;
+      for (let attempt = 0; attempt < 20; attempt++) {{
+        const card = document.querySelector({selector!r} + '.world3d-card-placed');
+        const rect = card?.getBoundingClientRect().toJSON();
+        const serialized = JSON.stringify(rect);
+        if (card && card === previousCard && serialized === previousRect) return rect;
+        previousCard = card;
+        previousRect = serialized;
+        await new Promise(resolve => setTimeout(resolve, 300));
+      }}
+      throw new Error('card did not settle: ' + {selector!r});
+    }})()""", await_promise=True)
+
+
+def _assert_card_clear(page, selector, *, wait_for_stability=False):
+    card = _stable_placed_card_rect(page, selector) if wait_for_stability else _rect(page, selector)
     assert card and card["width"] > 0 and card["height"] > 0, selector
     ctx = page.js(VIEW)
     hero = ctx["heroElevation"]["screenBounds"] if ctx["heroElevation"] else None
@@ -1033,7 +1050,7 @@ def test_screenshots_desktop_and_mobile(chromium):
     _click(page, '[data-anchor="location:2"]')
     page.wait_js("!!document.querySelector('#poi-card')?.classList.contains('world3d-card-placed')")
     _frames(page, 2)
-    _assert_card_clear(page, "#poi-card")
+    _assert_card_clear(page, "#poi-card", wait_for_stability=True)
     _save_screenshot(page, 1440, 900, "round2-desktop-card-poi")
     page.press("Escape", "Escape", 27)
     page.wait_js("!document.querySelector('#poi-card')")
