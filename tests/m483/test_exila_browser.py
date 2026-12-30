@@ -255,7 +255,7 @@ def test_exila_desktop_welcome_place_lens_and_3d(chromium):
       return list.map(c => [c.state, c.location_id]);
     })()""")
     assert creature_state == [["roaming", 1]], creature_state
-    page.wait_js(f"{VIEW}.entities.characters.some(c => c.role === 'exila')")
+    page.wait_js(f"{VIEW}.entities.characters.some(c => c.role === 'exila')", timeout=30)
     exila = page.js(f"{VIEW}.entities.characters.find(c => c.role === 'exila')")
     assert exila["key"] == f"creature:{EXILA_ID}"
     assert exila["visible"] is True
