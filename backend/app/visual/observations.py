@@ -161,21 +161,14 @@ def _initial_provenance(bundle: dict, observer: Character) -> dict:
     }
 
 
-def reserve_observation(
+def _reserve_observation_impl(
     session: Session,
     snapshot_bundle: dict,
     observer: Any,
+    *,
+    commit: bool,
 ) -> tuple[VisualObservation, VisualObservationRender, bool]:
-    """Transactional insert-or-fetch of the shared render + observer row.
-
-    - The render is unique per (world_id, scope_key, dedupe_key) and can be
-      shared across observers for public scopes.
-    - The observation is unique per (world_id, observer_character_id,
-      dedupe_key); a conflict re-reads the winning row and returns it with
-      ``reused=True``.
-    - In-process races are serialized by a fixed stripe lock; cross-process
-      races fall back to SQLite unique-constraint conflict handling.
-    """
+    """Shared insert-or-fetch implementation (public wrappers own commit)."""
     observer_row = _load_observer(session, observer)
     bundle = _validate_bundle(session, snapshot_bundle, observer_row)
     world_id = bundle["world_id"]
@@ -270,12 +263,47 @@ def reserve_observation(
             render = session.get(VisualObservationRender, winner.asset_id)
             if render is None:
                 raise LookupError("render not found for existing observation")
-            session.commit()
+            if commit:
+                session.commit()
             return winner, render, True
 
-        session.commit()
+        if commit:
+            session.commit()
         return observation, render, not created
 
+
+def reserve_observation(
+    session: Session,
+    snapshot_bundle: dict,
+    observer: Any,
+) -> tuple[VisualObservation, VisualObservationRender, bool]:
+    """Transactional insert-or-fetch of the shared render + observer row.
+
+    - The render is unique per (world_id, scope_key, dedupe_key) and can be
+      shared across observers for public scopes.
+    - The observation is unique per (world_id, observer_character_id,
+      dedupe_key); a conflict re-reads the winning row and returns it with
+      ``reused=True``.
+    - In-process races are serialized by a fixed stripe lock; cross-process
+      races fall back to SQLite unique-constraint conflict handling.
+    """
+    return _reserve_observation_impl(
+        session, snapshot_bundle, observer, commit=True)
+
+
+def reserve_observation_no_commit(
+    session: Session,
+    snapshot_bundle: dict,
+    observer: Any,
+) -> tuple[VisualObservation, VisualObservationRender, bool]:
+    """Same insert-or-fetch without committing (caller owns the transaction).
+
+    Used by offer completion: reservation joins the caller's outer
+    transaction/savepoint so a later rollback leaves neither gameplay nor
+    reservation rows.
+    """
+    return _reserve_observation_impl(
+        session, snapshot_bundle, observer, commit=False)
 
 def _merge_provenance(
     current: Any, patch: Any

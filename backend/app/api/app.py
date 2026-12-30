@@ -271,6 +271,20 @@ def create_app(
         except Exception:
             logging.getLogger(__name__).exception(
                 "diary backfill failed at startup")
+        # #480 PR-8a: ensure offer fixtures (Anna + offer crate) for fresh
+        # and existing worlds under the writer lock.
+        try:
+            from app.api import command_receipts as _offer_receipts
+            from app.simulation.engine import ensure_offer_facts
+
+            with session_factory() as _offer_session:
+                with _offer_receipts.writer_txn(_offer_session):
+                    ensure_offer_facts(
+                        _offer_session, settings.world.world_id)
+                    _offer_session.commit()
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "offer facts ensure failed at startup")
         tick_task = None
         if settings.world.live_tick_enabled:
             from app.api.ticker import start_tick_driver
@@ -715,6 +729,7 @@ def create_app(
             MarketOffer,
             Memory,
             Message,
+            NpcOffer,
             Organization,
             OrganizationMember,
             OrgLaw,
@@ -852,6 +867,13 @@ def create_app(
             session.query(CharacterGoal).filter(
                 CharacterGoal.character_id.in_(cids)  # FK -> character_tasks
             ).delete(synchronize_session=False)
+            # #480 PR-8a: offers reference characters (npc/player) and the
+            # linked task — delete them before tasks/characters.
+            session.query(NpcOffer).filter(or_(
+                NpcOffer.player_character_id.in_(cids),
+                NpcOffer.npc_character_id.in_(cids),
+                NpcOffer.task_id.in_(tids),
+            )).delete(synchronize_session=False)
             session.query(CharacterTask).filter(
                 CharacterTask.character_id.in_(cids)
             ).delete(synchronize_session=False)
@@ -1676,10 +1698,12 @@ def create_app(
                 )
                 .all()
             )
+            from app.actions.lifecycle import settle_offer_for_task
             for t in tasks:
                 t.status = "cancelled"
                 if t.ends_at is None or t.ends_at > now_ts:
                     t.ends_at = now_ts  # stop the clock: §61 "останавливается"
+                settle_offer_for_task(session, t, "cancelled", now_ts)
                 cancelled += 1
 
         log_event(
@@ -4333,6 +4357,8 @@ def create_app(
             # reminders on entry only when the server advertises the feature
             # (old static fixtures without this flag stay silent).
             "reminders_enabled": True,
+            # #480 PR-8a: additive offers capability flag.
+            "offers_enabled": True,
         }
         if is_owner:
             acc = (
@@ -4815,12 +4841,21 @@ def create_app(
             if npc.user_id is not None:
                 raise HTTPException(422, "cannot chat with a player character")
             now = _world_now(session)
-            sid = f"dlg_{current.user_id}_{npc.id}_{now}"
+            base_sid = f"dlg_{current.user_id}_{npc.id}_{now}"
+            sid = base_sid
+            suffix = 1
+            while session.get(DialogueSession, sid) is not None:
+                suffix += 1
+                sid = f"{base_sid}_{suffix}"
             session.add(DialogueSession(
                 id=sid, world_id=current.world_id, user_id=current.user_id,
                 character_id=current.id, npc_id=npc.id, location_id=current.location_id,
                 started_at=now, ended_at=None, context={},
             ))
+            session.flush()
+            # #480 PR-8a: materialize NPC offers only on this successful
+            # POST mutation (never on GET).
+            _materialize_offer_for_encounter(session, current, npc, now)
             return {"session_id": sid, "npc_id": npc.id, "character_id": current.id}
 
         return _run_command(request, session, user, character, body.model_dump(), 201, mutate)
@@ -5249,6 +5284,480 @@ def create_app(
             ],
         }
 
+    # ---------- #480 PR-8a: NPC offers ----------
+    HELP_OFFER_CUTOFF_MINUTE = 1080
+
+    class OfferCommandIn(BaseModel):
+        expected_epoch: int | None = None
+        idempotency_key: str | None = None
+
+    def _offer_dto(session: Session, offer, now: int) -> dict:
+        npc = session.get(Character, offer.npc_character_id)
+        npc_name = (
+            f"{npc.first_name} {npc.last_name}".strip() if npc else ""
+        )
+        state = offer.state
+        if state == "offered" and now >= int(offer.expires_game_ts):
+            state = "expired"
+        return {
+            "id": offer.id,
+            "kind": offer.kind,
+            "state": state,
+            "npc_id": offer.npc_character_id,
+            "npc_name": npc_name,
+            "expires_game_ts": offer.expires_game_ts,
+            "task_id": offer.task_id,
+            "gift_object_id": offer.gift_object_id,
+            "observation_id": offer.observation_id,
+            "game_day": offer.game_day,
+        }
+
+    def _persist_expired_offers(session: Session, world_id: str, now: int,
+                                player_id: str | None = None) -> None:
+        from app.db.models import NpcOffer
+
+        query = session.query(NpcOffer).filter(
+            NpcOffer.world_id == world_id,
+            NpcOffer.state == "offered",
+            NpcOffer.expires_game_ts <= now,
+        )
+        if player_id is not None:
+            query = query.filter(NpcOffer.player_character_id == player_id)
+        changed = False
+        for row in query.all():
+            row.state = "expired"
+            row.updated_at = now
+            session.add(row)
+            changed = True
+        if changed:
+            session.flush()
+
+    def _offers_for_day(session: Session, wid: str, npc_id: str,
+                        player_id: str, kind: str, day: int):
+        from app.db.models import NpcOffer
+
+        return (
+            session.query(NpcOffer)
+            .filter_by(
+                world_id=wid, npc_character_id=npc_id,
+                player_character_id=player_id, kind=kind, game_day=day,
+            )
+            .first()
+        )
+
+    def _materialize_offer_for_encounter(session: Session, current: Character,
+                                         npc: Character, now: int):
+        """Create/reuse the day's help or evening offer on dialogue start."""
+        from sqlalchemy.exc import IntegrityError
+
+        from app.db.models import NpcOffer
+        from app.simulation.engine import (
+            _is_offer_crate,
+            find_offer_crate,
+            find_offer_pier,
+            offer_anna_character_id,
+        )
+
+        wid = current.world_id
+        _persist_expired_offers(session, wid, now, current.id)
+        if (
+            npc.id != offer_anna_character_id(wid)
+            or not npc.alive or npc.user_id is not None
+            or not current.alive
+        ):
+            return None
+        pier = find_offer_pier(session, wid)
+        if pier is None:
+            return None
+        crate = find_offer_crate(session, wid, pier.id)
+        if (
+            crate is None
+            or crate.location_id != pier.id
+            or not _is_offer_crate(crate)
+        ):
+            return None
+        if current.location_id != pier.id or npc.location_id != pier.id:
+            return None
+        day = int(now) // 1440
+        minute = int(now) % 1440
+        if minute < HELP_OFFER_CUTOFF_MINUTE:
+            existing = _offers_for_day(
+                session, wid, npc.id, current.id, "help_unload", day)
+            if existing is not None:
+                return existing
+            row = NpcOffer(
+                world_id=wid, npc_character_id=npc.id,
+                player_character_id=current.id, kind="help_unload",
+                game_day=day, state="offered", task_id=None,
+                crate_id=crate.id, gift_object_id=None, observation_id=None,
+                expires_game_ts=day * 1440 + HELP_OFFER_CUTOFF_MINUTE,
+                created_at=now, updated_at=now,
+            )
+            try:
+                with session.begin_nested():
+                    session.add(row)
+                    session.flush()
+                return row
+            except IntegrityError:
+                if row in session:
+                    session.expunge(row)
+                return _offers_for_day(
+                    session, wid, npc.id, current.id, "help_unload", day)
+        # evening window: at/after 18:00, only after same-day completed help
+        help_offer = _offers_for_day(
+            session, wid, npc.id, current.id, "help_unload", day)
+        if help_offer is None or help_offer.state != "completed":
+            return None
+        existing = _offers_for_day(
+            session, wid, npc.id, current.id, "evening_fish", day)
+        if existing is not None:
+            return existing
+        row = NpcOffer(
+            world_id=wid, npc_character_id=npc.id,
+            player_character_id=current.id, kind="evening_fish",
+            game_day=day, state="offered", task_id=None,
+            crate_id=crate.id, gift_object_id=None, observation_id=None,
+            expires_game_ts=(day + 1) * 1440,
+            created_at=now, updated_at=now,
+        )
+        try:
+            with session.begin_nested():
+                session.add(row)
+                session.flush()
+            return row
+        except IntegrityError:
+            if row in session:
+                session.expunge(row)
+            return _offers_for_day(
+                session, wid, npc.id, current.id, "evening_fish", day)
+
+    @app.get("/characters/{cid}/offers")
+    def get_character_offers(
+        cid: str, user: User = Depends(current_user),
+        session: Session = Depends(db),
+    ):
+        """#480 PR-8a: owner-scoped offers list (effective expiry on read)."""
+        from app.db.models import NpcOffer
+
+        character = _owned_character(session, user, cid)
+        now = _world_now(session)
+        rows = (
+            session.query(NpcOffer)
+            .filter_by(
+                world_id=character.world_id,
+                player_character_id=character.id,
+            )
+            .order_by(NpcOffer.id.desc())
+            .all()
+        )
+        return {"offers": [_offer_dto(session, row, now) for row in rows]}
+
+    def _execute_offer_command(session: Session, current: Character, oid: int,
+                               action: str, settings,
+                               *, authority_epoch=None,
+                               session_generation=None, now_utc=None):
+        from app.actions.lifecycle import enqueue_task
+        from app.db.models import (
+            Character as _Character,
+        )
+        from app.db.models import (
+            CharacterTask,
+            NpcOffer,
+        )
+        from app.inventory import create_object
+        from app.simulation.engine import (
+            _is_offer_crate,
+            find_offer_crate,
+            find_offer_pier,
+            offer_anna_character_id,
+        )
+
+        now = _world_now(session)
+        _persist_expired_offers(session, current.world_id, now, current.id)
+        offer = (
+            session.query(NpcOffer)
+            .filter_by(
+                world_id=current.world_id, id=oid,
+                player_character_id=current.id,
+            )
+            .first()
+        )
+        if offer is None:
+            raise HTTPException(status_code=404, detail="offer not found")
+        if offer.state == "offered" and now >= int(offer.expires_game_ts):
+            offer.state = "expired"
+            offer.updated_at = now
+            session.add(offer)
+            session.flush()
+            return 409, {"detail": "OFFER_EXPIRED"}
+        if action == "decline":
+            if offer.state == "declined":
+                return 200, {"offer_id": offer.id, "state": "declined"}
+            if offer.state == "offered":
+                offer.state = "declined"
+                offer.updated_at = now
+                session.add(offer)
+                session.flush()
+                return 200, {"offer_id": offer.id, "state": "declined"}
+            if offer.state == "expired":
+                return 409, {"detail": "OFFER_EXPIRED"}
+            raise HTTPException(status_code=409, detail="OFFER_UNAVAILABLE")
+        # accept
+        if offer.state == "accepted":
+            return 200, {
+                "offer_id": offer.id,
+                "task_id": offer.task_id,
+                "state": "accepted",
+            }
+        if offer.state == "completed":
+            return 200, {
+                "offer_id": offer.id,
+                "task_id": offer.task_id,
+                "state": "completed",
+            }
+        if offer.state == "expired":
+            return 409, {"detail": "OFFER_EXPIRED"}
+        if offer.state != "offered":
+            raise HTTPException(status_code=409, detail="OFFER_UNAVAILABLE")
+        # revalidate identity/location/facts under the lock
+        npc = session.get(_Character, offer.npc_character_id)
+        if (
+            not current.alive or npc is None or not npc.alive
+            or npc.world_id != current.world_id
+            or npc.user_id is not None
+            or npc.id != offer_anna_character_id(current.world_id)
+            or current.location_id != npc.location_id
+        ):
+            raise HTTPException(status_code=409, detail="OFFER_UNAVAILABLE")
+        if offer.kind == "help_unload":
+            pier = find_offer_pier(session, current.world_id)
+            crate = (
+                find_offer_crate(session, current.world_id, pier.id)
+                if pier is not None else None
+            )
+            if (
+                pier is None
+                or crate is None
+                or current.location_id != pier.id
+                or npc.location_id != pier.id
+                or offer.crate_id != crate.id
+                or crate.location_id != pier.id
+                or not _is_offer_crate(crate)
+            ):
+                raise HTTPException(status_code=409, detail="OFFER_UNAVAILABLE")
+            busy = (
+                session.query(CharacterTask.id)
+                .filter_by(character_id=current.id, status="active")
+                .first()
+                is not None
+            )
+            if busy:
+                raise HTTPException(status_code=409, detail="BUSY")
+            task = enqueue_task(
+                session, current.world_id, current, "HELP_UNLOAD", "player",
+                {"offer_id": offer.id, "crate_id": offer.crate_id},
+                now, settings,
+                authority_epoch=authority_epoch,
+                session_generation=session_generation,
+                now_utc=now_utc,
+            )
+            if task is None:
+                raise HTTPException(status_code=409, detail="BUSY")
+            offer.task_id = task.id
+            offer.state = "accepted"
+            offer.updated_at = now
+            session.add(offer)
+            session.flush()
+            return 201, {
+                "offer_id": offer.id,
+                "task_id": task.id,
+                "state": "accepted",
+            }
+        if offer.kind == "evening_fish":
+            updated = session.query(NpcOffer).filter_by(
+                id=offer.id, state="offered",
+                world_id=current.world_id,
+                player_character_id=current.id,
+            ).update(
+                {"state": "completed", "updated_at": now},
+                synchronize_session=False,
+            )
+            if int(updated or 0) != 1:
+                fresh = (
+                    session.query(NpcOffer)
+                    .populate_existing()
+                    .filter_by(id=offer.id)
+                    .first()
+                )
+                if fresh is not None and fresh.state == "completed":
+                    return 200, {
+                        "offer_id": fresh.id,
+                        "task_id": fresh.task_id,
+                        "state": "completed",
+                    }
+                raise HTTPException(status_code=409, detail="OFFER_UNAVAILABLE")
+            fish = create_object(
+                session, current.world_id, "fish",
+                current.location_id, 1,
+                owner_character_id=current.id, metadata={},
+            )
+            fish_id = fish.id
+            fresh = (
+                session.query(NpcOffer)
+                .populate_existing()
+                .filter_by(id=offer.id)
+                .first()
+            )
+            fresh.gift_object_id = fish_id
+            fresh.updated_at = now
+            session.add(fresh)
+            session.flush()
+            return 201, {
+                "offer_id": fresh.id,
+                "task_id": fresh.task_id,
+                "state": "completed",
+            }
+        raise HTTPException(status_code=409, detail="OFFER_UNAVAILABLE")
+
+    def _offer_command_route(request: Request, session: Session, user: User,
+                             cid: str, oid: int, action: str, body):
+        payload = body.model_dump() if body is not None else {}
+        key = _command_key(request, payload)
+        if key is None:
+            raise HTTPException(status_code=422, detail="idempotency_key_required")
+        route = request.scope["route"].path
+        if settings.world.presence_authority_enabled:
+            from app.actions import arbiter
+            from app.db.models import CharacterPresence
+            from app.presence import lease as _lease
+
+            expected_epoch = body.expected_epoch if body is not None else None
+            if expected_epoch is None:
+                raise HTTPException(status_code=409, detail="authority_required")
+            expected_epoch = int(expected_epoch)
+            user_id = user.id
+            char_id = cid
+            idem_key = (
+                body.idempotency_key
+                if body is not None and body.idempotency_key else key
+            )
+            session.rollback()
+            status = None
+            result = None
+            with _lease.serialized(session):
+                live_user = session.get(User, user_id)
+                if live_user is None:
+                    raise HTTPException(status_code=401, detail="user not found")
+                if live_user.disabled:
+                    raise HTTPException(status_code=403, detail="account disabled")
+                session_generation = live_user.session_generation
+                live_char = session.get(Character, char_id)
+                if live_char is None:
+                    raise HTTPException(status_code=404, detail="character not found")
+                if live_char.user_id != user_id:
+                    raise HTTPException(status_code=403, detail="not your character")
+                if live_char.world_id != settings.world.world_id:
+                    raise HTTPException(status_code=404, detail="character not found")
+                presence_row = session.get(CharacterPresence, char_id)
+                if presence_row is None or \
+                        int(presence_row.epoch) != expected_epoch:
+                    raise _lease.PresenceError(
+                        _lease.PRESENCE_STALE, 409, "authority epoch mismatch")
+                authority_now = arbiter.utc_now(None)
+                receipt_payload = {
+                    "route": f"offer_{action}",
+                    "character_id": char_id,
+                    "offer_id": int(oid),
+                    "action": action,
+                }
+                try:
+                    receipt = _lease.get_receipt(
+                        session, character_id=char_id, owner_id=user_id,
+                        session_generation=session_generation,
+                        authority_epoch=expected_epoch,
+                        idempotency_key=idem_key, now_utc=authority_now,
+                    )
+                except _lease.PresenceError as exc:
+                    raise HTTPException(status_code=exc.status, detail=exc.code)
+                scope, common = _locked_receipt(
+                    request, session, live_char, user_id, key, payload)
+                if common is not None:
+                    return JSONResponse(status_code=common[0], content=common[1])
+                if receipt is not None:
+                    if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
+                        raise HTTPException(
+                            status_code=409, detail=_lease.COMMAND_CONFLICT)
+                    result = receipt.get("outcome") or {}
+                    status = 200
+                else:
+                    status, result = _execute_offer_command(
+                        session, live_char, int(oid), action, settings,
+                        authority_epoch=expected_epoch,
+                        session_generation=session_generation,
+                        now_utc=authority_now,
+                    )
+                    if 200 <= int(status) < 300:
+                        try:
+                            _lease.put_receipt(
+                                session, character_id=char_id, owner_id=user_id,
+                                session_generation=session_generation,
+                                authority_epoch=expected_epoch,
+                                idempotency_key=idem_key,
+                                payload=receipt_payload, outcome=result,
+                                now_utc=authority_now,
+                            )
+                        except _lease.PresenceError as exc:
+                            raise HTTPException(
+                                status_code=exc.status, detail=exc.code)
+                if 200 <= int(status) < 300:
+                    _record_locked(request, session, scope, status, result)
+            session.commit()
+            return JSONResponse(status_code=status, content=result)
+        user_id, generation = user.id, user.session_generation
+        session.rollback()
+        with command_receipts.writer_txn(session):
+            live_char = _command_scope(session, user_id, generation, cid)
+            digest = command_receipts.intent_hash(
+                method=request.method, route=route,
+                path_params=request.path_params, body=payload,
+                world_id=live_char.world_id, character_id=cid,
+            )
+            replayed = command_receipts.replay_or_conflict(
+                session, character_id=cid, owner_id=user_id,
+                world_id=live_char.world_id, key=key, payload_hash=digest,
+            )
+            if replayed is not None:
+                session.rollback()
+                return JSONResponse(status_code=replayed[0], content=replayed[1])
+            status, result = _execute_offer_command(
+                session, live_char, int(oid), action, settings)
+            if 200 <= int(status) < 300:
+                command_receipts.record_receipt(
+                    session, character_id=cid, owner_id=user_id,
+                    world_id=live_char.world_id, key=key, payload_hash=digest,
+                    route=route, http_status=status, content=result,
+                )
+        session.commit()
+        return JSONResponse(status_code=status, content=result)
+
+    @app.post("/characters/{cid}/offers/{oid}/accept")
+    def accept_offer(
+        cid: str, oid: int, request: Request,
+        body: OfferCommandIn | None = None,
+        user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        return _offer_command_route(
+            request, session, user, cid, oid, "accept", body)
+
+    @app.post("/characters/{cid}/offers/{oid}/decline")
+    def decline_offer(
+        cid: str, oid: int, request: Request,
+        body: OfferCommandIn | None = None,
+        user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        return _offer_command_route(
+            request, session, user, cid, oid, "decline", body)
+
     # Expose dependency accessors for sub-routers added in later chunks
     app.state.settings = settings
     app.state.session_factory = session_factory
@@ -5461,6 +5970,8 @@ def create_app(
         task.status = "cancelled"
         if task.ends_at is None or task.ends_at > now_ts:
             task.ends_at = now_ts  # stop-the-clock semantics (§61)
+        from app.actions.lifecycle import settle_offer_for_task
+        settle_offer_for_task(session, task, "cancelled", now_ts)
         # #400 W2-B: admin cancellation is a terminal writer for the wish
         # chain too; an already terminal wish keeps its outcome.
         settle_wish_for_task(

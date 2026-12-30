@@ -1,3 +1,6 @@
+import hashlib
+import re
+import uuid
 from dataclasses import dataclass
 from typing import Callable, List
 
@@ -285,6 +288,333 @@ def run_creatures_phase(session, world_id: str, timestamp: int, settings=None):
     _maybe_creature_approach(session, world_id, row, now)
     return row
 
+# #480 PR-8a: NPC offers provisioning (Anna + offer crate). Idempotent and
+# race-safe (savepoint insert + re-read verification); nothing here commits.
+OFFER_ANNA_PREFIX = "npc_anna_"
+OFFER_ANNA_FIRST_NAME = "Анна"
+OFFER_ANNA_LAST_NAME = "Ким"
+OFFER_ANNA_BIRTH_DATE = "1995-01-01"
+OFFER_ANNA_AGE = 31
+OFFER_ANNA_SEX = "F"
+OFFER_CRATE_METADATA_KEY = "offer_crate"
+
+
+def sanitize_world_id_token(world_id: str) -> str:
+    """Keep [A-Za-z0-9_-]; collapse everything else to '_'. When any
+    character was replaced, append sha256(world_id)[:8] so distinct world
+    ids differing only by punctuation can never collapse to one token."""
+    raw = str(world_id)
+    base = re.sub(r"[^A-Za-z0-9_-]", "_", raw)
+    if base != raw:
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+        return f"{base}_{digest}"
+    return base
+
+
+def offer_anna_character_id(world_id: str) -> str:
+    return f"{OFFER_ANNA_PREFIX}{sanitize_world_id_token(world_id)}"
+
+
+def offer_crate_visual_instance_id(world_id: str, pier_location_id: int) -> str:
+    return str(uuid.uuid5(
+        uuid.NAMESPACE_URL,
+        f"{world_id}:offer-crate:{int(pier_location_id)}",
+    ))
+
+
+def _offer_metadata(raw) -> dict:
+    import json as _json
+    if isinstance(raw, dict):
+        return raw
+    try:
+        data = _json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _is_offer_crate(obj) -> bool:
+    return _offer_metadata(getattr(obj, "object_metadata", None)).get(
+        OFFER_CRATE_METADATA_KEY) is True
+
+
+def find_offer_pier(session, world_id: str):
+    from app.db.models import Location
+
+    return (
+        session.query(Location)
+        .filter_by(world_id=world_id, type="pier")
+        .order_by(Location.id)
+        .first()
+    )
+
+
+def find_offer_crate(session, world_id: str, pier_location_id=None):
+    from app.db.models import WorldObject
+
+    if pier_location_id is None:
+        pier = find_offer_pier(session, world_id)
+        if pier is None:
+            return None
+        pier_location_id = pier.id
+    expected = offer_crate_visual_instance_id(world_id, pier_location_id)
+    row = (
+        session.query(WorldObject)
+        .filter_by(world_id=world_id, visual_instance_id=expected)
+        .first()
+    )
+    if row is not None:
+        return row
+    rows = (
+        session.query(WorldObject)
+        .filter_by(world_id=world_id, location_id=pier_location_id)
+        .order_by(WorldObject.id)
+        .all()
+    )
+    for candidate in rows:
+        if _is_offer_crate(candidate):
+            return candidate
+    return None
+
+
+def find_offer_anna(session, world_id: str):
+    from app.db.models import Character
+
+    return session.get(Character, offer_anna_character_id(world_id))
+
+
+def _anna_identity_ok(row, world_id: str) -> bool:
+    return bool(
+        row is not None
+        and row.world_id == world_id
+        and row.id == offer_anna_character_id(world_id)
+        and row.type == "npc"
+        and row.user_id is None
+        and row.first_name == OFFER_ANNA_FIRST_NAME
+        and row.last_name == OFFER_ANNA_LAST_NAME
+        and row.alive is True
+    )
+
+
+def _crate_identity_ok(row, world_id: str, pier_id: int) -> bool:
+    return bool(
+        row is not None
+        and row.world_id == world_id
+        and row.location_id == pier_id
+        and _is_offer_crate(row)
+    )
+
+
+def ensure_offer_facts(session, world, timestamp: int | None = None):
+    """Idempotently provision Anna and the offer crate for a world.
+
+    Returns ``(anna, crate)``. Uses savepoint inserts with IntegrityError
+    re-read + identity verification; unrelated database errors propagate.
+    The caller owns the transaction/commit.
+    """
+    from sqlalchemy.exc import IntegrityError
+
+    from app.db.models import Character, WorldObject
+
+    world_id = getattr(world, "id", world)
+    if not isinstance(world_id, str) or not world_id:
+        raise ValueError("world id is required")
+    ts = int(timestamp) if timestamp is not None else _creature_timestamp(
+        session, world_id)
+    pier = find_offer_pier(session, world_id)
+    if pier is None:
+        return None, None
+
+    anna_id = offer_anna_character_id(world_id)
+    anna = session.get(Character, anna_id)
+    if anna is not None:
+        if not _anna_identity_ok(anna, world_id):
+            raise RuntimeError(
+                f"offer anna id collision for world {world_id}")
+    else:
+        candidate = Character(
+            id=anna_id,
+            world_id=world_id,
+            user_id=None,
+            type="npc",
+            first_name=OFFER_ANNA_FIRST_NAME,
+            last_name=OFFER_ANNA_LAST_NAME,
+            birth_date=OFFER_ANNA_BIRTH_DATE,
+            age=OFFER_ANNA_AGE,
+            sex=OFFER_ANNA_SEX,
+            alive=True,
+            location_id=pier.id,
+            control_mode="DIRECT",
+            created_at=ts,
+            updated_at=ts,
+        )
+        try:
+            with session.begin_nested():
+                session.add(candidate)
+                session.flush()
+            anna = candidate
+        except IntegrityError as exc:
+            if candidate in session:
+                session.expunge(candidate)
+            anna = session.get(Character, anna_id)
+            if anna is None or not _anna_identity_ok(anna, world_id):
+                raise exc
+
+    # Anna needs her needs/health rows: the needs phase requires them for
+    # every alive character and a fresh Anna must never crash the tick.
+    from app.db.models import CharacterHealth, CharacterNeeds
+
+    if session.get(CharacterNeeds, anna.id) is None:
+        session.add(CharacterNeeds(
+            character_id=anna.id,
+            hunger=50.0, thirst=50.0, energy=50.0, hygiene=50.0,
+            comfort=50.0, social=50.0, safety=50.0,
+            entertainment=50.0, privacy=50.0, updated_at=ts,
+        ))
+    if session.get(CharacterHealth, anna.id) is None:
+        session.add(CharacterHealth(
+            character_id=anna.id, health=100.0,
+            body_temperature=36.6, stress=0.0,
+        ))
+
+    crate_visual = offer_crate_visual_instance_id(world_id, pier.id)
+    crate = (
+        session.query(WorldObject)
+        .filter_by(world_id=world_id, visual_instance_id=crate_visual)
+        .first()
+    )
+    if crate is not None:
+        if not _crate_identity_ok(crate, world_id, pier.id):
+            raise RuntimeError(
+                f"offer crate identity collision for world {world_id}")
+    else:
+        existing = None
+        for row in (
+            session.query(WorldObject)
+            .filter_by(world_id=world_id, location_id=pier.id)
+            .order_by(WorldObject.id)
+            .all()
+        ):
+            if _is_offer_crate(row):
+                existing = row
+                break
+        if existing is not None:
+            if existing.world_id == world_id and existing.location_id == pier.id:
+                if not existing.visual_instance_id:
+                    existing.visual_instance_id = crate_visual
+                    session.add(existing)
+                    session.flush()
+                crate = existing
+            else:
+                raise RuntimeError(
+                    f"offer crate metadata collision for world {world_id}")
+        else:
+            candidate = WorldObject(
+                world_id=world_id,
+                object_type="crate",
+                subtype="offer",
+                owner_character_id=None,
+                owner_organization_id=None,
+                location_id=pier.id,
+                condition=100,
+                quantity=1,
+                object_metadata='{"offer_crate": true}',
+                visual_instance_id=crate_visual,
+                appearance_version=1,
+            )
+            try:
+                with session.begin_nested():
+                    session.add(candidate)
+                    session.flush()
+                crate = candidate
+            except IntegrityError as exc:
+                if candidate in session:
+                    session.expunge(candidate)
+                crate = (
+                    session.query(WorldObject)
+                    .filter_by(
+                        world_id=world_id, visual_instance_id=crate_visual)
+                    .first()
+                )
+                if crate is None or not _crate_identity_ok(
+                    crate, world_id, pier.id
+                ):
+                    raise exc
+    return anna, crate
+
+
+def ensure_offer_facts_locked(session, world, timestamp: int | None = None):
+    """Standalone ensure under the common BEGIN IMMEDIATE writer lock.
+
+    Requires a fresh session; caller owns the commit.
+    """
+    from app.api import command_receipts
+
+    with command_receipts.writer_txn(session):
+        return ensure_offer_facts(session, world, timestamp)
+
+
+def run_offers_phase(session, world_id: str, timestamp: int, settings=None):
+    """Engine offers phase: ensure fixtures + persist offered expiries and
+    reconcile accepted offers whose task already ended failed/cancelled."""
+    from app.db.models import Character, CharacterTask, NpcOffer
+
+    # Headless simulations have no user-owned living character: offers are a
+    # player feature and must not alter their character/object invariants.
+    has_player = (
+        session.query(Character.id)
+        .filter(
+            Character.world_id == world_id,
+            Character.user_id.isnot(None),
+            Character.alive.is_(True),
+        )
+        .first()
+        is not None
+    )
+    if not has_player:
+        return
+    ensure_offer_facts(session, world_id, timestamp=timestamp)
+    now = int(timestamp)
+    changed = False
+    for row in (
+        session.query(NpcOffer)
+        .filter(
+            NpcOffer.world_id == world_id,
+            NpcOffer.state == "offered",
+            NpcOffer.expires_game_ts <= now,
+        )
+        .all()
+    ):
+        row.state = "expired"
+        row.updated_at = now
+        session.add(row)
+        changed = True
+    for row in (
+        session.query(NpcOffer)
+        .filter(
+            NpcOffer.world_id == world_id,
+            NpcOffer.state == "accepted",
+            NpcOffer.task_id.isnot(None),
+        )
+        .all()
+    ):
+        task = session.get(CharacterTask, row.task_id)
+        if task is None:
+            continue
+        if task.status == "failed":
+            row.state = "failed"
+            row.updated_at = now
+            session.add(row)
+            changed = True
+        elif task.status == "cancelled":
+            row.state = "cancelled"
+            row.updated_at = now
+            session.add(row)
+            changed = True
+    if changed:
+        session.flush()
+
+
 @dataclass
 class WorldClockState:
     game_timestamp: int
@@ -404,6 +734,11 @@ class Engine:
             self.scheduler.run_phase(
                 "creatures",
                 lambda: run_creatures_phase(session, world_id, timestamp, settings)
+            )
+            # #480 PR-8a: NPC offers provisioning/expiry (session-gated only).
+            self.scheduler.run_phase(
+                "offers",
+                lambda: run_offers_phase(session, world_id, timestamp, settings)
             )
 
         # 1. Needs tick: apply decay for the whole window

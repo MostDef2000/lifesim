@@ -1172,6 +1172,49 @@ class Reminder(Base):
     )
 
 
+# #480 PR-8a: NPC offers (help_unload / evening_fish). Additive: create_all
+# creates the table, SchemaMeta stays 0.15.0. task_id is a nullable FK to
+# character_tasks; crate/gift/observation references are plain ints (no FK
+# cycles). Account deletion removes offers before tasks/characters.
+class NpcOffer(Base):
+    __tablename__ = "npc_offers"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    world_id = Column(String, ForeignKey("worlds.id"), nullable=False)
+    npc_character_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    player_character_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    kind = Column(String, nullable=False)
+    game_day = Column(Integer, nullable=False)
+    state = Column(String, nullable=False)
+    task_id = Column(Integer, ForeignKey("character_tasks.id"), nullable=True)
+    crate_id = Column(Integer, nullable=True)
+    gift_object_id = Column(Integer, nullable=True)
+    observation_id = Column(Integer, nullable=True)
+    expires_game_ts = Column(Integer, nullable=False)
+    created_at = Column(Integer, nullable=False, default=0)
+    updated_at = Column(Integer, nullable=False, default=0)
+    __table_args__ = (
+        UniqueConstraint(
+            "world_id", "npc_character_id", "player_character_id",
+            "kind", "game_day", name="uq_npc_offers_day",
+        ),
+        Index(
+            "uq_npc_offers_task_id",
+            "task_id",
+            unique=True,
+            sqlite_where=text("task_id IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "kind IN ('help_unload', 'evening_fish')",
+            name="ck_npc_offers_kind",
+        ),
+        CheckConstraint(
+            "state IN ('offered', 'accepted', 'completed', 'expired', "
+            "'declined', 'failed', 'cancelled')",
+            name="ck_npc_offers_state",
+        ),
+    )
+
+
 def create_engine_factory(settings: Settings):
     engine = create_engine(
         f"sqlite:///{settings.persistence.db_path}",
