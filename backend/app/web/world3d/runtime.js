@@ -239,6 +239,9 @@ export function mount(host, options = {}) {
       locations: list,
       objectsByLocation: new Map([...objectCache].map(([id, { list }]) => [id, list])),
       hero,
+      // #477 PR-6: resident creatures ride the /world payload separately from
+      // the occupant roster (absent → registry despawns the entity).
+      creatures: Array.isArray(extras.creatures) ? extras.creatures : [],
     });
     stage.applyEntityOps(ops, { locations: list });
     stage.applyHero(self, pose);
@@ -308,6 +311,9 @@ export function mount(host, options = {}) {
     } else if (data.kind === "character") {
       const role = data.role === "hero" ? "герой"
         : data.role === "player" ? "игрок" : "житель";
+      subtitle = `${role}${here ? " · вы здесь" : ""}`;
+    } else if (data.kind === "creature") {
+      const role = data.role === "exila" ? "кошка-консьержка" : "существо";
       subtitle = `${role}${here ? " · вы здесь" : ""}`;
     } else {
       title = data.name || data.objectType || key;
@@ -391,6 +397,10 @@ export function mount(host, options = {}) {
       context = { ...nextContext };
     },
     focusHero: () => { if (!disposed) stage.focusHero(); },
+    focusEntity: (key, maxDistance) => (disposed ? false : stage.focusEntity(key, maxDistance)),
+    projectCreatureHead: (key) => (disposed ? null : stage.projectCreatureHead(key)),
+    projectCreatureBounds: (key) => (disposed ? null : stage.projectCreatureBounds(key)),
+    projectCreaturePaws: (key) => (disposed ? null : stage.projectCreaturePaws(key)),
     north: () => { if (!disposed) stage.north(); },
     get backendLabel() { return backendLabel; },
     get backend() { return stage.renderer.backend; },

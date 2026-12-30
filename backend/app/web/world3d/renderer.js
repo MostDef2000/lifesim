@@ -89,10 +89,12 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
   const houses = new T.Group();      // individual buildings (LOD mid+)
   const scatterGroup = new T.Group(); // deciduous scatter (batched, LOD mid+)
   const avatarGroup = new T.Group();  // NPC/player avatars
+  const creatureGroup = new T.Group(); // #477 PR-6 resident creatures (Exila)
   const objectGroup = new T.Group();  // projected objects (LOD mid+)
   const objectDetail = new T.Group(); // crate edge bands (LOD near)
   const detailGroup = new T.Group();  // near-band detail rings
-  scene.add(clusters, houses, scatterGroup, avatarGroup, objectGroup, objectDetail, detailGroup);
+  scene.add(clusters, houses, scatterGroup, avatarGroup, creatureGroup,
+    objectGroup, objectDetail, detailGroup);
 
   const hero = new T.Mesh(new T.OctahedronGeometry(heroRadius),
     new T.MeshBasicMaterial({ color: 0xffc972 }));
@@ -175,6 +177,7 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
   let heroRoofTop = null, heroSurfaceY = null, heroBounds = null;
   let avatarScreens = new Map();
   const characterMeshes = new Map();
+  const creatureMeshes = new Map();
   const objectMeshes = new Map();
   const eventMarkersState = new Map();
   let currentBand = "far";
@@ -277,6 +280,7 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     const kids = [];
     for (const anchor of anchorsByKey.values()) kids.push(anchor.pin, anchor.node);
     for (const rec of characterMeshes.values()) kids.push(rec.label);
+    for (const rec of creatureMeshes.values()) kids.push(rec.label);
     if (heroLabel) kids.push(heroLabel);
     for (const marker of eventMarkersState.values()) kids.push(marker.node);
     for (const node of objectFocusNodes.values()) kids.push(node);
@@ -478,6 +482,256 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     rec.base.position.copy(rec.detail.position);
   }
 
+  /* #477 PR-6: Exila avatar — elongated body sphere, head sphere, cone ears,
+     striped torus tail (canvas texture) and light paw boxes. Shared materials
+     and geometries live for the renderer lifetime (one palette entry, no
+     per-entity texture disposal while cached bindings still reference it). */
+  let exilaShared = null;
+
+  function exilaResources() {
+    if (exilaShared) return exilaShared;
+    const fur = new T.MeshStandardMaterial({ color: 0xd8ceb6, roughness: 0.85 });
+    const furDark = new T.MeshStandardMaterial({ color: 0xa86c3c, roughness: 0.85 });
+    const light = new T.MeshStandardMaterial({
+      color: 0xfff6e2, emissive: 0xffe9bf, emissiveIntensity: 0.6, roughness: 0.75,
+    });
+    // Tail: alternating dark/light tabby bands along the tube length.
+    const tailCanvas = document.createElement("canvas");
+    tailCanvas.width = 128;
+    tailCanvas.height = 16;
+    const tctx = tailCanvas.getContext("2d");
+    if (tctx) {
+      for (let i = 0; i < 8; i += 1) {
+        tctx.fillStyle = i % 2 === 0 ? "#e6dcc4" : "#3f352c";
+        tctx.fillRect(i * 16, 0, 16, 16);
+      }
+    }
+    const tailTexture = new T.CanvasTexture(tailCanvas);
+    if (T.SRGBColorSpace !== undefined) tailTexture.colorSpace = T.SRGBColorSpace;
+    const tailMaterial = new T.MeshStandardMaterial({
+      map: tailTexture, roughness: 0.85,
+    });
+    // Head face (u=0.5 is +X, the cat's facing direction): light muzzle
+    // patch, nose, eye patches + eyes, forehead tabby stripes.
+    const headCanvas = document.createElement("canvas");
+    headCanvas.width = 256;
+    headCanvas.height = 256;
+    const hctx = headCanvas.getContext("2d");
+    if (hctx) {
+      hctx.fillStyle = "#c2b498";
+      hctx.fillRect(0, 0, 256, 256);
+      // Canvas y maps polar theta from the sphere top (y=0) to bottom
+      // (y=256). Features sit at theta ~35-75 deg (y 55-115) so the face
+      // reads from the high-pitch camera; forehead stripes sit above eyes.
+      hctx.fillStyle = "#4a3f35";
+      for (const sx of [92, 114, 136, 158]) hctx.fillRect(sx, 30, 14, 26);
+      hctx.fillStyle = "#6b5d4c";
+      for (const ex of [94, 162]) {
+        hctx.beginPath();
+        hctx.ellipse(ex, 76, 24, 14, 0, 0, Math.PI * 2);
+        hctx.fill();
+      }
+      hctx.fillStyle = "#1f252d";
+      for (const ex of [94, 162]) {
+        hctx.beginPath();
+        hctx.ellipse(ex, 76, 10, 11, 0, 0, Math.PI * 2);
+        hctx.fill();
+      }
+      hctx.fillStyle = "#fff6e0";
+      hctx.beginPath();
+      hctx.ellipse(128, 100, 56, 16, 0, 0, Math.PI * 2);
+      hctx.fill();
+      hctx.fillStyle = "#2a2f37";
+      hctx.beginPath();
+      hctx.moveTo(118, 88);
+      hctx.lineTo(138, 88);
+      hctx.lineTo(128, 100);
+      hctx.closePath();
+      hctx.fill();
+      hctx.strokeStyle = "#5a4a3a";
+      hctx.lineWidth = 3;
+      hctx.beginPath();
+      hctx.moveTo(128, 100);
+      hctx.lineTo(128, 109);
+      hctx.moveTo(128, 109);
+      hctx.quadraticCurveTo(117, 114, 110, 108);
+      hctx.moveTo(128, 109);
+      hctx.quadraticCurveTo(139, 114, 146, 108);
+      hctx.stroke();
+    }
+    const headTexture = new T.CanvasTexture(headCanvas);
+    if (T.SRGBColorSpace !== undefined) headTexture.colorSpace = T.SRGBColorSpace;
+    const headMaterial = new T.MeshStandardMaterial({
+      map: headTexture, roughness: 0.85,
+    });
+    const bodyGeo = new T.SphereGeometry(0.3, 16, 12);
+    const headGeo = new T.SphereGeometry(0.33, 18, 14);
+    const earGeo = new T.ConeGeometry(0.23, 0.56, 4);
+    const tailCurve = new T.CatmullRomCurve3([
+      new T.Vector3(0, 0.5, -0.82),
+      new T.Vector3(0.3, 0.52, -0.68),
+      new T.Vector3(0.64, 0.68, -0.24),
+      new T.Vector3(0.92, 0.92, 0.2),
+      new T.Vector3(1.02, 1.2, 0.52),
+      new T.Vector3(0.88, 1.44, 0.72),
+    ]);
+    const tailGeo = new T.TubeGeometry(tailCurve, 36, 0.12, 8, false);
+    const pawGeo = new T.BoxGeometry(0.32, 0.176, 0.256);
+    exilaShared = {
+      fur, furDark, light, tailMaterial, tailTexture, headMaterial, headTexture,
+      bodyGeo, headGeo, earGeo, tailGeo, pawGeo,
+      dispose() {
+        for (const m of [fur, furDark, light, tailMaterial, headMaterial]) m.dispose();
+        tailTexture.dispose();
+        headTexture.dispose();
+        for (const g of [bodyGeo, headGeo, earGeo, tailGeo, pawGeo]) g.dispose();
+      },
+    };
+    return exilaShared;
+  }
+
+  function createExilaAvatar(key) {
+    const {
+      fur, furDark, light, tailMaterial, headMaterial,
+      bodyGeo, headGeo, earGeo, tailGeo, pawGeo,
+    } = exilaResources();
+    const group = new T.Group();
+    // The cat's local face is +Z; render() yaws the group at the camera each
+    // frame so the muzzle/ears read from any orbit angle.
+    const body = new T.Mesh(bodyGeo, fur);
+    body.scale.set(1.25, 1.3, 3.1);   // ~1.9 unit long body
+    body.position.set(0, 0.48, 0);
+    const head = new T.Mesh(headGeo, headMaterial);
+    head.position.set(0, 0.9, 1.12);
+    // Sphere UV u=0.5 (muzzle centre) is +X locally — rotate the head so the
+    // texture front faces the group's +Z facing direction.
+    head.rotation.y = -Math.PI / 2;
+    const earL = new T.Mesh(earGeo, furDark);
+    earL.position.set(0.42, 1.52, 1.12);
+    earL.rotation.z = -0.32;
+    const earR = new T.Mesh(earGeo, furDark);
+    earR.position.set(-0.42, 1.52, 1.12);
+    earR.rotation.z = 0.32;
+    const tail = new T.Mesh(tailGeo, tailMaterial);
+    // Front paws sit at the chest front beside/below the head so the
+    // high-pitch mobile framing shows them (ground-level paws would be hidden
+    // behind the frontage roof). Rear paws stay on the ground.
+    const paws = [
+      [0.52, 0.3, 1.15], [-0.52, 0.3, 1.15], [0.15, 0.085, -0.55], [-0.15, 0.085, -0.55],
+    ].map(([px, py, pz]) => {
+      const paw = new T.Mesh(pawGeo, light);
+      paw.position.set(px, py, pz);
+      return paw;
+    });
+    const meshes = [body, head, earL, earR, tail, ...paws];
+    for (const part of meshes) {
+      part.userData.entityKey = key;
+      group.add(part);
+    }
+    return {
+      group, meshes, mesh: body,
+      dispose() { group.removeFromParent(); },
+    };
+  }
+
+  function creaturePoint(rec) {
+    return {
+      x: rec.group.position.x, y: rec.group.position.y + 0.8,
+      z: rec.group.position.z,
+    };
+  }
+
+  function projectCreaturePoints(rec, localPoints) {
+    if (!rec) return null;
+    const g = rec.group.position;
+    const yaw = rec.group.rotation.y;
+    const cos = Math.cos(yaw), sin = Math.sin(yaw);
+    const pts = [];
+    for (const [lx, ly, lz] of localPoints) {
+      const wx = g.x + lx * cos + lz * sin;
+      const wz = g.z - lx * sin + lz * cos;
+      const p = project({ x: wx, y: g.y + ly, z: wz });
+      if (p) pts.push(p);
+    }
+    if (!pts.length) return null;
+    return {
+      left: Math.min(...pts.map(p => p.x)), right: Math.max(...pts.map(p => p.x)),
+      top: Math.min(...pts.map(p => p.y)), bottom: Math.max(...pts.map(p => p.y)),
+    };
+  }
+
+  function creatureHeadBounds(rec) {
+    return projectCreaturePoints(rec, [
+      [0.7, 0.9, 1.12], [-0.7, 0.9, 1.12], [0, 1.86, 1.12], [0, 0.57, 1.12],
+      [0, 0.9, 1.45], [0, 1.62, 1.3], [0.72, 1.78, 1.12], [-0.72, 1.78, 1.12],
+    ]);
+  }
+
+  function creaturePawsBounds(rec) {
+    // Visible front paws only (rear paws are occluded under the body in the
+    // high-pitch front view and would skew the card-clearance rect).
+    const pts = [];
+    for (const [cx, cz] of [[0.52, 1.15], [-0.52, 1.15]]) {
+      for (const dx of [-0.16, 0.16]) {
+        for (const dz of [-0.128, 0.128]) {
+          pts.push([cx + dx, 0.212, cz + dz], [cx + dx, 0.388, cz + dz]);
+        }
+      }
+    }
+    return projectCreaturePoints(rec, pts);
+  }
+
+  /* Tight rotated cat silhouette bounds (head/ears + paws); the lateral tail
+     is reserved as per-point obstacle rects so its lateral arc does not
+     inflate the vertical top used for the ear-anchored label. */
+  function creatureWorldBounds(rec) {
+    const head = creatureHeadBounds(rec);
+    const paws = creaturePawsBounds(rec);
+    if (!head) return paws;
+    if (!paws) return head;
+    // Visible silhouette top is the ear tips: rear paws project above the
+    // head only because they are further from the camera and are occluded by
+    // the body, so they never lift the bounds top.
+    return {
+      left: Math.min(head.left, paws.left), right: Math.max(head.right, paws.right),
+      top: head.top, bottom: Math.max(head.bottom, paws.bottom),
+    };
+  }
+
+  function creatureTailRects(rec) {
+    const pts = [[0, 0.5, -0.82], [0.3, 0.52, -0.68], [0.64, 0.68, -0.24],
+      [0.92, 0.92, 0.2], [1.02, 1.2, 0.52], [0.88, 1.44, 0.72]];
+    const r = 0.14;
+    const rects = [];
+    for (const [tx, ty, tz] of pts) {
+      const b = projectCreaturePoints(rec, [
+        [tx - r, ty - r, tz - r], [tx + r, ty - r, tz - r],
+        [tx - r, ty + r, tz - r], [tx + r, ty + r, tz - r],
+        [tx - r, ty - r, tz + r], [tx + r, ty - r, tz + r],
+        [tx - r, ty + r, tz + r], [tx + r, ty + r, tz + r],
+      ]);
+      if (b) rects.push(b);
+    }
+    return rects;
+  }
+
+  function placeCreature(rec) {
+    // Full exila footprint (body + head + lateral tail reach) clears house
+    // walls with a 2.0 pad so the tail arc never intersects a building.
+    const [x, z] = clearFrontage(rec.data.x, rec.data.z, 2.0);
+    rec.group.position.set(x, surfaceY(x, z), z);
+  }
+
+  /* Face the cat at the camera azimuth every frame (local face is +Z). */
+  function faceCreaturesToCamera() {
+    if (!creatureMeshes.size) return;
+    const eye = cam.position();
+    for (const rec of creatureMeshes.values()) {
+      const p = rec.group.position;
+      rec.group.rotation.y = Math.atan2(eye.x - p.x, eye.z - p.z);
+    }
+  }
+
   function placeObject(rec) {
     const [x, z] = clearFrontage(rec.data.x, rec.data.z, 0.2, plotAnchor(rec.data));
     rec.mesh.position.set(x, surfaceY(x, z) + rec.mesh.scale.y / 2, z);
@@ -562,6 +816,37 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
         rec.label.setAttribute("aria-label", `Житель: ${data.name}`);
         rec.data = data;
         placeOccupant(rec);
+      } else if (key.startsWith("creature:")) {
+        if (op.op === "remove") {
+          const rec = creatureMeshes.get(key);
+          if (rec) {
+            rec.dispose();
+            rec.label.remove();
+            creatureMeshes.delete(key);
+            overlayDirty = true;
+          }
+          continue;
+        }
+        const data = op.entity.data;
+        let rec = creatureMeshes.get(key);
+        if (!rec) {
+          const built = createExilaAvatar(key);
+          rec = {
+            group: built.group, meshes: built.meshes, mesh: built.mesh,
+            dispose: built.dispose, data,
+            label: overlay.createLabel(key, data.name, "character"),
+          };
+          creatureGroup.add(rec.group);
+          creatureMeshes.set(key, rec);
+          overlayDirty = true;
+        }
+        rec.data = data;
+        rec.label.textContent = data.name;
+        // Center-anchored for the Exila label (the generic occupant transform
+        // offsets +18px down) so label-fit geometry matches its real rect.
+        rec.label.style.transform = "translate(-50%, -50%)";
+        rec.label.setAttribute("aria-label", `Персонаж: ${data.name}`);
+        placeCreature(rec);
       } else if (key.startsWith("object:")) {
         if (op.op === "remove") {
           const rec = objectMeshes.get(key);
@@ -612,6 +897,7 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     if (formsChanged) {
       for (const { position: p } of anchorsByKey.values()) p.y = surfaceY(p.x, p.z) + 0.1;
       for (const rec of characterMeshes.values()) placeOccupant(rec);
+      for (const rec of creatureMeshes.values()) placeCreature(rec);
       for (const rec of objectMeshes.values()) placeObject(rec);
     }
     if (scatterBuilt === false && anchorsByKey.size) buildScatter();
@@ -721,6 +1007,10 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
   }
 
   function bodyExtents(rec) {
+    if (rec.data && rec.data.role === "exila") {
+      return [[1.3, 0, 0], [-0.8, 0, 0], [0, 1.05, 0], [0, -0.9, 0],
+        [0, 0, 1.45], [0, 0, -1.25]];
+    }
     const player = rec.data.role === "player";
     const s = rec.mesh.scale.x;
     const rx = (player ? 0.49 : 0.58) * s;
@@ -781,6 +1071,14 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
       const s = mesh.scale?.x || 1;
       return projectExtents(mesh.position, [
         [s, 0, 0], [-s, 0, 0], [0, s, 0], [0, -s, 0], [0, 0, s], [0, 0, -s],
+      ], 0);
+    }
+    if (key.startsWith("creature:")) {
+      const rec = creatureMeshes.get(key);
+      if (!rec) return null;
+      return projectExtents(creaturePoint(rec), [
+        [1.3, 0, 1.45], [-0.8, 0, 1.45], [1.3, 0, -1.25], [-0.8, 0, -1.25],
+        [0, 1.0, 0], [0, -0.6, 0],
       ], 0);
     }
     if (key.startsWith("object:")) {
@@ -863,12 +1161,32 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     const sx = width / rect.width, sy = height / rect.height;
     const root = host.closest(".world-shell, .place-shell, .world3d-conversation-shell") || host;
     return [...root.querySelectorAll(hudSelector)]
-      .map(node => node.getBoundingClientRect())
-      .filter(r => r.width && r.height)
-      .map(r => ({
+      .map(node => ({ node, r: node.getBoundingClientRect() }))
+      .filter(({ r }) => r.width && r.height)
+      .map(({ node, r }) => ({
         left: (r.left - rect.left) * sx, right: (r.right - rect.left) * sx,
         top: (r.top - rect.top) * sy, bottom: (r.bottom - rect.top) * sy,
+        ...(node.matches(".welcome-card") ? { welcome: true } : {}),
       }));
+  }
+
+  /* 16-angle sweep (<=64px) used for the Exila label only; blocked rects are
+     honoured exactly (welcome-modal rect can be filtered by the caller). */
+  function fitExilaLabel(point, w, h, blocked, maxRadius = 64) {
+    if (!point) return null;
+    const hw = w / 2 + 2, hh = h / 2 + 2;
+    for (let k = 0; k < 16; k += 1) {
+      const angle = -Math.PI / 2 + k * Math.PI / 8;
+      const ux = Math.cos(angle), uy = Math.sin(angle);
+      for (let r = 2; r <= maxRadius + 1e-9; r += 2) {
+        const x = point.x + ux * r, y = point.y + uy * r;
+        const box = { left: x - hw, right: x + hw, top: y - hh, bottom: y + hh };
+        if (box.left < 0 || box.right > width || box.top < 0 || box.bottom > height) continue;
+        if (blocked.some(other => intersects(box, other))) continue;
+        return { x, y, box };
+      }
+    }
+    return null;
   }
 
   function fitLabel(point, w, h, topOffset, occupied) {
@@ -930,6 +1248,10 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
       const rec = characterMeshes.get(key);
       return rec ? project(rec.mesh.position) : null;
     }
+    if (key.startsWith("creature:")) {
+      const rec = creatureMeshes.get(key);
+      return rec ? project(creaturePoint(rec)) : null;
+    }
     if (key.startsWith("object:")) {
       const rec = objectMeshes.get(key);
       return rec ? project(rec.mesh.position) : null;
@@ -942,6 +1264,9 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     if (hero.visible && heroKey !== undefined) meshes.push(hero);
     for (const rec of characterMeshes.values()) {
       if (rec.mesh.visible && avatarGroup.visible) meshes.push(rec.mesh);
+    }
+    for (const rec of creatureMeshes.values()) {
+      if (rec.group.visible && creatureGroup.visible) meshes.push(...rec.meshes);
     }
     for (const rec of objectMeshes.values()) {
       if (rec.mesh.visible && objectGroup.visible) meshes.push(rec.mesh);
@@ -1002,6 +1327,7 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
 
   function render() {
     renderer.info.reset();
+    faceCreaturesToCamera();
     post.render();
     const occupied = exclusionRects();
     const hud = occupied.slice();
@@ -1029,18 +1355,94 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
         body: project(rec.mesh.position), bodyBounds, ringBounds,
       });
     }
+    // #477 PR-6: resident creatures reserve their FULL rotated bounds
+    // (head/ears/lateral tail) so labels and location pins clear the cat.
+    for (const [key, rec] of creatureMeshes) {
+      if (!(rec.group.visible && creatureGroup.visible)) continue;
+      const point = creaturePoint(rec);
+      const bodyBounds = creatureWorldBounds(rec)
+        || projectExtents(point, bodyExtents(rec));
+      rec.tailRects = creatureTailRects(rec);
+      occupied.push(bodyBounds, ...rec.tailRects);
+      avatarScreens.set(key, { body: project(point), bodyBounds, ringBounds: null });
+    }
     // Occupant labels are anchored tightly to their own body, so fit them
     // before the flexible location labels claim the space around a pin.
+    // #477 UI F3: the Exila label gets hero-like priority — placed first, and
+    // if no strictly clear slot exists it still reserves the spot above her
+    // head (location labels then flow around it).
     const labelRects = [];
-    const occupantPlacements = [...characterMeshes.entries()].map(([key, { mesh, label }]) => {
+    const occupantPlacements = [];
+    const welcomeRect = occupied.find((r) => r.welcome) || null;
+    const noWelcome = welcomeRect
+      ? occupied.filter((r) => r !== welcomeRect) : occupied;
+    const hudNoWelcome = welcomeRect
+      ? hud.filter((r) => r !== welcomeRect) : hud;
+    for (const [key, rec] of creatureMeshes) {
+      const { label } = rec;
+      const cp = creaturePoint(rec);
+      let pos = null;
+      if (anchorsVisible && detailGroup.visible && label.textContent) {
+        const w = label.offsetWidth || 64;
+        const h = label.offsetHeight || 20;
+        const point = project(cp);
+        const catBounds = avatarScreens.get(key)?.bodyBounds || null;
+        const headBounds = creatureHeadBounds(rec);
+        const hw = w / 2 + 2, hh = h / 2 + 2;
+        // Round 10: anchor label bottom 20px above the ear tips (actual rect
+        // gap lands ~22px, inside the 16-24px target), clear of the cat bounds,
+        // lateral tail obstacle rects and HUD.
+        let fit = null;
+        if (headBounds) {
+          const cx = (headBounds.left + headBounds.right) / 2;
+          const cy = headBounds.top - 20 - hh;
+          const box = { left: cx - hw, right: cx + hw, top: cy - hh, bottom: cy + hh };
+          const inView = box.left >= 0 && box.right <= width
+            && box.top >= 0 && box.bottom <= height;
+          const hitsCat = catBounds ? intersects(box, catBounds) : false;
+          const tailRects = rec.tailRects || [];
+          const hitsTail = tailRects.some((o) => intersects(box, o));
+          const hitsHud = hudNoWelcome.some((o) => intersects(box, o));
+          if (inView && !hitsCat && !hitsTail && !hitsHud) fit = { x: cx, y: cy, box };
+        }
+        if (!fit) {
+          const labelBlocked = occupied;
+          let swept = fitExilaLabel(point, w, h, labelBlocked, 64);
+          if (!swept && welcomeRect) swept = fitExilaLabel(point, w, h, noWelcome, 64);
+          if (swept) fit = swept;
+        }
+        if (!fit) {
+          const baseX = point ? point.x : width / 2;
+          const baseY = catBounds ? catBounds.top - hh - 20
+            : (point ? point.y - 40 : height / 2);
+          for (const dx of [0, -w, w, -2 * w, 2 * w]) {
+            const x = baseX + dx;
+            const box = { left: x - hw, right: x + hw,
+              top: baseY - hh, bottom: baseY + hh };
+            if (box.left < 0 || box.right > width || box.top < 0 || box.bottom > height) continue;
+            if (hudNoWelcome.some((other) => intersects(box, other))) continue;
+            fit = { x, y: baseY, box };
+            break;
+          }
+        }
+        if (fit) {
+          pos = { x: fit.x, y: fit.y };
+          occupied.push(fit.box);
+          labelRects.push(fit.box);
+        }
+      }
+      occupantPlacements.push({ label, pos });
+    }
+    for (const [key, rec] of characterMeshes) {
+      const { label } = rec;
       const point = anchorsVisible && detailGroup.visible && label.textContent
-        ? project(mesh.position) : null;
+        ? project(rec.mesh.position) : null;
       const before = occupied.length;
       const pos = point && fitOccupantLabel(point, avatarScreens.get(key),
         label.offsetWidth, label.offsetHeight, occupied);
       if (pos && occupied.length > before) labelRects.push(occupied[occupied.length - 1]);
-      return { label, pos };
-    });
+      occupantPlacements.push({ label, pos });
+    }
     const heroPlacement = heroLabel && fitLabel(heroPoint, heroLabel.offsetWidth,
       heroLabel.offsetHeight, 18, occupied);
     if (heroPlacement) labelRects.push(occupied[occupied.length - 1]);
@@ -1166,6 +1568,20 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
         projection: screenOf(key),
       });
     }
+    for (const [key, rec] of creatureMeshes) {
+      const p = creaturePoint(rec);
+      characters.push({
+        key, id: rec.data.id, role: rec.data.role || "exila",
+        visible: rec.group.visible && creatureGroup.visible,
+        x: p.x, z: p.z,
+        anchorX: rec.data.anchorX ?? null, anchorZ: rec.data.anchorZ ?? null,
+        shape: "CatGroup", color: rec.mesh.material.color.getHex(),
+        baseRingVisible: false, detailVisible: detailGroup.visible,
+        terrainY: H(p.x, p.z), surfaceY: surfaceY(p.x, p.z),
+        baseY: p.y, ringY: p.y, ringLift: 0,
+        projection: screenOf(key),
+      });
+    }
     characters.sort((a, b) => String(a.key).localeCompare(String(b.key)));
     const objects = [...objectMeshes.entries()].map(([key, rec]) => ({
       key,
@@ -1240,6 +1656,43 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
       if (!hero.visible) return;
       if (cam.focusOn(hero.position.x, hero.position.z, 72)) updateCamera();
     },
+    focusEntity(key, maxDistance = 30, options = {}) {
+      const rec = key?.startsWith("creature:") ? creatureMeshes.get(key) : null;
+      if (!rec) return false;
+      const cap = Number.isFinite(maxDistance) ? maxDistance : 30;
+      // Bias the target toward the camera: portrait viewports shift ~1.0
+      // world unit so the cat frame sits well above the mobile player card;
+      // desktop keeps the 0.2 framing used by the accepted close-up proof.
+      // Optional test-only { bias, pitch } overrides keep the production
+      // framing defaults untouched.
+      const aspect = width > 0 && height > 0 ? width / height : 1;
+      let bias = aspect < 1 ? 0.8 : 0.2;
+      if (options && Number.isFinite(options.bias)) bias = options.bias;
+      const yaw = cam.snapshot().yaw;
+      const tx = rec.group.position.x + Math.sin(yaw) * bias;
+      const tz = rec.group.position.z + Math.cos(yaw) * bias;
+      if (!cam.focusOn(tx, tz, cap)) return false;
+      if (options && Number.isFinite(options.pitch)) {
+        const currentPitch = cam.snapshot().pitch;
+        cam.rotate(0, (options.pitch - currentPitch) / 0.007);
+      }
+      updateCamera();
+      return true;
+    },
+    /* Debug projection: screen rect covering the cat's head + ears (overlay-
+       local pixels), used by tests to keep the label clear of the head. */
+    projectCreatureHead(key) {
+      const rec = key?.startsWith("creature:") ? creatureMeshes.get(key) : null;
+      return rec ? creatureHeadBounds(rec) : null;
+    },
+    projectCreatureBounds(key) {
+      const rec = key?.startsWith("creature:") ? creatureMeshes.get(key) : null;
+      return rec ? creatureWorldBounds(rec) : null;
+    },
+    projectCreaturePaws(key) {
+      const rec = key?.startsWith("creature:") ? creatureMeshes.get(key) : null;
+      return rec ? creaturePawsBounds(rec) : null;
+    },
     retargetCamera(x, z) {
       if (!cam.retarget(x, z)) return false;
       updateCamera();
@@ -1310,6 +1763,12 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
         return rec ? { key, kind: "character", id: rec.data.id, name: rec.data.name || "",
           role: rec.data.role, locationId: rec.data.locationId ?? null } : null;
       }
+      if (key?.startsWith("creature:")) {
+        const rec = creatureMeshes.get(key);
+        return rec ? { key, kind: "creature", id: rec.data.id,
+          name: rec.data.name || "", role: rec.data.role || "exila",
+          locationId: rec.data.locationId ?? null } : null;
+      }
       if (key?.startsWith("object:")) {
         const rec = objectMeshes.get(key);
         return rec ? { key, kind: "object", id: rec.data.id,
@@ -1326,6 +1785,10 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
       overlay.dispose();
       post?.dispose();
       pass.dispose();
+      for (const rec of creatureMeshes.values()) rec.dispose();
+      creatureMeshes.clear();
+      exilaShared?.dispose();
+      exilaShared = null;
       for (const item of scatterGeos) item.geo.dispose();
       for (const resource of [land, ocean.geometry, unitBox, roofGeo, avatarGeo, playerGeo, detailGeo,
         hero.geometry, groundMaterial, ocean.material, hero.material]) resource.dispose();

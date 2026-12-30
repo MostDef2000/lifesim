@@ -165,8 +165,19 @@ function resolvePlacement(baseX, baseZ, anchor, pad, houses, maxRadius, obstacle
   return fallback;
 }
 
+/* #477 PR-6: resident creature footprint radius (body + head + tail) and the
+   deterministic candidate ring searched around her location anchor; the
+   first candidate whose full footprint clears house boxes and the hero wins. */
+export const EXILA_PAD = 1.5;
+const EXILA_RADII = Object.freeze([2.0, 2.2, 2.4, 2.6]);
+const EXILA_ANGLES = Object.freeze([
+  0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2,
+  3 * Math.PI / 4, -3 * Math.PI / 4, Math.PI,
+]);
+
 export function entityKeyForLocation(id) { return `location:${id}`; }
 export function entityKeyForCharacter(id) { return `character:${id}`; }
+export function entityKeyForCreature(id) { return `creature:${id}`; }
 export function entityKeyForObject(obj) {
   const token = obj && obj.visual_instance_id;
   return `object:${token || (obj && obj.id)}`;
@@ -273,6 +284,54 @@ export function createEntityRegistry() {
         z: hero.z,
         moving: Boolean(hero.moving),
         appearanceVersion: hero.appearanceVersion ?? null,
+      }));
+    }
+
+    // 3b. Resident creatures (#477 PR-6): from the creatures payload only
+    // (never the occupant ring). Present at a location → one entity placed at
+    // a fixed frontage slot; absent (boat_away / null location) → no entity.
+    const creatures = Array.isArray(snapshot.creatures) ? snapshot.creatures : [];
+    const orderedCreatures = creatures
+      .filter((c) => c && c.id !== null && c.id !== undefined
+        && c.location_id !== null && c.location_id !== undefined
+        && c.state !== "boat_away")
+      .slice()
+      .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    for (const creature of orderedCreatures) {
+      const base = locPos.get(String(creature.location_id));
+      if (!base) continue;
+      const key = entityKeyForCreature(creature.id);
+      const anchor = { x: base.x, z: base.z };
+      let placed = null;
+      for (const radius of EXILA_RADII) {
+        for (const angle of EXILA_ANGLES) {
+          const cx = base.x + Math.sin(angle) * radius;
+          const cz = base.z + Math.cos(angle) * radius;
+          if (inHouse(cx, cz, EXILA_PAD, houses)) continue;
+          if (hero && Math.hypot(cx - hero.x, cz - hero.z) < EXILA_PAD + 0.5) continue;
+          placed = { x: cx, z: cz };
+          break;
+        }
+        if (placed) break;
+      }
+      if (!placed) {
+        placed = { x: base.x, z: base.z + EXILA_RADII[EXILA_RADII.length - 1] };
+      }
+      // Reserve the whole footprint from later object placement.
+      for (const [ox, oz] of [[0, 0], [1.1, 0], [-1.1, 0], [0, 1.0], [0, -1.0]]) {
+        obstacles.push({ x: placed.x + ox, z: placed.z + oz });
+      }
+      next.set(key, makeEntity(key, "creature", {
+        kind: "creature",
+        id: creature.id,
+        name: creature.name || "Эксила",
+        role: creature.kind === "exila" ? "exila" : String(creature.kind || "creature"),
+        locationId: creature.location_id,
+        state: creature.state || "",
+        anchorX: anchor.x,
+        anchorZ: anchor.z,
+        x: placed.x,
+        z: placed.z,
       }));
     }
 

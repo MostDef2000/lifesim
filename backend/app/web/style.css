@@ -2956,6 +2956,22 @@ body:has(.tasks-shell) .topbar .tabs button { min-height: 44px; min-width: 44px;
   color: var(--w-dim);
 }
 .welcome-close { margin: 0; }
+.welcome-exila {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--w-line);
+  border-radius: 10px;
+  background: var(--w-panel-deep);
+  color: var(--w-text);
+}
+.welcome-exila-line { margin: 0; }
+.welcome-exila-steps {
+  margin: 6px 0 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  color: inherit;
+}
 .world-shell .welcome-card button { border-color: var(--w-warm-line); }
 .world-shell .welcome-card button:hover { border-color: var(--w-accent); }
 /* World-first-view: disclosure content keeps the card's 10px rhythm; the summary is the only new interactive surface. */
@@ -3840,6 +3856,12 @@ body:has(.tasks-shell) .topbar .tabs button { min-height: 44px; min-width: 44px;
   gap: 12px;
   align-items: start;
 }
+.place-grid:has(> .place-exila) {
+  grid-template-areas: "stage exila" "stage context";
+}
+.place-grid:has(> .place-exila) > :is(.place-stage) { grid-area: stage; }
+.place-grid:has(> .place-exila) > .place-exila { grid-area: exila; margin-top: 0; }
+.place-grid:has(> .place-exila) > :is(.place-context) { grid-area: context; }
 /* stage — the #312 scene visual: a text-first composition (heading, live
    summary, image host, status, one stable button) over the warm panel
    gradient; the asset lifecycle stays in app.js. #313: a viewport floor
@@ -3928,6 +3950,9 @@ body:has(.tasks-shell) .topbar .tabs button { min-height: 44px; min-width: 44px;
 .place-about h4 { margin: 10px 0 4px 0; color: var(--w-text); }
 @media (max-width: 720px) {
   .place-grid { grid-template-columns: minmax(0, 1fr); }
+  .place-grid:has(> .place-exila) {
+    grid-template-areas: "stage" "exila" "context";
+  }
   .place-stage { min-height: 36vh; min-height: 36dvh; }
 }
 
@@ -5047,6 +5072,29 @@ body.m3 .map-attribution { bottom: 44px; }
   to { stroke-dashoffset: -18; }
 }
 
+
+/* #477 PR-6: Exila interaction block in the Place context panel (scoped to
+   the place block; no new color token). */
+.place-exila {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--w-line);
+  border-radius: 10px;
+  background: var(--w-panel-deep);
+}
+.place-exila h3 { margin: 0; }
+.place-exila-note { margin: 0; }
+.place-exila-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.place-exila-btn { min-height: 44px; }
+.place-exila-trace { margin: 0; color: var(--w-text); font-weight: 600; }
+/* UI F6: on the dark place shell the trace/hint text uses the light ink
+   token (--w-text #dde5ec) for >= 4.5:1 contrast; no new token mirrors. */
+.place-shell .place-exila-away .place-exila-trace,
+.place-shell .place-exila-away .place-exila-hint { color: var(--w-text); }
+.place-exila-btn[disabled] { opacity: .55; cursor: default; }
+
 /* #479 opt-in 3D stage — existing world and MMO HUD tokens. */
 .world3d-host {
   position: absolute;
@@ -5319,6 +5367,12 @@ body.m3 .map-attribution { bottom: 44px; }
   padding: 0;
 }
 .world3d-active .place-stage:has(> .world3d-host) > :not(.world3d-host) { display: none; }
+@media (max-width: 720px) {
+  .world3d-active .place-grid:has(> .place-exila) .place-stage:has(> .world3d-host) {
+    min-height: 46vh;
+    min-height: 46dvh;
+  }
+}
 .world3d-active.place-shell .world3d-diag {
   top: 8px;
   right: 8px;
@@ -5609,7 +5663,6 @@ body.m3 .map-attribution { bottom: 44px; }
   white-space: nowrap;
   border: 0;
 }
-
 /* #175: connection banner — persistent offline signal driven by consecutive
    pollEvents failures (WS close is routine on navigation, never drives it).
    Warm-warn family on the dark panel bg; fixed top-center, below nothing —

@@ -325,6 +325,9 @@ def test_ae5_m1_regression():
     expected_vector = {
         'CHARACTER_CREATED': 20,
         'CHARACTER_MOVED': 959,
+        # #477 PR-6 D2: Exila schedule boundaries (5/day * 7 days, minus the
+        # creation window) — chronological boundary reconciliation.
+        'CREATURE_MOVED': 30,
         'ITEM_CONSUMED': 280,
         'ITEM_TRANSFERRED': 70,
         'PURCHASE': 70,

@@ -107,6 +107,26 @@ def _schema_version(session):
     return row.value if row is not None else "unknown"
 
 
+def _creature_projection(session, world_id: str) -> list:
+    """#477 PR-6: resident creature projection — {id, kind, name, location_id,
+    state}. Absent (boat_away) rows keep location_id=None and stay listed."""
+    from app.db.models import WorldCreature
+
+    rows = (
+        session.query(WorldCreature)
+        .filter_by(world_id=world_id)
+        .order_by(WorldCreature.id)
+        .all()
+    )
+    return [
+        {
+            "id": row.id, "kind": row.kind, "name": row.name,
+            "location_id": row.location_id, "state": row.state,
+        }
+        for row in rows
+    ]
+
+
 def _masked_validation_handler(request, exc):
     """(#110) Mask sensitive request values echoed in 422 validation errors.
 
@@ -229,6 +249,10 @@ def create_app(
         from app.db.models import ensure_world_object_visual_columns
 
         ensure_world_object_visual_columns(session_factory.kw["bind"])
+        # #477 PR-6 review: world_creatures review columns for pre-review DBs.
+        from app.db.models import ensure_world_creature_columns
+
+        ensure_world_creature_columns(session_factory.kw["bind"])
         tick_task = None
         if settings.world.live_tick_enabled:
             from app.api.ticker import start_tick_driver
@@ -2976,6 +3000,14 @@ def create_app(
         expected_epoch: int | None = None
         idempotency_key: str | None = None
 
+    class CreatureInteractIn(BaseModel):
+        # #477 PR-6: pet | call | gaze. character_id is optional (defaults to
+        # the caller's own living character); a foreign id is denied.
+        action: str
+        character_id: str | None = None
+        expected_epoch: int | None = None
+        idempotency_key: str | None = None
+
     # scene intent → registry action_type (IDLE is NOT here — see below).
     _SCENE_TASK_TYPES = {
         "move": "MOVE", "socialize": "SOCIALIZE", "sleep": "SLEEP",
@@ -3679,6 +3711,11 @@ def create_app(
         if world is None:
             raise HTTPException(status_code=404, detail="world not found")
         clock = session.query(WorldClock).filter_by(world_id=wid).first()
+        now_ts = int(clock.game_timestamp) if clock else 0
+        # #477 PR-6 review D6: pure read — no lazy seeding here. Creatures
+        # appear once the session-gated engine creatures phase has seeded the
+        # singleton row (first tick); absent row projects [].
+        creatures = _creature_projection(session, wid)
         population = (
             session.query(Character)
             .filter_by(world_id=wid, alive=True)
@@ -3686,8 +3723,8 @@ def create_app(
         )
         return {
             "id": wid, "seed": world.seed,
-            "game_timestamp": clock.game_timestamp if clock else 0,
-            "day": (clock.game_timestamp // 1440) if clock else 0,
+            "game_timestamp": now_ts,
+            "day": (now_ts // 1440),
             "population": population,
             "time_scale": clock.time_scale if clock else 1.0,
             "is_paused": bool(clock.is_paused) if clock else False,
@@ -3695,6 +3732,9 @@ def create_app(
             "presence_authority_enabled": bool(
                 state["settings"].world.presence_authority_enabled
             ),
+            # #477 PR-6: resident creature projection (additive top-level key;
+            # GET /locations stays a bare array — m22 pins untouched).
+            "creatures": creatures,
         }
 
     @app.get("/world/events")
@@ -3826,6 +3866,227 @@ def create_app(
             }
             for loc in locs
         ]
+
+    # ---------- #477 PR-6: resident creatures (Exila concierge cat) ----------
+
+    @app.get("/creatures")
+    def list_creatures(
+        user: User = Depends(current_user), session: Session = Depends(db)
+    ):
+        """#477 PR-6: canonical read of the world-scoped resident creature
+        projection {creatures: [{id, kind, name, location_id, state}]}
+        (GET /locations stays a bare array per m22; GET /world embeds the
+        same list). Pure read — the creatures phase seeds the singleton row
+        on the first tick; absent row projects []."""
+        wid = state["settings"].world.world_id
+        return {"creatures": _creature_projection(session, wid)}
+
+    @app.post("/creatures/{creature_id}/interact")
+    def interact_creature(
+        creature_id: str, body: CreatureInteractIn, request: Request,
+        user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        """#477 PR-6: interact with the Exila concierge cat.
+
+        Actions: pet | call | gaze. Receipt-wrapped: flag OFF via
+        command_receipts (_run_command — Idempotency-Key header / body
+        idempotency_key); flag ON via the presence lease + CharacterCommandReceipt
+        adapter (expected_epoch + idempotency_key required, 409
+        authority_required when absent — same contract as POST /actions).
+        A same-key retry replays the stored outcome with NO second effect.
+
+        D2 autonomous affection: pet within 30 game-minutes of the last pet
+        is refused with HTTP 200 {"ok": false, "reason": "aloof"} (no counter
+        bump, no event) — 200 + ok:false matches the /scene/act refusal style.
+        Preconditions: caller owns the acting character (foreign character_id
+        → 403); the creature exists (404). pet/call require standing at her
+        location (else 409 NOT_HERE; an away creature has no location so the
+        boat_away window also answers 409 NOT_HERE). gaze is allowed remotely
+        and while she is away — it bypasses the location/presence gates and
+        answers suggested_location_id (hero home → queued/active goal target
+        → pier where she returns). pet bumps interactions_count/
+        last_interaction_ts."""
+        from app.db.models import CharacterGoal, WorldCreature
+        from app.events.events import EventType, log_event
+        from app.simulation.engine import (
+            EXILA_KIND,
+            PET_COOLDOWN_MINUTES,
+            resolve_creature_location,
+        )
+
+        action = (body.action or "").strip().lower()
+        if action not in ("pet", "call", "gaze"):
+            raise HTTPException(status_code=422, detail="unknown action")
+        if body.character_id:
+            character = _owned_character(session, user, body.character_id)
+        else:
+            character = _owned_character_by_user(session, user)
+        semantic = {
+            "action": action,
+            "character_id": body.character_id,
+            "expected_epoch": body.expected_epoch,
+            "idempotency_key": body.idempotency_key,
+        }
+
+        def suggested_location(current):
+            if current.home_location_id is not None:
+                return current.home_location_id
+            goal = (
+                session.query(CharacterGoal)
+                .filter(
+                    CharacterGoal.world_id == current.world_id,
+                    CharacterGoal.character_id == current.id,
+                    CharacterGoal.status.in_(("active", "queued")),
+                )
+                .order_by(CharacterGoal.id.desc())
+                .first()
+            )
+            if goal is not None and isinstance(goal.params, dict):
+                for key in ("location_id", "target_location_id", "to_location_id"):
+                    value = goal.params.get(key)
+                    if isinstance(value, int) and not isinstance(value, bool):
+                        return value
+            return resolve_creature_location(session, current.world_id, "pier")
+
+        def mutate(current):
+            if not current.alive:
+                raise HTTPException(status_code=422, detail="character is not alive")
+            now = _world_now(session)
+            row = (
+                session.query(WorldCreature)
+                .filter_by(id=creature_id, world_id=current.world_id)
+                .first()
+            )
+            if row is None or row.kind != EXILA_KIND:
+                raise HTTPException(status_code=404, detail="creature not found")
+            if action != "gaze":
+                # pet/call require standing at her location; an away creature
+                # has location_id NULL, so the boat_away window answers
+                # NOT_HERE (the EXILA_ABSENT guard covers a stale state).
+                if current.location_id != row.location_id:
+                    raise HTTPException(status_code=409, detail="NOT_HERE")
+                if row.location_id is None or row.state == "boat_away":
+                    raise HTTPException(status_code=409, detail="EXILA_ABSENT")
+            if action == "pet":
+                last_ts = row.last_interaction_ts
+                if last_ts is not None and 0 <= (now - int(last_ts)) < PET_COOLDOWN_MINUTES:
+                    return {
+                        "ok": False, "reason": "aloof", "action": "pet",
+                        "state": row.state,
+                        "interactions_count": int(row.interactions_count or 0),
+                    }
+            suggested = None
+            if action == "pet":
+                row.interactions_count = int(row.interactions_count or 0) + 1
+                row.last_interaction_ts = now
+                row.updated_at = now
+                session.add(row)
+            elif action == "gaze":
+                suggested = suggested_location(current)
+            log_event(
+                session, current.world_id, now, EventType.CREATURE_INTERACTED,
+                actor_id=current.id, target_id=row.id, location_id=row.location_id,
+                payload={
+                    "action": action, "name": row.name,
+                    "creature_kind": row.kind, "creature_id": row.id,
+                },
+            )
+            result = {
+                "ok": True, "action": action, "state": row.state,
+                "interactions_count": int(row.interactions_count or 0),
+            }
+            if action == "gaze":
+                result["suggested_location_id"] = suggested
+            return result
+
+        if state["settings"].world.presence_authority_enabled:
+            # #477 PR-6 review D5: flag-ON presence-fenced adapter — the SAME
+            # fence+receipt contract as POST /actions (A2a): caller-provided
+            # expected_epoch must match the live lease epoch; the outcome is
+            # recorded in character_command_receipts in the same serialized
+            # transaction.
+            from app.actions import arbiter
+            from app.db.models import CharacterPresence
+            from app.presence import lease as _lease
+
+            key = _command_key(request, semantic)
+            if body.expected_epoch is None or key is None:
+                raise HTTPException(status_code=409, detail="authority_required")
+            user_id = user.id
+            char_id = character.id
+            expected_epoch = int(body.expected_epoch)
+            idempotency_key = body.idempotency_key or key
+            raw_character_id = body.character_id
+            session.rollback()
+            with _lease.serialized(session):
+                live_user = session.get(User, user_id)
+                if live_user is None:
+                    raise HTTPException(status_code=401, detail="user not found")
+                if live_user.disabled:
+                    raise HTTPException(status_code=403, detail="account disabled")
+                session_generation = live_user.session_generation
+                live_char = session.get(Character, char_id)
+                if live_char is None:
+                    raise HTTPException(status_code=404, detail="character not found")
+                if live_char.user_id != user_id:
+                    raise HTTPException(status_code=403, detail="not your character")
+                presence_row = session.get(CharacterPresence, char_id)
+                if presence_row is None or \
+                        int(presence_row.epoch) != expected_epoch:
+                    raise _lease.PresenceError(
+                        _lease.PRESENCE_STALE, 409, "authority epoch mismatch"
+                    )
+                authority_now = arbiter.utc_now(None)
+                receipt_payload = {
+                    "route": "creatures_interact",
+                    "character_id": char_id,
+                    "creature_id": creature_id,
+                    "action": action,
+                    "character_id_arg": raw_character_id,
+                }
+                try:
+                    receipt = _lease.get_receipt(
+                        session,
+                        character_id=char_id,
+                        owner_id=user_id,
+                        session_generation=session_generation,
+                        authority_epoch=expected_epoch,
+                        idempotency_key=idempotency_key,
+                        now_utc=authority_now,
+                    )
+                except _lease.PresenceError as exc:
+                    raise HTTPException(status_code=exc.status, detail=exc.code)
+                scope, common = _locked_receipt(
+                    request, session, live_char, user_id, key, semantic)
+                if common is not None:
+                    return JSONResponse(status_code=common[0], content=common[1])
+                if receipt is not None:
+                    if _lease._payload_hash(receipt_payload) != receipt["payload_hash"]:
+                        raise HTTPException(
+                            status_code=409, detail=_lease.COMMAND_CONFLICT
+                        )
+                    result = receipt.get("outcome") or {}
+                else:
+                    result = mutate(live_char)
+                    try:
+                        _lease.put_receipt(
+                            session,
+                            character_id=char_id,
+                            owner_id=user_id,
+                            session_generation=session_generation,
+                            authority_epoch=expected_epoch,
+                            idempotency_key=idempotency_key,
+                            payload=receipt_payload,
+                            outcome=result,
+                            now_utc=authority_now,
+                        )
+                    except _lease.PresenceError as exc:
+                        raise HTTPException(status_code=exc.status, detail=exc.code)
+                _record_locked(request, session, scope, 200, result)
+            session.commit()
+            return result
+
+        return _run_command(request, session, user, character, semantic, 200, mutate)
 
     @app.get("/characters/by-user/{user_id}")
     def characters_by_user(

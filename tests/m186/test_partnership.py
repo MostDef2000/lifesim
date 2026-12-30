@@ -191,7 +191,8 @@ def test_schema_version_and_tables(world):
     # #400 W2-A: character_wishes (additive wish layer): 54 -> 55.
     # #472 PR-3A: visual_observation_renders + visual_observations: 55 -> 57.
     # #481 PR-2A: command_receipts + character_return_checkpoints: 57 -> 59.
-    assert len(tables) == 59, f"Expected 59 tables, found {len(tables)}"
+    # #477 PR-6: world_creatures: 59 -> 60.
+    assert len(tables) == 60, f"Expected 60 tables, found {len(tables)}"
     assert "partnerships" in tables
     assert "character_wishes" in tables
 
@@ -504,7 +505,7 @@ def test_idempotency_same_pair_cannot_declare_twice(world):
 # ---------- 5. EventType catalog pins ----------
 
 def test_event_type_count_46_and_membership():
-    assert len(EventType) == 46
+    assert len(EventType) == 48
     assert "PARTNERSHIP_DECLARED" in EventType.__members__
     # #61 v2 D2 neighbors stay.
     assert "ROLE_ACQUIRED" in EventType.__members__

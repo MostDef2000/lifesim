@@ -46,10 +46,12 @@ def test_bootstrap_tables(tmp_path):
     # #400 W2-A: character_wishes (additive wish layer): 54 -> 55.
     # #472 PR-3A: visual_observation_renders + visual_observations: 55 -> 57.
     # #481 PR-2A: command_receipts + character_return_checkpoints: 57 -> 59.
+    # #477 PR-6: world_creatures (Exila concierge cat): 59 -> 60.
     assert "character_wishes" in tables, "wish table must exist after #400"
     assert "visual_observation_renders" in tables
     assert "visual_observations" in tables
-    assert len(tables) == 59, f"Expected 59 tables, found {len(tables)}: {tables}"
+    assert "world_creatures" in tables, "creature table must exist after #477"
+    assert len(tables) == 60, f"Expected 60 tables, found {len(tables)}: {tables}"
 
     # Check basic rows
     cursor.execute("SELECT id, seed FROM worlds")

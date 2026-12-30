@@ -404,7 +404,7 @@ function syncWorld3d() {
   world3dInvalidateFromEvents(cache, feed);
   runtime.applySnapshot(S.world, S.mapLocations, S.character,
     S.character?.is_owner ? latestTaskSnapshot : null,
-    { objects: cache.byLocation, events: feed });
+    { objects: cache.byLocation, events: feed, creatures: worldCreatures() });
   fetchWorld3dObjects(session, cache);
 }
 
@@ -432,6 +432,20 @@ async function mountWorld3d(host) {
         if (!lensState.open) toggleLens();
         const box = lensBounds(host.querySelector(".world3d-canvas"));
         if (frame.hit && entity?.id != null && box) {
+          // #477 PR-6: a lens hit on the Exila avatar maps to her LOCATION.
+          if (entity.kind === "exila" || entity.role === "exila") {
+            const locId = entity.locationId ?? (exilaCreature() || {}).location_id;
+            if (locId == null) {
+              showLensHint("Эксила сейчас не на месте.");
+              return;
+            }
+            const loc = (S.mapLocations || [])
+              .find((l) => String(l.id) === String(locId));
+            startLensObservation({ kind: "location", id: String(locId) },
+              loc && loc.name ? loc.name : entity.name,
+              lensArea(point, point, box, false), "scene");
+            return;
+          }
           const kind = entity.kind === "object" ? "world_object" : entity.kind;
           startLensObservation({ kind, id: String(entity.id) }, entity.name,
             lensArea(point, point, box, false), "scene");
@@ -3151,13 +3165,13 @@ function lensPreviewNode({ url, area, ratio }) {
 }
 
 function startLensObservation(target, label, area, view,
-  { parent, assetId, image, previewArea = area, mark } = {}) {
+  { parent, assetId, image, previewArea = area, mark, lesson } = {}) {
   if (!lensState.open || !S.user || S.character?.id == null) return;
   const body = { observer_character_id: String(S.character.id), target, area,
     camera: { view, yaw: 0, pitch: 0, zoom: 1 } };
   if (parent) body.parent_observation_id = parent.dto.id;
   else if (assetId != null) body.source_asset_id = assetId;
-  const frame = { body, label, mark };
+  const frame = { body, label, mark, lesson: lesson === true };
   const url = image?.currentSrc || image?.src;
   if (url && image.naturalWidth && image.naturalHeight) {
     const { kind, x, y, w, h } = previewArea;
@@ -3209,6 +3223,16 @@ async function requestLensObservation(frame, retry = false) {
     }
   } catch (error) {
     if (!lensFlightCurrent(flight)) return;
+    if (error.status === 503 && frame.lesson) {
+      // #477 PR-6 D4: observations disabled — a guidance fallback, not a
+      // broken lens error state.
+      toast("Осмотр сейчас недоступен — ключ у лап Эксилы, подойди ближе");
+      lensState.stack = [];
+      lensState.hint = "";
+      lensState.notice = false;
+      if (lensState.open) toggleLens();
+      return;
+    }
     frame.message = LENS_HTTP_ERRORS[error.status] || "Не удалось получить снимок.";
     if (error.status === 429 && /^\d+$/.test(error.retryAfter || "")) {
       frame.message += ` Повторный запрос через ${error.retryAfter} сек.`;
@@ -3730,6 +3754,41 @@ function gotoWorld() {
    semantics live in localStorage; storage-denied/private mode NEVER shows
    the card (fail-closed: catch ⇒ seen). Dismissal persists best-effort —
    a denied write just removes the card for this session. */
+/* #477 PR-6: resident creature projection (Exila the concierge cat) — read
+   from the /world snapshot payload (S.world.creatures); no extra fetch. */
+function worldCreatures() {
+  return S.world && Array.isArray(S.world.creatures) ? S.world.creatures : [];
+}
+
+function exilaCreature() {
+  return worldCreatures().find((c) => c && c.kind === "exila") || null;
+}
+
+function exilaWelcomeNode() {
+  const exila = exilaCreature();
+  if (!exila) return null;
+  const locs = Array.isArray(S.mapLocations) ? S.mapLocations : [];
+  const loc = exila.location_id != null
+    ? locs.find((l) => String(l.id) === String(exila.location_id)) : null;
+  if (exila.state === "boat_away" || exila.location_id == null) {
+    const pier = locs.find((l) => l && l.type === "pier");
+    return el("div", { class: "welcome-exila" },
+      el("p", { class: "welcome-exila-line" },
+        "Эксила ушла на катере — следы на причале"
+        + (pier && pier.name ? ` (${pier.name})` : "") + "."),
+      el("ol", { class: "welcome-exila-steps" },
+        el("li", {}, "Дойди до причала — на нём остались следы Эксилы."),
+        el("li", {}, "Эксила вернётся к причалу — загляни позже."),
+        el("li", {}, "Вернись на причал, когда она приплывёт.")));
+  }
+  if (loc && loc.type === "pier") {
+    return el("p", { class: "welcome-exila" },
+      "Эксила у причала — погладь её, она покажет ключ.");
+  }
+  return el("p", { class: "welcome-exila" },
+    `Эксила сейчас: ${loc && loc.name ? loc.name : "на острове"}.`);
+}
+
 function welcomeCard() {
   if (S.welcomeDismissed) return null;
   let seen = false;
@@ -3739,6 +3798,7 @@ function welcomeCard() {
     el("h2", {}, "Кошка-консьержка"),
     el("p", { class: "welcome-copy" },
       "Добро пожаловать на Рейнеке. Остров живёт своей жизнью — а я подскажу, с чего начать."),
+    exilaWelcomeNode(),
     /* World-first-view: photos/tips/closing live in a native disclosure, closed by default; toggling it writes nothing. */
     el("details", { class: "welcome-details" },
       el("summary", { class: "welcome-summary" }, "Советы и фотографии"),
@@ -7226,6 +7286,110 @@ function placeDialogueNpcs(locId, occupants) {
   return occupants.filter((o) => "npc" === o.kind);
 }
 
+/* #477 PR-6: Exila at a place — present means the creature row names this
+   location and is not away on the boat. */
+function placeExilaAt(locId) {
+  const exila = exilaCreature();
+  if (!exila || exila.location_id == null || exila.state === "boat_away") return null;
+  return String(exila.location_id) === String(locId) ? exila : null;
+}
+
+function placeExilaRosterRow(locId) {
+  if (!placeExilaAt(locId)) return [];
+  return [el("div", { class: "place-roster-row place-exila-row" },
+    el("span", {}, "Эксила"),
+    el("span", { class: "muted" }, "кошка-консьержка"))];
+}
+
+function openExilaLens(locationId) {
+  if (locationId == null) return;
+  const locs = Array.isArray(S.mapLocations) ? S.mapLocations : [];
+  const loc = locs.find((l) => String(l.id) === String(locationId));
+  if (!lensState.open) toggleLens();
+  startLensObservation({ kind: "location", id: String(locationId) },
+    loc && loc.name ? loc.name : "Эксила",
+    { kind: "point", x: 5000, y: 5000, w: 2000, h: 2000 }, "scene",
+    { lesson: true });
+}
+
+function toastExilaPath(data) {
+  const id = data ? data.suggested_location_id : null;
+  const locs = Array.isArray(S.mapLocations) ? S.mapLocations : [];
+  const loc = id != null ? locs.find((l) => String(l.id) === String(id)) : null;
+  if (loc && loc.name) toast(`Эксила советует: ${loc.name}`);
+  else toast("Эксила не подсказала путь.");
+}
+
+async function interactExila(creature, action) {
+  if (!creature || !creature.id || !S.character) return;
+  if (presenceFlagOn() && !presenceAuthorityLive()) {
+    toast(PRESENCE_HINT, true);
+    return;
+  }
+  const body = { action, character_id: S.character.id };
+  if (presenceAuthorityLive()) {
+    const seq = S.actionSeq;
+    S.actionSeq += 1;
+    body.expected_epoch = presenceClient.epoch;
+    body.idempotency_key = `exila-${action}-${S.character.id}-${presenceClient.epoch}-${seq}`;
+  }
+  try {
+    const data = await api(
+      `/creatures/${encodeURIComponent(creature.id)}/interact`,
+      { command: "exila-interact", method: "POST", body });
+    if (data && data.state) creature.state = data.state;
+    if (data && typeof data.interactions_count === "number") {
+      creature.interactions_count = data.interactions_count;
+    }
+    if (data && data.ok === false) {
+      toast(data.reason === "aloof"
+        ? "Эксила отворачивается — дай ей минуту." : "Эксила отказывается.");
+      return;
+    }
+    if (action === "pet") {
+      toast("Ключ у лап Эксилы — осмотри её");
+      openExilaLens(creature.location_id);
+    } else if (action === "call") {
+      toast("Эксила откликнулась.");
+    } else if (action === "gaze") {
+      toastExilaPath(data);
+    }
+  } catch (e) {
+    toast(e.message || "Не удалось", true);
+  }
+}
+
+function placeExilaNode(locId, place) {
+  if (!S.character || String(locId) !== String(S.character.location_id)) return null;
+  const exila = exilaCreature();
+  if (!exila) return null;
+  if (!placeExilaAt(locId)) {
+    // #477 UI F5: at the pier while Exila is away, show the trace line and
+    // an ACTIVE «Спросить путь» — gaze works remotely and points to where
+    // she returns (no resident-promise copy).
+    if (!place || place.type !== "pier"
+      || (exila.state !== "boat_away" && exila.location_id != null)) return null;
+    return el("div", { class: "place-exila place-exila-away" },
+      el("h3", {}, "Эксила"),
+      el("p", { class: "place-exila-trace" }, "Здесь была Эксила"),
+      el("p", { class: "muted place-exila-hint" },
+        "Эксилы нет на месте — она вернётся к причалу"),
+      el("button", { class: "place-cta place-exila-btn", type: "button",
+        onclick: () => interactExila(exila, "gaze") }, "Спросить путь"));
+  }
+  const present = exila;
+  const button = (action, caption) => el("button", {
+    class: "place-cta place-exila-btn", type: "button",
+    onclick: () => interactExila(present, action) }, caption);
+  return el("div", { class: "place-exila" },
+    el("h3", {}, "Эксила"),
+    el("p", { class: "muted place-exila-note" }, "Кошка-консьержка рядом."),
+    el("div", { class: "place-exila-actions" },
+      button("pet", "Погладить Эксилу"),
+      button("call", "Позвать"),
+      button("gaze", "Спросить путь")));
+}
+
 function renderPlace(locId, place, locs, tasksData) {
   const viewHash = `#/location/${locId}`;
   const occupants = place.occupants || [];
@@ -7299,7 +7463,6 @@ function renderPlace(locId, place, locs, tasksData) {
       el("button", { class: "place-cta", type: "button",
         onclick: () => moveTo(place) }, "Пойти сюда"));
   }
-
   // Nearby NPCs — name rows only; «Поговорить» reuses the existing dialogue
   // entry (gameUiContext.npcId → #/chat, revalidated in viewChat) and is
   // offered for the CURRENT place only.
@@ -7436,13 +7599,18 @@ function renderPlace(locId, place, locs, tasksData) {
               el("span", {}, o.name || `#${o.id}`),
               el("span", { class: "muted" }, o.kind || ""))))
         : el("p", { class: "muted" }, "Сейчас здесь никого нет."),
+      ...placeExilaRosterRow(locId),
       eventsPanel));
   contextKids.push(details);
 
+  // #477 UI F4: the Exila block sits directly under the stage in DOM order
+  // (before the context panel) so on mobile its buttons are above the fold.
+  const placeExila = placeExilaNode(locId, place);
   app.replaceChildren(placeTopbar,
     el("main", { class: "place-shell place-game" },
       el("div", { class: "place-grid" },
         stage,
+        placeExila,
         el("section", { class: "panel place-context" }, ...contextKids))));
   // #479 PR-4C: the persistent 3D host moves into the place stage (ONE
   // runtime; the camera retargets to the place anchor, yaw/pitch/distance

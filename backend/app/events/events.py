@@ -56,6 +56,11 @@ class EventType(Enum):
     # roles (app/social/roles.py stays the ONLY source of truth; no store).
     ROLE_ACQUIRED = "ROLE_ACQUIRED"
     ROLE_REVOKED = "ROLE_REVOKED"
+    # #477 PR-6: resident creature (Exila concierge cat) schedule movement and
+    # player interactions. Inserted BEFORE the 182/195/465 tail so legacy
+    # enum ordinal pins (m195) stay intact; the catalog count moves 46 → 48.
+    CREATURE_MOVED = "CREATURE_MOVED"
+    CREATURE_INTERACTED = "CREATURE_INTERACTED"
     # 182: mutual partnership declaration («объявить пару») — authoritative
     # fact from the partnerships table, created by a deterministic NPC
     # agreement rule (no LLM). No PARTNERSHIP_* revoke event in v1: no breakup.
