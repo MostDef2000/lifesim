@@ -46,7 +46,7 @@ def test_schema_050_tables_created(default_settings):
 
 def test_event_type_closed_set_46():
     values = {e.value for e in EventType}
-    assert len(values) == 46
+    assert len(values) == 48
     for added in ("AI_DECISION", "MEMORY_CREATED", "MEMORY_CONSOLIDATED",
                   "ROLE_ACQUIRED", "ROLE_REVOKED", "PARTNERSHIP_DECLARED",
                   "RELATIONSHIP_FORMED", "CREATIVE_WORK_COMPLETED"):

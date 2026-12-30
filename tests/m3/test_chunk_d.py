@@ -29,6 +29,9 @@ from app.world.social_seed import seed_social
 M2_7D_VECTOR = {
     "CHARACTER_CREATED": 20,
     "CHARACTER_MOVED": 1094,
+    # #477 PR-6 D2: Exila schedule boundary reconciliation events (headless
+    # sims have no interactions, so CREATURE_INTERACTED stays absent).
+    "CREATURE_MOVED": 30,
     "CONFLICT": 4,
     "ITEM_CONSUMED": 280,
     "ITEM_TRANSFERRED": 70,
@@ -48,6 +51,7 @@ M2_7D_RELS = [
 M2_30D_VECTOR = {
     "CHARACTER_CREATED": 20,
     "CHARACTER_MOVED": 4711,
+    "CREATURE_MOVED": 145,
     "CONFLICT": 4,
     "ITEM_CONSUMED": 1200,
     "ITEM_TRANSFERRED": 300,

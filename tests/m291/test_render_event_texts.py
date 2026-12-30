@@ -99,6 +99,11 @@ CASES = [
     ("CREATIVE_WORK_COMPLETED", M_ID, None,
      {"object_id": "obj_1", "quality": 80, "minutes": 120},
      "творческая работа"),
+    ("CREATURE_MOVED", None, None,
+     {"creature_kind": "exila", "name": "Эксила", "from_location": 1,
+      "to_location": 7, "state": "pier_greeting"}, "Эксила"),
+    ("CREATURE_INTERACTED", M_ID, None,
+     {"action": "pet", "name": "Эксила"}, "погладил"),
     ("CONSTRUCTED", M_ID, None, {"object_type": "shed"}, "построил"),
     ("SOCIAL_INTERACTION", M_ID, F_ID,
      {"target_id": F_ID, "duration": 30}, "пообщались"),
@@ -171,7 +176,7 @@ def test_table_covers_all_46_event_types():
     """The parametrized table is the coverage proof: it must name every
     EventType value exactly once (46) — a dropped/renamed row fails here."""
     values = {e.value for e in EventType}
-    assert len(values) == 46
+    assert len(values) == 48
     assert {c[0] for c in CASES} == values
     assert len(CASES) == len({c[0] for c in CASES}), "no duplicate rows"
 

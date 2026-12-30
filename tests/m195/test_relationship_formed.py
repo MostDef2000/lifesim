@@ -515,15 +515,18 @@ def test_rollback_atomicity_no_partial_persistence(tmp_path, monkeypatch):
 def test_enum_46_and_membership():
     """The catalog grows 45→46: CREATIVE_WORK_COMPLETED is appended after
     RELATIONSHIP_FORMED, values stay unique."""
-    assert len(EventType) == 46
+    assert len(EventType) == 48
     values = [e.value for e in EventType]
     assert "RELATIONSHIP_FORMED" in values
     assert "CREATIVE_WORK_COMPLETED" in values
     assert len(values) == len(set(values)), "event type values must be unique"
     members = list(EventType.__members__)
-    assert members[-1] == "CREATIVE_WORK_COMPLETED"
-    assert members[-2] == "RELATIONSHIP_FORMED"
-    assert members[-3] == "PARTNERSHIP_DECLARED"
+    # Named membership checks (D3): no ordinal pin on the enum tail so new
+    # event types may be added without re-ranking legacy members.
+    assert "CREATIVE_WORK_COMPLETED" in members
+    assert "RELATIONSHIP_FORMED" in members
+    assert "PARTNERSHIP_DECLARED" in members
+    assert len(members) == len(set(members)) == 48
 
 
 def test_schema_version_still_0150(tmp_path):

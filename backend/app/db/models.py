@@ -1067,6 +1067,37 @@ class PresenceRuntimeState(Base):
     published_at = Column(Float, nullable=False)  # UTC seconds
 
 
+# #477 PR-6: resident creatures of a world (the Exila concierge cat). Additive:
+# create_all creates the table, SchemaMeta stays 0.15.0. One row per world for
+# the exila kind (partial unique index; SQLite supports it natively).
+class WorldCreature(Base):
+    __tablename__ = "world_creatures"
+    id = Column(String, primary_key=True)
+    world_id = Column(String, ForeignKey("worlds.id"), nullable=False)
+    kind = Column(String, nullable=False)
+    name = Column(String, nullable=False)
+    location_id = Column(Integer, ForeignKey("locations.id"), nullable=True)
+    state = Column(String, nullable=False)
+    schedule_seed = Column(Integer, nullable=False, default=0)
+    descriptor_text = Column(Text, nullable=False, default="")
+    interactions_count = Column(Integer, nullable=False, default=0)
+    last_interaction_ts = Column(Integer, nullable=True)
+    # #477 PR-6 review D2: schedule reconciliation cursor + autonomous approach
+    # window dedupe key (additive columns; heal below covers pre-review DBs).
+    last_reconciled_ts = Column(Integer, nullable=True)
+    approach_window_key = Column(String, nullable=True)
+    created_at = Column(Integer, nullable=False, default=0)
+    updated_at = Column(Integer, nullable=False, default=0)
+    __table_args__ = (
+        Index(
+            "uq_world_creatures_exila_world",
+            "world_id",
+            unique=True,
+            sqlite_where=text("kind = 'exila'"),
+        ),
+    )
+
+
 def create_engine_factory(settings: Settings):
     engine = create_engine(
         f"sqlite:///{settings.persistence.db_path}",
@@ -1090,6 +1121,33 @@ def create_engine_factory(settings: Settings):
         cursor.close()
 
     return engine
+
+def ensure_world_creature_columns(bind) -> None:
+    """#477 PR-6 review additive schema self-heal (same discipline as the
+    #205/#196/#472 heals in create_app._lifespan): create_all never alters an
+    existing table, so a world_creatures table created before the review
+    columns gets last_reconciled_ts / approach_window_key via PRAGMA-gated
+    ADD COLUMN. Idempotent; accepts an Engine or a Connection."""
+    from sqlalchemy import Engine, text
+
+    def _run(conn):
+        rows = conn.execute(text("PRAGMA table_info(world_creatures)")).fetchall()
+        if not rows:
+            return
+        columns = {row[1] for row in rows}
+        if "last_reconciled_ts" not in columns:
+            conn.execute(text(
+                "ALTER TABLE world_creatures ADD COLUMN last_reconciled_ts INTEGER"))
+        if "approach_window_key" not in columns:
+            conn.execute(text(
+                "ALTER TABLE world_creatures ADD COLUMN approach_window_key VARCHAR"))
+
+    if isinstance(bind, Engine):
+        with bind.begin() as conn:
+            _run(conn)
+    else:
+        _run(bind)
+
 
 def ensure_outfit_column(bind) -> None:
     """#205 additive schema self-heal (same discipline as the B2-review F3

@@ -226,6 +226,35 @@ def _items(items: Any) -> str:
 
 # ---------- templates (event_type string -> phrase) ----------
 
+def _creature_name(p) -> str:
+    """Resident creature display name from the payload snapshot (never a raw
+    id, never «кто-то» — the creature has no Character row)."""
+    return _sid(p, "name") or "Эксила"
+
+
+def _t_creature_moved(ev, p, names) -> str:
+    name = _creature_name(p)
+    state = _sid(p, "state")
+    if state == "boat_away":
+        return f"Кошка-консьержка {name} уплыла на катере."
+    return f"Кошка-консьержка {name} переместилась по острову."
+
+
+def _t_creature_interacted(ev, p, names) -> str:
+    name = _creature_name(p)
+    action = p.get("action") if isinstance(p, dict) else None
+    who = _who(names, ev.actor_id)
+    if action == "approach":
+        return f"{name} подошла к {who}."
+    if action == "pet":
+        return f"{who} {_past(names, ev.actor_id, 'погладил', 'погладила')} {name}."
+    if action == "call":
+        return f"{who} {_past(names, ev.actor_id, 'подозвал', 'подозвала')} {name}."
+    if action == "gaze":
+        return f"{who} {_past(names, ev.actor_id, 'спросил', 'спросила')} у {name} дорогу."
+    return f"{who} пообщался с {name}."
+
+
 def _t_character_created(ev, p, names) -> str:
     name = _sid(p, "name") or _who(names, ev.actor_id)
     parts = [f"Новый житель: {name}"]
@@ -696,6 +725,8 @@ TEMPLATES = {
     "RECONCILIATION": _t_reconciliation,
     "ROLE_ACQUIRED": lambda ev, p, n: _t_role(ev, p, n, acquired=True),
     "ROLE_REVOKED": lambda ev, p, n: _t_role(ev, p, n, acquired=False),
+    "CREATURE_MOVED": _t_creature_moved,
+    "CREATURE_INTERACTED": _t_creature_interacted,
     "PARTNERSHIP_DECLARED": _t_partnership,
     "MESSAGE_SENT": _t_message_sent,
     "AI_DECISION": _t_ai_decision,
