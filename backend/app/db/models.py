@@ -1,3 +1,4 @@
+import logging
 import secrets
 import uuid
 from datetime import datetime, timezone
@@ -564,6 +565,11 @@ class Message(Base):
     body = Column(Text, nullable=False)
     created_at = Column(Integer, nullable=False)
     read_at = Column(Integer, nullable=True)
+    # #482 PR-7a: letter provenance. Nullable BY DESIGN: authored=False,
+    # deterministic auto-reply=True, historical rows (pre-column)=NULL
+    # (unknown — never inferred from message text; heal adds the column
+    # with no backfill).
+    is_auto_reply = Column(Boolean, nullable=True)
 
 
 # 018 (§31): explicit consent for romantic interactions (П1: not LLM-derived)
@@ -1098,6 +1104,37 @@ class WorldCreature(Base):
     )
 
 
+# #482 PR-7a: paper diary — one projected entry per owned character and
+# source fact. Additive only: create_all creates the table, SchemaMeta stays
+# 0.15.0. No prose/payloads/paths here — title/body are rendered read-side
+# from the authoritative source row; the unique key makes live projection and
+# bounded backfill retry-safe/idempotent.
+class DiaryEntry(Base):
+    __tablename__ = "diary_entries"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    world_id = Column(String, ForeignKey("worlds.id"), nullable=False)
+    character_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    kind = Column(String, nullable=False)
+    source_type = Column(String, nullable=False)  # task|event|observation
+    source_id = Column(Integer, nullable=False)
+    game_timestamp = Column(Integer, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+    __table_args__ = (
+        UniqueConstraint(
+            "world_id", "character_id", "source_type", "source_id",
+            name="uq_diary_entries_source",
+        ),
+        CheckConstraint(
+            "source_type IN ('task', 'event', 'observation')",
+            name="ck_diary_entries_source_type",
+        ),
+        Index(
+            "ix_diary_entries_world_character_id_desc",
+            "world_id", "character_id", text("id DESC"),
+        ),
+    )
+
+
 def create_engine_factory(settings: Settings):
     engine = create_engine(
         f"sqlite:///{settings.persistence.db_path}",
@@ -1141,6 +1178,30 @@ def ensure_world_creature_columns(bind) -> None:
         if "approach_window_key" not in columns:
             conn.execute(text(
                 "ALTER TABLE world_creatures ADD COLUMN approach_window_key VARCHAR"))
+
+    if isinstance(bind, Engine):
+        with bind.begin() as conn:
+            _run(conn)
+    else:
+        _run(bind)
+
+
+def ensure_message_is_auto_reply_column(bind) -> None:
+    """#482 PR-7a additive schema self-heal: pre-existing DBs have a
+    `messages` table without `is_auto_reply`. create_all is additive-only for
+    tables, never columns; this PRAGMA-gated ALTER adds a nullable BOOLEAN
+    with NO row rewrite/backfill — legacy rows stay NULL (unknown provenance;
+    never inferred from text). Idempotent; accepts an Engine or Connection."""
+    from sqlalchemy import Engine, text
+
+    def _run(conn):
+        rows = conn.execute(text("PRAGMA table_info(messages)")).fetchall()
+        if not rows:
+            return
+        if any(row[1] == "is_auto_reply" for row in rows):
+            return
+        conn.execute(text(
+            "ALTER TABLE messages ADD COLUMN is_auto_reply BOOLEAN"))
 
     if isinstance(bind, Engine):
         with bind.begin() as conn:
@@ -1291,11 +1352,565 @@ def ensure_world_object_visual_columns(bind) -> None:
         _run(bind)
 
 
+# ---------- #482 PR-7a: paper diary projection (shared live + backfill) ----
+
+DIARY_KINDS = frozenset({
+    "task_completed", "task_failed", "creature_interacted",
+    "relationship_formed", "character_moved", "observation_saved",
+})
+DIARY_EVENT_KINDS = {
+    "CREATURE_INTERACTED": "creature_interacted",
+    "RELATIONSHIP_FORMED": "relationship_formed",
+    "CHARACTER_MOVED": "character_moved",
+}
+
+
+def _diary_payload(raw):
+    import json
+
+    try:
+        data = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _diary_field(obj, key):
+    if isinstance(obj, dict):
+        return obj.get(key)
+    return getattr(obj, key, None)
+
+
+def _diary_owned_world(executor, character_id, world_id=None):
+    """World id of an owned (user-linked) character, else None."""
+    if not isinstance(character_id, str) or not character_id:
+        return None
+    from sqlalchemy import select
+
+    stmt = select(Character.world_id).where(
+        Character.id == character_id,
+        Character.user_id.isnot(None),
+    )
+    if world_id is not None:
+        stmt = stmt.where(Character.world_id == world_id)
+    row = executor.execute(stmt).first()
+    return row[0] if row is not None else None
+
+
+def _diary_insert(
+    executor, *, world_id, character_id, kind, source_type, source_id,
+    game_timestamp,
+):
+    """Conflict-safe insert in the caller's transaction (no own commit)."""
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+    stmt = (
+        sqlite_insert(DiaryEntry)
+        .values(
+            world_id=world_id,
+            character_id=character_id,
+            kind=kind,
+            source_type=source_type,
+            source_id=int(source_id),
+            game_timestamp=int(game_timestamp),
+            created_at=_utcnow(),
+        )
+        .on_conflict_do_nothing(index_elements=[
+            "world_id", "character_id", "source_type", "source_id",
+        ])
+    )
+    result = executor.execute(stmt)
+    return result.rowcount == 1 if result.rowcount is not None else False
+
+
+def _diary_event_attribution(event_type, actor_id, payload):
+    """Return (character_id, kind) for a projectable diary event, else None."""
+    kind = DIARY_EVENT_KINDS.get(event_type)
+    if kind is None:
+        return None
+    if event_type == "CREATURE_INTERACTED":
+        if not isinstance(actor_id, str) or not actor_id:
+            return None
+        return actor_id, kind
+    if event_type == "RELATIONSHIP_FORMED":
+        counterpart = payload.get("target_id")
+        if not isinstance(actor_id, str) or not actor_id:
+            return None
+        if not isinstance(counterpart, str) or not counterpart.strip():
+            return None
+        if counterpart == actor_id:
+            return None
+        return actor_id, kind
+    if event_type == "CHARACTER_MOVED":
+        char_id = payload.get("character_id")
+        if not isinstance(char_id, str) or not char_id:
+            return None
+        if actor_id is not None and actor_id != char_id:
+            return None
+        return char_id, kind
+    return None
+
+
+def project_diary_event(executor, event):
+    """Project one relevant WorldEvent (inside source transaction)."""
+    event_type = _diary_field(event, "event_type")
+    world_id = _diary_field(event, "world_id")
+    event_id = _diary_field(event, "id")
+    ts = _diary_field(event, "game_timestamp")
+    if not isinstance(world_id, str) or not world_id:
+        return False
+    if not isinstance(event_id, int) or isinstance(event_id, bool):
+        return False
+    if not isinstance(ts, int) or isinstance(ts, bool):
+        return False
+    payload = _diary_payload(_diary_field(event, "payload"))
+    attributed = _diary_event_attribution(
+        event_type, _diary_field(event, "actor_id"), payload)
+    if attributed is None:
+        return False
+    character_id, kind = attributed
+    if _diary_owned_world(executor, character_id, world_id) is None:
+        return False
+    return _diary_insert(
+        executor, world_id=world_id, character_id=character_id, kind=kind,
+        source_type="event", source_id=event_id, game_timestamp=ts,
+    )
+
+
+def project_diary_task(executor, task):
+    """Project one terminal owned task (completed/failed only)."""
+    status = _diary_field(task, "status")
+    completed_at = _diary_field(task, "completed_at")
+    if status == "completed":
+        if completed_at is None:
+            return False
+        ts, kind = completed_at, "task_completed"
+    elif status == "failed":
+        # #482 review: fail_task stamps completed_at as the terminal time;
+        # legacy pre-fix failed rows with completed_at NULL are skipped
+        # (never invented from ends_at).
+        if completed_at is None:
+            return False
+        ts = completed_at
+        kind = "task_failed"
+    else:
+        return False
+    if isinstance(ts, bool) or not isinstance(ts, int):
+        return False
+    task_id = _diary_field(task, "id")
+    if isinstance(task_id, bool) or not isinstance(task_id, int):
+        return False
+    character_id = _diary_field(task, "character_id")
+    world_id = _diary_owned_world(executor, character_id)
+    if world_id is None:
+        return False
+    return _diary_insert(
+        executor, world_id=world_id, character_id=character_id, kind=kind,
+        source_type="task", source_id=task_id, game_timestamp=ts,
+    )
+
+
+def project_diary_observation(executor, observation, render=None):
+    """Project one owned observation whose render is ready."""
+    world_id = _diary_field(observation, "world_id")
+    if not isinstance(world_id, str) or not world_id:
+        return False
+    obs_id = _diary_field(observation, "id")
+    if isinstance(obs_id, bool) or not isinstance(obs_id, int):
+        return False
+    ts = _diary_field(observation, "captured_game_ts")
+    if isinstance(ts, bool) or not isinstance(ts, int):
+        return False
+    character_id = _diary_field(observation, "observer_character_id")
+    if _diary_owned_world(executor, character_id, world_id) is None:
+        return False
+    if render is not None:
+        if _diary_field(render, "status") != "ready":
+            return False
+    else:
+        from sqlalchemy import select
+
+        render_id = _diary_field(observation, "asset_id")
+        row = executor.execute(
+            select(VisualObservationRender.status).where(
+                VisualObservationRender.id == render_id)
+        ).first()
+        if row is None or row[0] != "ready":
+            return False
+    return _diary_insert(
+        executor, world_id=world_id, character_id=character_id,
+        kind="observation_saved", source_type="observation",
+        source_id=obs_id, game_timestamp=ts,
+    )
+
+
+def _diary_project_render_ids(conn, render_ids):
+    if not render_ids:
+        return
+    from sqlalchemy import select
+
+    ready = [
+        row[0]
+        for row in conn.execute(
+            select(VisualObservationRender.id).where(
+                VisualObservationRender.id.in_(render_ids),
+                VisualObservationRender.status == "ready",
+            )
+        ).all()
+    ]
+    if not ready:
+        return
+    rows = conn.execute(
+        select(
+            VisualObservation.id,
+            VisualObservation.world_id,
+            VisualObservation.observer_character_id,
+            VisualObservation.asset_id,
+            VisualObservation.captured_game_ts,
+        ).where(VisualObservation.asset_id.in_(ready))
+    ).mappings().all()
+    for row in rows:
+        project_diary_observation(conn, dict(row), {"status": "ready"})
+
+
+@event.listens_for(Session, "after_flush")
+def _diary_after_flush(session, flush_context):
+    """Live terminal-task / observation projection inside the source flush.
+
+    Reads authoritative post-flush rows on the SAME transaction connection;
+    bulk task updates only ever touch cancelled rows (never terminal kinds),
+    so no terminal transition bypasses this seam. Diary errors never break
+    the source transaction (backfill is retry-safe).
+    """
+    try:
+        task_ids = []
+        obs_ids = []
+        render_ids = []
+        for obj in list(session.new) + list(session.dirty):
+            if isinstance(obj, CharacterTask):
+                tid = getattr(obj, "id", None)
+                if isinstance(tid, int):
+                    task_ids.append(tid)
+            elif isinstance(obj, VisualObservation):
+                oid = getattr(obj, "id", None)
+                if isinstance(oid, int):
+                    obs_ids.append(oid)
+            elif (isinstance(obj, VisualObservationRender)
+                  and getattr(obj, "status", None) == "ready"):
+                rid = getattr(obj, "id", None)
+                if isinstance(rid, int):
+                    render_ids.append(rid)
+        if not task_ids and not obs_ids and not render_ids:
+            return
+        from sqlalchemy import select
+
+        conn = session.connection()
+        if task_ids:
+            rows = conn.execute(
+                select(
+                    CharacterTask.id, CharacterTask.character_id,
+                    CharacterTask.status, CharacterTask.completed_at,
+                ).where(CharacterTask.id.in_(task_ids))
+            ).mappings().all()
+            for row in rows:
+                project_diary_task(conn, dict(row))
+        if obs_ids:
+            rows = conn.execute(
+                select(
+                    VisualObservation.id, VisualObservation.world_id,
+                    VisualObservation.observer_character_id,
+                    VisualObservation.asset_id,
+                    VisualObservation.captured_game_ts,
+                ).where(VisualObservation.id.in_(obs_ids))
+            ).mappings().all()
+            render_statuses = {}
+            asset_ids = [row["asset_id"] for row in rows]
+            if asset_ids:
+                for rid, status in conn.execute(
+                    select(
+                        VisualObservationRender.id,
+                        VisualObservationRender.status,
+                    ).where(VisualObservationRender.id.in_(asset_ids))
+                ).all():
+                    render_statuses[rid] = status
+            for row in rows:
+                if render_statuses.get(row["asset_id"]) == "ready":
+                    project_diary_observation(
+                        conn, dict(row), {"status": "ready"})
+        if render_ids:
+            _diary_project_render_ids(conn, render_ids)
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "diary after_flush projection failed", exc_info=True)
+        return
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _diary_capture_render_ready_update(orm_execute_state):
+    """Record render ids of a Core/ORM UPDATE setting status='ready' so the
+    before_commit hook can project even when the row was not identity-mapped
+    by a prior SELECT (finalize_render's CAS update is the common path)."""
+    try:
+        if not orm_execute_state.is_update:
+            return
+        stmt = orm_execute_state.statement
+        table = getattr(stmt, "table", None)
+        if table is None or getattr(table, "name", None) != "visual_observation_renders":
+            return
+        values = getattr(stmt, "_values", None) or {}
+        ready = False
+        for key, value in values.items():
+            if getattr(key, "name", key) != "status":
+                continue
+            if value == "ready" or getattr(value, "value", None) == "ready":
+                ready = True
+                break
+        if not ready:
+            return
+        ids = []
+        for key, value in stmt.compile().params.items():
+            if (key == "id" or str(key).startswith("id_")) \
+                    and isinstance(value, int) and not isinstance(value, bool):
+                ids.append(value)
+        if ids:
+            session = orm_execute_state.session
+            bucket = session.info.setdefault("_diary_render_ready_ids", [])
+            bucket.extend(ids)
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "diary render-update capture failed", exc_info=True)
+        return
+
+
+@event.listens_for(Session, "before_commit")
+def _diary_before_commit(session):
+    """Catch ready-render transitions written via Core UPDATE
+    (finalize_render) before the source transaction commits."""
+    try:
+        render_ids = [
+            obj.id for obj in list(session.identity_map.values())
+            if isinstance(obj, VisualObservationRender)
+            and isinstance(getattr(obj, "id", None), int)
+        ]
+        extra = session.info.pop("_diary_render_ready_ids", [])
+        render_ids.extend(i for i in extra if isinstance(i, int))
+        if not render_ids:
+            return
+        _diary_project_render_ids(session.connection(), list(dict.fromkeys(render_ids)))
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "diary before_commit projection failed", exc_info=True)
+        return
+
+
+def _diary_keyset_filter(stmt, ts_expr, id_expr, cursor):
+    from sqlalchemy import and_, or_
+
+    if cursor is None:
+        return stmt
+    last_ts, last_id = cursor
+    return stmt.where(or_(
+        ts_expr > last_ts,
+        and_(ts_expr == last_ts, id_expr > last_id),
+    ))
+
+
+def _diary_backfill_fetch(session, world_id, source_type, cursor, batch_size):
+    """One bounded oldest-first batch of unprojected source candidates."""
+    from sqlalchemy import exists, select
+
+    if source_type == "task":
+        # Terminal time is completed_at for BOTH completed and failed tasks
+        # (fail_task now stamps it); planned/active/cancelled never project
+        # and legacy failed rows with completed_at NULL stay skipped.
+        ts_expr = CharacterTask.completed_at
+        stmt = (
+            select(
+                CharacterTask.id, CharacterTask.character_id,
+                CharacterTask.status, CharacterTask.completed_at,
+                Character.world_id.label("world_id"),
+            )
+            .join(Character, Character.id == CharacterTask.character_id)
+            .where(
+                Character.user_id.isnot(None),
+                Character.world_id == world_id,
+                CharacterTask.status.in_(("completed", "failed")),
+                CharacterTask.completed_at.isnot(None),
+                ~exists(select(DiaryEntry.id).where(
+                    DiaryEntry.world_id == world_id,
+                    DiaryEntry.character_id == CharacterTask.character_id,
+                    DiaryEntry.source_type == "task",
+                    DiaryEntry.source_id == CharacterTask.id,
+                )),
+            )
+            .order_by(CharacterTask.completed_at, CharacterTask.id)
+            .limit(batch_size)
+        )
+        stmt = _diary_keyset_filter(
+            stmt, ts_expr, CharacterTask.id, cursor)
+        rows = session.execute(stmt).mappings().all()
+        out = []
+        for row in rows:
+            data = dict(row)
+            kind = ("task_completed" if data["status"] == "completed"
+                    else "task_failed")
+            out.append({
+                "ts": int(data["completed_at"]), "id": int(data["id"]),
+                "source_type": "task", "kind": kind,
+                "world_id": data["world_id"],
+                "character_id": data["character_id"],
+            })
+        return out
+
+    if source_type == "event":
+        stmt = (
+            select(
+                WorldEvent.id, WorldEvent.world_id, WorldEvent.event_type,
+                WorldEvent.actor_id, WorldEvent.payload,
+                WorldEvent.game_timestamp,
+            )
+            .join(Character, Character.id == WorldEvent.actor_id)
+            .where(
+                WorldEvent.world_id == world_id,
+                Character.world_id == world_id,
+                Character.user_id.isnot(None),
+                WorldEvent.event_type.in_(tuple(DIARY_EVENT_KINDS)),
+                ~exists(select(DiaryEntry.id).where(
+                    DiaryEntry.world_id == world_id,
+                    DiaryEntry.character_id == WorldEvent.actor_id,
+                    DiaryEntry.source_type == "event",
+                    DiaryEntry.source_id == WorldEvent.id,
+                )),
+            )
+            .order_by(WorldEvent.game_timestamp, WorldEvent.id)
+            .limit(batch_size)
+        )
+        stmt = _diary_keyset_filter(
+            stmt, WorldEvent.game_timestamp, WorldEvent.id, cursor)
+        rows = session.execute(stmt).mappings().all()
+        out = []
+        for row in rows:
+            data = dict(row)
+            attributed = _diary_event_attribution(
+                data["event_type"], data["actor_id"],
+                _diary_payload(data["payload"]),
+            )
+            if attributed is None:
+                out.append({
+                    "ts": int(data["game_timestamp"]),
+                    "id": int(data["id"]), "skip": True,
+                })
+                continue
+            cid, kind = attributed
+            out.append({
+                "ts": int(data["game_timestamp"]), "id": int(data["id"]),
+                "source_type": "event", "kind": kind,
+                "world_id": data["world_id"], "character_id": cid,
+            })
+        return out
+
+    ts_expr = VisualObservation.captured_game_ts
+    stmt = (
+        select(
+            VisualObservation.id, VisualObservation.world_id,
+            VisualObservation.observer_character_id,
+            VisualObservation.captured_game_ts,
+        )
+        .join(
+            Character,
+            Character.id == VisualObservation.observer_character_id,
+        )
+        .join(
+            VisualObservationRender,
+            VisualObservationRender.id == VisualObservation.asset_id,
+        )
+        .where(
+            VisualObservation.world_id == world_id,
+            Character.world_id == world_id,
+            Character.user_id.isnot(None),
+            VisualObservationRender.status == "ready",
+            ~exists(select(DiaryEntry.id).where(
+                DiaryEntry.world_id == world_id,
+                DiaryEntry.character_id == VisualObservation.observer_character_id,
+                DiaryEntry.source_type == "observation",
+                DiaryEntry.source_id == VisualObservation.id,
+            )),
+        )
+        .order_by(VisualObservation.captured_game_ts, VisualObservation.id)
+        .limit(batch_size)
+    )
+    stmt = _diary_keyset_filter(
+        stmt, ts_expr, VisualObservation.id, cursor)
+    rows = session.execute(stmt).mappings().all()
+    return [{
+        "ts": int(row["captured_game_ts"]), "id": int(row["id"]),
+        "source_type": "observation", "kind": "observation_saved",
+        "world_id": row["world_id"],
+        "character_id": row["observer_character_id"],
+    } for row in rows]
+
+
+def backfill_diary(session, world_id, *, max_rows=5000, batch_size=200):
+    """Bounded, oldest-first, conflict-safe, retry-safe diary backfill.
+
+    Processes at most ``max_rows`` NEW diary entries per call (default 5000,
+    used by lifespan startup) and returns ``{"inserted": int,
+    "complete": bool}``. Batches are read keyset-ordered by (timestamp, id)
+    per source stream and merged oldest-first; rows that already have a
+    diary entry are excluded by NOT EXISTS, so a repeated call resumes
+    cleanly. ``complete`` is True only when every source stream is exhausted.
+    Caller owns the commit (lifespan commits once; tests may roll back).
+    """
+    if max_rows <= 0:
+        return {"inserted": 0, "complete": False}
+    batch_size = max(1, int(batch_size))
+    sources = ("task", "event", "observation")
+    cursors = {name: None for name in sources}
+    exhausted = {name: False for name in sources}
+    buffers = {name: [] for name in sources}
+    inserted = 0
+    while inserted < max_rows:
+        for name in sources:
+            if not buffers[name] and not exhausted[name]:
+                rows = _diary_backfill_fetch(
+                    session, world_id, name, cursors[name], batch_size)
+                if not rows:
+                    exhausted[name] = True
+                else:
+                    buffers[name] = rows
+                    last = rows[-1]
+                    cursors[name] = (last["ts"], last["id"])
+        if all(not buffers[name] for name in sources):
+            return {"inserted": inserted, "complete": True}
+        candidates = []
+        for rank, name in enumerate(sources):
+            if buffers[name]:
+                row = buffers[name][0]
+                candidates.append((row["ts"], rank, row["id"], name))
+        _, _, _, pick = min(candidates)
+        item = buffers[pick].pop(0)
+        if item.get("skip"):
+            continue
+        if _diary_insert(
+            session,
+            world_id=item["world_id"],
+            character_id=item["character_id"],
+            kind=item["kind"],
+            source_type=item["source_type"],
+            source_id=item["id"],
+            game_timestamp=item["ts"],
+        ):
+            inserted += 1
+    return {"inserted": inserted, "complete": False}
+
+
 def bootstrap(engine, settings: Settings, seed: int):
     Base.metadata.create_all(engine)
     # #472 visual memory PR-3A: PRAGMA-gated idempotent heal for pre-#472
     # world_objects tables (create_all never alters existing tables).
     ensure_world_object_visual_columns(engine)
+    # #482 PR-7a: pre-existing messages table may lack is_auto_reply.
+    ensure_message_is_auto_reply_column(engine)
 
     with Session(engine) as session:
         # Schema meta

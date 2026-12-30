@@ -502,6 +502,7 @@ async function mountWorld3d(host) {
    focus, scene). The legacy transient composer/chat fields ride along: the
    live binding S.chatDraft keeps its m175 semantics WITHIN a session. */
 function resetGameUiContext() {
+  document.body?.classList?.remove("world3d-diary-active");
   disposeWorld3d();
   world3dFailed = false;
   resetLens();
@@ -779,6 +780,9 @@ const routes = {
   // tab; it is reached from the profile's settings link and highlights
   // «Профиль» (its parent surface).
   "#/settings": viewSettings,
+  // #482 PR-7a: the Diary screen is a subordinate STATIC route — no topbar
+  // tab; reached from the world HUD book anchor and highlights «Мир».
+  "#/diary": viewDiary,
 };
 
 /* #453: ONE transient map-origin snapshot. Entering a place from the mounted
@@ -800,6 +804,9 @@ function captureMapOrigin(placeMatch) {
 
 async function route() {
   navEpoch++;  // #302: every dispatch invalidates in-flight view loads
+  // #482 PR-7a review: diary route owns its mobile chrome state (cleared
+  // here, applied only when the diary dispatch actually runs below).
+  document.body?.classList?.remove("world3d-diary-active");
   // #479 PR-4C: the world section (#/world, #/location/{id}, #/chat) keeps
   // ONE persistent 3D runtime; leaving the section disposes it.
   if (world3d && !world3dKeepsScene(location.hash || "#/world")) disposeWorld3d();
@@ -854,12 +861,14 @@ async function route() {
   // and the creator normalizes the address to #/create (its own route).
   // Every other hash short-circuits straight into the creator.
   if (!S.character && hash !== "#/profile") return viewCreateCharacter();
+  document.body?.classList?.toggle("world3d-diary-active", hash === "#/diary");
   // #72: dynamic subordinate route — strict numeric id, matched BEFORE the
   // static registry (the registry above now also carries #74's static
   // "#/home" entry, #75's static "#/career" entry, #76's static
-  // "#/events" entry and #79's static "#/settings" entry — 17 rows total;
-  // still no topbar tab for any of them: the Place and Events screens
-  // highlight «Мир», the Home, Career and Settings screens «Профиль»).
+  // "#/events" entry and #79's static "#/settings" entry — 18 rows total;
+  // #482 adds the static "#/diary" entry; still no topbar tab for any of
+  // them: the Place, Events and Diary screens highlight «Мир», the Home,
+  // Career and Settings screens «Профиль»).
   // #269: a cold direct entry to a non-world route never passes viewWorld/
   // viewLocation (the only /world loaders), so the topbar clock would sit
   // on «…» for the whole session. Bootstrap ONLY when the dispatch target
@@ -2962,13 +2971,20 @@ function mmoTopPill() {
   svgIcon([["circle", { cx: "10.5", cy: "10.5", r: "6" }],
     ["line", { x1: "15", y1: "15", x2: "21", y2: "21" }]]),
   el("span", { class: "m3-lens-dot", "aria-hidden": "true" }));
+  // #482 PR-7a: the diary book anchor is always rendered beside the lens
+  // button in the shared top pill.
+  const diaryLink = el("a", {
+    class: "m3-lens-slot diary-book", href: "#/diary", title: "Дневник",
+    "aria-label": "Дневник" },
+    svgIcon([["path", { d: "M4 19.5A2.5 2.5 0 0 1 6.5 17H20" }],
+      ["path", { d: "M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" }]]));
   return el("div", { class: "m3-toppill" },
     el("span", { id: "m3-place" }, mmoPlaceLabel()),
     el("span", { id: "clock" }, S.world ? dayTime(S.world.game_timestamp) : clockPendingLabel()),
     el("span", { id: "weather" }, weatherLabel()),
     el("span", { id: "m3-connection", class: S.connLost ? "lost" : "",
       role: "img", "aria-label": mmoConnectionLabel(), title: mmoConnectionLabel() }),
-    lensButton);
+    lensButton, diaryLink);
 }
 
 const lensState = { open: false, notice: false, host: null, stack: [], seq: 0,
@@ -14095,6 +14111,589 @@ function renderPeople(cid, rels) {
       el("section", { class: "panel people-strip-panel" },
         el("h2", {}, "Круг общения"),
         el("div", { class: "people-strip" }, ...cards.map((c) => c.node)))));
+}
+
+/* ---------- #482 PR-7a: paper diary (#/diary) ----------
+   One subordinate static screen with four tabs: server-projected diary
+   entries, letters (inbox/sent/compose + explicit ID-scoped mark-read),
+   existing observation album (GET only — tab open NEVER generates), and
+   the read-only active desire with a link to #/desire. Every async result
+   is guarded by navigation epoch, user object, character id, active tab
+   generation and host connectivity; all DOM goes through el()/textContent. */
+const DIARY_TABS = [
+  ["entries", "Записи"], ["letters", "Письма"],
+  ["snapshots", "Снимки"], ["goals", "Цели"],
+];
+const DIARY_SNAP_TARGETS = {
+  world_object: "Объект", character: "Персонаж",
+  location: "Место", region: "Район",
+};
+
+async function viewDiary() {
+  location.hash = "#/diary";
+  navEpoch++;
+  const epoch = navEpoch;
+  const user = S.user;
+  const charId = S.character ? S.character.id : null;
+  const host = el("div", { class: "grid diary-shell", id: "diary-shell" });
+  app.replaceChildren(topbar("#/world"), host);
+  if (!user || !charId) {
+    host.replaceChildren(el("div", { class: "panel diary-panel" },
+      el("div", { class: "muted" }, "Дневник недоступен — войдите в персонажа.")));
+    return;
+  }
+  const current = () => epoch === navEpoch && S.user === user
+    && S.character && S.character.id === charId
+    && "#/diary" === location.hash && host.isConnected;
+
+  let activeTab = "entries";
+  let tabSeq = 0;
+  let unread = null;
+  const tabButtons = {};
+  const tabBar = el("nav", {
+    class: "diary-tabs", role: "tablist", "aria-label": "Разделы дневника" });
+  const body = el("div", {
+    class: "diary-body", id: "diary-panel", role: "tabpanel" });
+
+  function syncTabs() {
+    for (const [key] of DIARY_TABS) {
+      const btn = tabButtons[key];
+      const on = key === activeTab;
+      btn.className = on ? "diary-tab active" : "diary-tab";
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    }
+    const badge = tabButtons.letters.querySelector(".diary-unread-badge");
+    if (badge) {
+      if (unread != null) {
+        badge.textContent = String(unread);
+        badge.hidden = false;
+      } else {
+        badge.textContent = "";
+        badge.hidden = true;
+      }
+    }
+  }
+
+  function tabGuard(seq, expectedTab) {
+    return () => current() && seq === tabSeq && activeTab === expectedTab;
+  }
+
+  function showTab() {
+    tabSeq++;
+    syncTabs();
+    const seq = tabSeq;
+    body.replaceChildren(el("div", {
+      class: "muted diary-status", role: "status" }, "Загрузка…"));
+    if (activeTab === "entries") loadEntries(seq);
+    else if (activeTab === "letters") loadLetters(seq);
+    else if (activeTab === "snapshots") loadSnapshots(seq);
+    else loadGoals(seq);
+  }
+
+  async function refreshUnread() {
+    try {
+      const inbox = await api("/messages");
+      if (!current() || !inbox || typeof inbox !== "object") return;
+      if (Number.isInteger(inbox.unread_count)) {
+        unread = inbox.unread_count;
+        syncTabs();
+      }
+    } catch (e) {
+      // badge stays unknown until the letters tab loads/retries
+    }
+  }
+
+  async function loadEntries(seq) {
+    const guard = tabGuard(seq, "entries");
+    const status = el("div", { class: "muted diary-status", role: "status" });
+    const list = el("div", { class: "diary-entries" });
+    const moreHost = el("div", { class: "diary-more", hidden: "hidden" });
+    body.replaceChildren(el("section", {
+      class: "panel diary-panel", "aria-label": "Записи" },
+    el("h2", {}, "Записи"), status, list, moreHost));
+    let shown = 0;
+
+    const draw = (items, append) => {
+      const nodes = items.map((entry) => el("article", {
+        class: "diary-entry",
+        "data-entry-id": String(entry.id),
+        "data-entry-kind": String(entry.kind),
+      },
+      el("div", { class: "muted diary-entry-time" }, dayTime(entry.game_timestamp)),
+      el("div", { class: "diary-entry-title" }, entry.title || ""),
+      el("div", { class: "diary-entry-body" }, entry.body || "")));
+      if (append) list.append(...nodes);
+      else list.replaceChildren(...nodes);
+      shown += items.length;
+    };
+
+    const fetchPage = async (cursor, append, autoCount = 0) => {
+      if (!guard()) return;
+      moreHost.hidden = true;
+      moreHost.replaceChildren();
+      status.textContent = "Загрузка записей…";
+      try {
+        const query = cursor == null ? "?limit=30" : `?limit=30&cursor=${cursor}`;
+        const data = await api(`/characters/${charId}/diary${query}`);
+        if (!guard()) return;
+        if (!data || !Array.isArray(data.items)) {
+          throw new Error("Некорректный ответ дневника");
+        }
+        const next = typeof data.next_cursor === "number" ? data.next_cursor : null;
+        if (data.items.length === 0 && next != null && autoCount < 3) {
+          // Empty page (e.g. skipped malformed sources) with a cursor: keep
+          // following up to three auto-pages before asking the player.
+          await fetchPage(next, append, autoCount + 1);
+          return;
+        }
+        draw(data.items, append);
+        status.textContent = (shown > 0 || next != null)
+          ? "" : "Записей пока нет.";
+        if (next != null) {
+          const more = el("button", {
+            type: "button", class: "diary-more-btn",
+            onclick: async () => {
+              if (more.disabled) return;
+              more.disabled = true;
+              await fetchPage(next, true);
+            },
+          }, "Загрузить ещё");
+          moreHost.replaceChildren(more);
+          moreHost.hidden = false;
+        }
+      } catch (e) {
+        if (!guard()) return;
+        status.textContent = "Не удалось загрузить записи.";
+        const retry = el("button", {
+          type: "button", class: "diary-retry",
+          onclick: () => {
+            if (retry.disabled) return;
+            retry.disabled = true;
+            fetchPage(cursor, append, autoCount);
+          },
+        }, "Повторить");
+        moreHost.replaceChildren(retry);
+        moreHost.hidden = false;
+        toast(e.message, true);
+      }
+    };
+    await fetchPage(null, false);
+  }
+
+  async function loadLetters(seq) {
+    const guard = tabGuard(seq, "letters");
+    let messages = [];
+    let sentRows = [];
+    let recipients = [];
+    let names = new Map();
+    let unreadLocal = typeof unread === "number" ? unread : null;
+    const status = el("div", { class: "muted diary-status", role: "status" });
+    const unreadLine = el("div", { class: "diary-unread-line", role: "status" });
+    const inboxList = el("div", { class: "diary-letters" });
+    const sentList = el("div", { class: "diary-sent" });
+    const composeHost = el("div", { class: "diary-compose" });
+    const markBtn = el("button", {
+      type: "button", class: "diary-mark-btn" }, "Отметить прочитанными");
+    body.replaceChildren(el("section", {
+      class: "panel diary-panel", "aria-label": "Письма" },
+    el("h2", {}, "Письма"), unreadLine, status,
+    el("h3", {}, "Входящие"), inboxList, markBtn,
+    el("h3", {}, "Отправленные"), sentList,
+    el("h3", {}, "Написать письмо"), composeHost));
+
+    const nameFor = (id) => names.get(String(id)) || String(id ?? "—");
+    const displayedUnreadIds = () => messages
+      .filter((m) => m && m.read_at == null && Number.isInteger(m.id))
+      .map((m) => m.id);
+
+    function drawInbox() {
+      unreadLine.textContent = `Непрочитанных: ${unreadLocal == null ? "—" : unreadLocal}`;
+      const rows = messages.map((m) => el("article", {
+        class: "diary-letter" + (m.read_at == null ? " unread" : ""),
+        "data-message-id": String(m.id),
+      },
+      el("div", { class: "diary-letter-head" },
+        el("span", { class: "diary-letter-from" }, nameFor(m.from)),
+        el("span", { class: "muted diary-letter-time" }, dayTime(m.created_at)),
+        m.is_auto_reply === true
+          ? el("span", { class: "diary-auto-badge" }, "Автоответ · MVP")
+          : null,
+        m.read_at == null
+          ? el("span", { class: "diary-unread-dot",
+              "aria-label": "Не прочитано" }, "•")
+          : null),
+      el("div", { class: "diary-letter-body" }, m.body || "")));
+      inboxList.replaceChildren(...(rows.length ? rows
+        : [el("div", { class: "muted" }, "Входящих писем нет.")]));
+      markBtn.disabled = displayedUnreadIds().length === 0;
+    }
+
+    function drawSent() {
+      sentList.replaceChildren(...(sentRows.length
+        ? sentRows.map((m) => el("div", {
+          class: "diary-letter sent", "data-message-id": String(m.id) },
+        el("div", { class: "diary-letter-head" },
+          el("span", { class: "diary-letter-from" }, nameFor(m.to)),
+          el("span", { class: "muted diary-letter-time" }, dayTime(m.created_at))),
+        el("div", { class: "diary-letter-body" }, m.body || "")))
+        : [el("div", { class: "muted" }, "Отправленных писем нет.")]));
+    }
+
+    function drawCompose() {
+      const select = el("select", {
+        id: "diary-compose-to", "aria-label": "Получатель" },
+      ...(recipients.length
+        ? recipients.map((r) => el("option", { value: r.id }, r.name))
+        : [el("option", { value: "" }, "Нет получателей")]));
+      if (!recipients.length) select.disabled = true;
+      const area = el("textarea", {
+        id: "diary-compose-body", rows: "3", maxlength: "2000",
+        "aria-label": "Текст письма",
+        placeholder: "Напишите письмо своими словами",
+      });
+      const composeStatus = el("div", { class: "muted diary-compose-status", role: "status" });
+      const sendBtn = el("button", { type: "button", class: "diary-send-btn" }, "Отправить");
+      sendBtn.onclick = async () => {
+        const to = select.value;
+        const text = area.value.trim();
+        if (!to || !text) {
+          composeStatus.textContent = "Выберите получателя и напишите письмо.";
+          return;
+        }
+        if (sendBtn.disabled) return;
+        sendBtn.disabled = true;
+        composeStatus.textContent = "Отправляем…";
+        try {
+          await api("/messages", { method: "POST",
+            body: { to_character_id: to, body: text } });
+          if (!guard()) return;
+          area.value = "";
+          composeStatus.textContent = "Письмо отправлено.";
+          await reloadInboxSent();
+        } catch (e) {
+          if (!guard()) return;
+          composeStatus.textContent = "Не удалось отправить письмо.";
+          toast(e.message, true);
+        } finally {
+          if (guard()) sendBtn.disabled = false;
+        }
+      };
+      composeHost.replaceChildren(
+        el("div", { class: "diary-compose-row" },
+          el("label", {}, "Кому"), select),
+        el("label", {}, "Текст"), area,
+        el("div", { class: "diary-compose-actions" }, sendBtn, composeStatus),
+        recipients.length ? null
+          : el("div", { class: "muted" },
+              "Нет получателей — заведите знакомство или подойдите ближе."));
+    }
+
+    async function reloadInboxSent() {
+      try {
+        const [inbox, sentData] = await Promise.all([
+          api("/messages"), api("/messages/sent"),
+        ]);
+        if (!guard()) return;
+        if (!inbox || !Array.isArray(inbox.messages)) {
+          throw new Error("Некорректный ответ писем");
+        }
+        messages = inbox.messages.filter((m) => m && typeof m === "object");
+        sentRows = Array.isArray(sentData)
+          ? sentData.filter((m) => m && typeof m === "object") : [];
+        if (Number.isInteger(inbox.unread_count)) {
+          unreadLocal = inbox.unread_count;
+          unread = inbox.unread_count;
+          syncTabs();
+        }
+        status.textContent = "";
+        drawInbox();
+        drawSent();
+      } catch (e) {
+        if (!guard()) return;
+        status.textContent = "Не удалось обновить письма.";
+        toast(e.message, true);
+      }
+    }
+
+    markBtn.onclick = async () => {
+      if (markBtn.disabled) return;
+      const ids = displayedUnreadIds();
+      if (!ids.length) return;
+      markBtn.disabled = true;
+      status.textContent = "Отмечаем прочитанными…";
+      try {
+        const result = await api("/messages/mark-read", {
+          method: "POST", body: { ids } });
+        if (!guard()) return;
+        if (!result || typeof result.marked !== "number"
+          || typeof result.unread_count !== "number") {
+          throw new Error("Некорректный ответ отметки");
+        }
+        // Badge/count change ONLY after the server confirmed.
+        unreadLocal = result.unread_count;
+        unread = result.unread_count;
+        const readIds = new Set(ids);
+        messages = messages.map((m) => (
+          readIds.has(m.id) && m.read_at == null
+            ? { ...m, read_at: 1 } : m));
+        status.textContent = result.marked > 0 ? "" : "Новых входящих не найдено.";
+        syncTabs();
+        drawInbox();
+      } catch (e) {
+        if (!guard()) return;
+        // Error retains the unread state and leaves the button ready to retry.
+        status.textContent = "Не удалось отметить прочитанными — попробуйте ещё раз.";
+        drawInbox();
+      }
+    };
+
+    status.textContent = "Загрузка писем…";
+    try {
+      const [inbox, sentData, rels, locs, me] = await Promise.all([
+        api("/messages"),
+        api("/messages/sent"),
+        api(`/characters/${charId}/relationships`),
+        api("/locations"),
+        api(`/characters/${charId}`),
+      ]);
+      if (!guard()) return;
+      if (!inbox || !Array.isArray(inbox.messages)
+        || !Array.isArray(rels) || !Array.isArray(locs)) {
+        throw new Error("Некорректный ответ писем");
+      }
+      if (me && typeof me === "object") {
+        S.character = { ...S.character, ...me };
+      }
+      names = new Map();
+      for (const r of rels) {
+        if (r && r.other_id != null && String(r.other_id) !== charId) {
+          names.set(String(r.other_id), r.other_name || String(r.other_id));
+        }
+      }
+      const meLoc = (me && me.location_id != null)
+        ? String(me.location_id)
+        : (S.character.location_id != null ? String(S.character.location_id) : null);
+      const loc = meLoc != null
+        ? locs.find((l) => l && String(l.id) === meLoc) : null;
+      for (const o of (loc && Array.isArray(loc.occupants) ? loc.occupants : [])) {
+        if (o && o.id != null && String(o.id) !== charId) {
+          if (!names.has(String(o.id))) names.set(String(o.id), o.name || String(o.id));
+        }
+      }
+      recipients = [...names.entries()].map(([id, name]) => ({ id, name }));
+      messages = inbox.messages.filter((m) => m && typeof m === "object");
+      sentRows = Array.isArray(sentData)
+        ? sentData.filter((m) => m && typeof m === "object") : [];
+      if (Number.isInteger(inbox.unread_count)) {
+        unreadLocal = inbox.unread_count;
+        unread = inbox.unread_count;
+        syncTabs();
+      }
+      status.textContent = "";
+      drawInbox();
+      drawSent();
+      drawCompose();
+    } catch (e) {
+      if (!guard()) return;
+      status.textContent = "Не удалось загрузить письма.";
+      const retry = el("button", {
+        type: "button", class: "diary-retry",
+        onclick: () => {
+          if (retry.disabled) return;
+          retry.disabled = true;
+          loadLetters(seq);
+        },
+      }, "Повторить");
+      composeHost.replaceChildren(retry);
+      toast(e.message, true);
+    }
+  }
+
+  async function loadSnapshots(seq) {
+    const guard = tabGuard(seq, "snapshots");
+    const status = el("div", { class: "muted diary-status", role: "status" });
+    const grid = el("div", { class: "diary-snaps" });
+    const moreHost = el("div", { class: "diary-more", hidden: "hidden" });
+    body.replaceChildren(el("section", {
+      class: "panel diary-panel", "aria-label": "Снимки" },
+    el("h2", {}, "Снимки"), status, grid, moreHost));
+    let shown = 0;
+
+    const snapStateNode = (state) => {
+      if (state === "pending") {
+        return el("div", { class: "muted diary-snap-state" }, "Готовится…");
+      }
+      if (state === "failed") {
+        return el("div", { class: "muted diary-snap-state" },
+          "Не удалось создать снимок.");
+      }
+      if (state === 'unavailable') {
+        return el("div", { class: "muted diary-snap-state" },
+          "Снимок недоступен.");
+      }
+      return el("div", { class: "muted diary-snap-state" },
+        "Состояние снимка неизвестно.");
+    };
+
+    const draw = (items, append) => {
+      const nodes = items.map((item) => {
+        const targetKind = item && item.target && DIARY_SNAP_TARGETS[item.target.kind]
+          ? DIARY_SNAP_TARGETS[item.target.kind] : "Снимок";
+        const state = item && typeof item.status === "string" ? item.status : 'unavailable';
+        const stale = item && (item.is_current === false || item.stale_reason);
+        const parts = [
+          el("div", { class: "diary-snap-kind" }, targetKind),
+          el("div", { class: "muted diary-snap-time" },
+            dayTime(typeof item.captured_game_ts === "number" ? item.captured_game_ts : 0)),
+        ];
+        if (state === "ready" && item.asset && item.asset.url) {
+          const img = el("img", { class: "diary-snap-img", src: item.asset.url,
+            alt: `Снимок: ${targetKind}`, loading: "lazy" });
+          img.onerror = () => {
+            img.replaceWith(snapStateNode("failed"));
+          };
+          parts.push(img);
+        } else {
+          parts.push(snapStateNode(state));
+        }
+        if (stale) {
+          parts.push(el("div", { class: "muted diary-snap-stale" }, "Устарел"));
+        }
+        return el("article", { class: "diary-snap",
+          "data-observation-id": String(item.id) }, ...parts);
+      });
+      if (append) grid.append(...nodes);
+      else grid.replaceChildren(...nodes);
+      shown += items.length;
+    };
+
+    const fetchPage = async (cursor, append) => {
+      if (!guard()) return;
+      moreHost.hidden = true;
+      moreHost.replaceChildren();
+      status.textContent = "Загрузка снимков…";
+      try {
+        const query = cursor == null ? "?limit=30" : `?limit=30&cursor=${cursor}`;
+        const data = await api(`/characters/${charId}/observations${query}`);
+        if (!guard()) return;
+        if (!data || !Array.isArray(data.items)) {
+          throw new Error("Некорректный ответ снимков");
+        }
+        draw(data.items, append);
+        const next = typeof data.next_cursor === "number" ? data.next_cursor : null;
+        status.textContent = (shown > 0 || next != null)
+          ? "" : "Сохранённых снимков нет.";
+        if (next != null) {
+          const more = el("button", {
+            type: "button", class: "diary-more-btn",
+            onclick: async () => {
+              if (more.disabled) return;
+              more.disabled = true;
+              await fetchPage(next, true);
+            },
+          }, "Загрузить ещё");
+          moreHost.replaceChildren(more);
+          moreHost.hidden = false;
+        }
+      } catch (e) {
+        if (!guard()) return;
+        if (e.status === 503) {
+          status.textContent = "Снимки сейчас недоступны.";
+          return;
+        }
+        status.textContent = "Не удалось загрузить снимки.";
+        const retry = el("button", {
+          type: "button", class: "diary-retry",
+          onclick: () => {
+            if (retry.disabled) return;
+            retry.disabled = true;
+            fetchPage(cursor, append);
+          },
+        }, "Повторить");
+        moreHost.replaceChildren(retry);
+        moreHost.hidden = false;
+        toast(e.message, true);
+      }
+    };
+    await fetchPage(null, false);
+  }
+
+  async function loadGoals(seq) {
+    const guard = tabGuard(seq, "goals");
+    const status = el("div", { class: "muted diary-status", role: "status" });
+    const content = el("div", { class: "diary-goal" });
+    body.replaceChildren(el("section", {
+      class: "panel diary-panel", "aria-label": "Цели" },
+    el("h2", {}, "Цели"), status, content));
+    status.textContent = "Загрузка цели…";
+    try {
+      const data = await api(`/characters/${charId}/desire`);
+      if (!guard()) return;
+      if (!data || typeof data !== "object" || !("desire" in data)) {
+        throw new Error("Некорректный ответ цели");
+      }
+      status.textContent = "";
+      const desire = data.desire;
+      if (!desire || typeof desire !== "object") {
+        content.replaceChildren(
+          el("div", { class: "muted" }, "Активной цели нет."),
+          el("a", { href: `#/desire` }, "Сформулировать цель →"));
+        return;
+      }
+      const interp = (desire.interpretation && typeof desire.interpretation === "object")
+        ? desire.interpretation : {};
+      const title = interp.title_ru || desire.catalog_key || "Цель";
+      content.replaceChildren(
+        el("div", { class: "diary-goal-quote" }, desire.source_text || ""),
+        el("div", { class: "muted" }, `Тема: ${title}`),
+        desire.status ? el("div", { class: "muted" }, `Статус: ${desire.status}`) : null,
+        desire.created_at != null
+          ? el("div", { class: "muted" },
+              `Задано: ${dayTime(desire.created_at)}`) : null,
+        el("a", { href: `#/desire` }, "Открыть экран цели →"));
+    } catch (e) {
+      if (!guard()) return;
+      status.textContent = "Не удалось загрузить цель.";
+      const retry = el("button", {
+        type: "button", class: "diary-retry",
+        onclick: () => {
+          if (retry.disabled) return;
+          retry.disabled = true;
+          loadGoals(seq);
+        },
+      }, "Повторить");
+      content.replaceChildren(retry);
+      toast(e.message, true);
+    }
+  }
+
+  for (const [key, label] of DIARY_TABS) {
+    const btn = el("button", {
+      type: "button", class: "diary-tab", role: "tab",
+      "aria-selected": key === activeTab ? "true" : "false",
+      "aria-controls": "diary-panel",
+      onclick: () => {
+        if (activeTab === key) return;
+        activeTab = key;
+        showTab();
+      },
+    }, label);
+    if (key === "letters") {
+      btn.append(el("span", {
+        class: "diary-unread-badge", hidden: "hidden" }, ""));
+    }
+    tabButtons[key] = btn;
+    tabBar.append(btn);
+  }
+  host.replaceChildren(
+    el("header", { class: "panel diary-head" },
+      el("h1", {}, "Дневник"),
+      el("p", { class: "muted" },
+        "Бумажный дневник героя: записи, письма, снимки и цель.")),
+    tabBar, body);
+  syncTabs();
+  refreshUnread();
+  showTab();
 }
 
 /* ---------- admin (§83-86) ---------- */

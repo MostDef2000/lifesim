@@ -146,12 +146,13 @@ def test_settings_route_registry_pins():
     # The registry comment records the honest row count (16→17 with #79)
     # and keeps the #74/#75/#76 notes intact; the stale counts are
     # rejected.
-    assert js.count("17 rows total") == 1
+    assert js.count("18 rows total") == 1
+    assert js.count("17 rows total") == 0
     assert js.count("16 rows total") == 0
     assert js.count("15 rows total") == 0
     assert js.count(
         '// "#/events" entry and #79\'s static "#/settings" entry — '
-        '17 rows total;') == 1
+        '18 rows total;') == 1
     # The #79 registry comment block is present, exactly once.
     assert js.count(
         "// #79: the Settings screen is a subordinate STATIC route — "

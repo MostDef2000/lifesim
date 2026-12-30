@@ -2,7 +2,7 @@
   "base_sha": "ec87cdbf9ef85828607cc040eaf91e94d01a01b6",
   "viewports": ["1440x900", "390x844"],
   "inventory": {
-    "nodeCount": 116,
+    "nodeCount": 120,
     "treeSha256": "7029b64e15c724d9c431fbbb089338758f7823738158738f925aca6fa1358b81",
     "createdTabs": [],
     "calls": [
@@ -17,7 +17,7 @@
     "writes": []
   },
   "appearance": {
-    "nodeCount": 159,
+    "nodeCount": 163,
     "treeSha256": "2a6e73b137006f2841f1812c9f1d44d0c2925b84e1eaf49cee1833437b272316",
     "createdTabs": [{"connected": false, "buttons": 9}, {"connected": false, "buttons": 9}],
     "calls": [

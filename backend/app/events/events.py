@@ -4,7 +4,7 @@ from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session
 
-from app.db.models import WorldEvent
+from app.db.models import WorldEvent, project_diary_event
 
 
 class EventType(Enum):
@@ -90,6 +90,10 @@ def log_event(
     )
     session.add(event)
     session.flush()
+    # #482 PR-7a: diary projection seam — the event id is assigned and the
+    # diary entry is written in the SAME transaction (rollback removes both;
+    # the projector's unique key keeps repeated projection idempotent).
+    project_diary_event(session, event)
     return event.id
 
 def get_events(session: Session, world_id: str, event_type: Optional[EventType] = None):

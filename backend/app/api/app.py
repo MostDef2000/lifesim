@@ -253,6 +253,24 @@ def create_app(
         from app.db.models import ensure_world_creature_columns
 
         ensure_world_creature_columns(session_factory.kw["bind"])
+        # #482 PR-7a: messages.is_auto_reply nullable additive column (legacy
+        # rows stay NULL = unknown provenance, no backfill).
+        from app.db.models import ensure_message_is_auto_reply_column
+
+        ensure_message_is_auto_reply_column(session_factory.kw["bind"])
+        # #482 PR-7a: bounded diary backfill at startup — at most 5000 NEW
+        # entries per startup, oldest-first, conflict-safe/retry-safe;
+        # early-exits when every source is exhausted (never unbounded).
+        try:
+            from app.db.models import backfill_diary
+
+            with session_factory() as _diary_backfill_session:
+                backfill_diary(
+                    _diary_backfill_session, settings.world.world_id)
+                _diary_backfill_session.commit()
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "diary backfill failed at startup")
         tick_task = None
         if settings.world.live_tick_enabled:
             from app.api.ticker import start_tick_driver
@@ -690,6 +708,7 @@ def create_app(
             DialogueMessage,
             DialogueSession,
             DialogueTurn,
+            DiaryEntry,
             ExternalContact,
             InteractionPermission,
             MarketOffer,
@@ -822,6 +841,11 @@ def create_app(
             # with no cascade -- remove the desires before their character.
             session.query(CharacterDesire).filter(
                 CharacterDesire.character_id.in_(cids)
+            ).delete(synchronize_session=False)
+            # #482 PR-7a: diary_entries.character_id is a NOT NULL FK child
+            # of characters — remove them before tasks/characters.
+            session.query(DiaryEntry).filter(
+                DiaryEntry.character_id.in_(cids)
             ).delete(synchronize_session=False)
             session.query(CharacterGoal).filter(
                 CharacterGoal.character_id.in_(cids)  # FK -> character_tasks
@@ -6437,6 +6461,149 @@ def create_app(
 
         return _run_command(request, session, user, char, semantic, 200, mutate)
 
+    # ---------- #482 PR-7a: paper diary (read model) ----------
+
+    @app.get("/characters/{cid}/diary")
+    def get_character_diary(
+        cid: str, kind: str | None = None, cursor: int | None = None,
+        limit: int = 30, user: User = Depends(current_user),
+        session: Session = Depends(db),
+    ):
+        """#482 PR-7a: owner-scoped paper diary feed.
+
+        Newest-first by diary entry id (cursor is exclusive id < cursor desc;
+        stable across equal timestamps and newer inserts). ``limit`` default
+        30, range 1..100; ``kind`` is validated against the closed diary kind
+        set. Title/body are rendered server-side from the authoritative
+        source rows (tasks deterministic labels, events via one batched
+        render_event_texts call, observations deterministic labels); a
+        missing/malformed source row skips that entry — nothing is invented.
+        No detail/read-state endpoints exist."""
+        from app.db.models import (
+            DIARY_EVENT_KINDS,
+            DIARY_KINDS,
+            CharacterTask,
+            DiaryEntry,
+            VisualObservation,
+            WorldEvent,
+        )
+        from app.events.labels import TASK_TYPE
+        from app.events.labels import label as code_label
+        from app.events.texts import render_event_texts
+
+        character = _owned_character(session, user, cid)
+        if limit < 1 or limit > 100:
+            raise HTTPException(
+                status_code=422, detail="limit must be between 1 and 100")
+        kind_filter = kind.strip() if isinstance(kind, str) else kind
+        if kind_filter:
+            if kind_filter not in DIARY_KINDS:
+                raise HTTPException(status_code=422, detail="invalid kind")
+        else:
+            kind_filter = None
+
+        query = session.query(DiaryEntry).filter_by(
+            world_id=character.world_id, character_id=cid)
+        if kind_filter is not None:
+            query = query.filter(DiaryEntry.kind == kind_filter)
+        if cursor is not None:
+            query = query.filter(DiaryEntry.id < cursor)
+        rows = query.order_by(DiaryEntry.id.desc()).limit(limit + 1).all()
+        has_more = len(rows) > limit
+        page = rows[:limit]
+        next_cursor = page[-1].id if has_more and page else None
+
+        task_ids = {e.source_id for e in page if e.source_type == "task"}
+        event_ids = {e.source_id for e in page if e.source_type == "event"}
+        obs_ids = {e.source_id for e in page
+                   if e.source_type == "observation"}
+        tasks = {}
+        if task_ids:
+            tasks = {
+                t.id: t for t in session.query(CharacterTask)
+                .filter(CharacterTask.id.in_(task_ids)).all()
+            }
+        events = []
+        if event_ids:
+            events = (
+                session.query(WorldEvent)
+                .filter(WorldEvent.id.in_(event_ids)).all()
+            )
+        event_map = {ev.id: ev for ev in events}
+        texts = render_event_texts(session, events) if events else {}
+        observations = {}
+        if obs_ids:
+            observations = {
+                o.id: o for o in session.query(VisualObservation)
+                .filter(VisualObservation.id.in_(obs_ids)).all()
+            }
+
+        titles = {
+            "task_completed": "Дело выполнено",
+            "task_failed": "Дело не удалось",
+            "creature_interacted": "Знакомство с Эксилой",
+            "relationship_formed": "Новые отношения",
+            "character_moved": "Перемещение",
+            "observation_saved": "Снимок сохранён",
+        }
+        target_labels = {
+            "world_object": "объект", "character": "персонаж",
+            "location": "место", "region": "район",
+        }
+        items = []
+        for entry in page:
+            title = titles.get(entry.kind)
+            if title is None:
+                continue
+            body = None
+            if entry.source_type == "task":
+                if entry.kind not in ("task_completed", "task_failed"):
+                    continue
+                task = tasks.get(entry.source_id)
+                if task is None or task.character_id != cid:
+                    continue
+                if (entry.kind == "task_completed"
+                        and task.status != "completed"):
+                    continue
+                if entry.kind == "task_failed" and task.status != "failed":
+                    continue
+                label_text = code_label(TASK_TYPE, task.task_type)
+                if not isinstance(label_text, str) or not label_text:
+                    continue
+                if entry.kind == "task_completed":
+                    body = f"Дело «{label_text}» выполнено."
+                else:
+                    body = f"Дело «{label_text}» не выполнено."
+            elif entry.source_type == "event":
+                event = event_map.get(entry.source_id)
+                if event is None or event.world_id != entry.world_id:
+                    continue
+                if DIARY_EVENT_KINDS.get(event.event_type) != entry.kind:
+                    continue
+                text = texts.get(event.id)
+                if not isinstance(text, str) or not text.strip():
+                    continue
+                body = text
+            elif entry.source_type == "observation":
+                if entry.kind != "observation_saved":
+                    continue
+                obs = observations.get(entry.source_id)
+                if (obs is None or obs.world_id != entry.world_id
+                        or obs.observer_character_id != cid):
+                    continue
+                target_label = target_labels.get(obs.target_kind)
+                if target_label is None:
+                    continue
+                body = f"Сохранён снимок: {target_label}."
+            else:
+                continue
+            items.append({
+                "id": entry.id, "kind": entry.kind,
+                "game_timestamp": entry.game_timestamp,
+                "title": title, "body": body,
+            })
+        return {"items": items, "next_cursor": next_cursor}
+
     @app.post("/messages")
     def send_message_route(
         request: Request, payload: dict = None, session: Session = Depends(db),
@@ -6474,9 +6641,16 @@ def create_app(
         mark_read: bool = False, session: Session = Depends(db),
         user: User = Depends(current_user),
     ):
-        """013 (R5): incoming letters."""
+        """013 (R5): incoming letters. #482 PR-7a additive fields:
+        unread_count (authoritative count of ALL unread incoming messages,
+        not only the newest-100 window) and per-message is_auto_reply
+        provenance (False=player-authored, True=deterministic auto-reply,
+        None=historical/unknown). The legacy ``?mark_read=true`` query is
+        DEPRECATED and kept compatible; new clients use
+        POST /messages/mark-read."""
         from app.social.messages import inbox as _inbox
         from app.social.messages import mark_read as _mr
+        from app.social.messages import unread_count as _unread
 
         char = session.query(Character).filter_by(
             user_id=user.id,
@@ -6489,11 +6663,58 @@ def create_app(
         if mark_read:
             read_count = _mr(session, state["settings"].world.world_id, char)
             session.commit()
-        return {"unread_marked": read_count, "messages": [
-            {"id": m.id, "from": m.from_character_id, "body": m.body,
-             "created_at": m.created_at, "read_at": m.read_at}
-            for m in rows
-        ]}
+        unread = _unread(session, state["settings"].world.world_id, char)
+        return {
+            "unread_marked": read_count, "unread_count": unread, "messages": [
+                {"id": m.id, "from": m.from_character_id, "body": m.body,
+                 "created_at": m.created_at, "read_at": m.read_at,
+                 "is_auto_reply": m.is_auto_reply}
+                for m in rows
+            ],
+        }
+
+    class MarkReadIn(BaseModel):
+        ids: list[int]
+
+    @app.post("/messages/mark-read")
+    def mark_read_route(
+        payload: MarkReadIn, session: Session = Depends(db),
+        user: User = Depends(current_user),
+    ):
+        """#482 PR-7a: mark ONLY the supplied incoming message ids read via
+        ONE conditional UPDATE scoped world + recipient + ids + read_at IS
+        NULL. Foreign/missing/already-read ids are silently skipped; game
+        time is authoritative; response {marked, unread_count}."""
+        from app.social.messages import (
+            mark_read_for_ids,
+        )
+        from app.social.messages import (
+            unread_count as _unread,
+        )
+
+        char = session.query(Character).filter_by(
+            user_id=user.id,
+            world_id=state["settings"].world.world_id,
+        ).first()
+        if char is None:
+            raise HTTPException(status_code=409, detail="no character")
+        raw_ids = payload.ids
+        if not raw_ids or len(raw_ids) > 100:
+            raise HTTPException(
+                status_code=422,
+                detail="ids must contain between 1 and 100 message ids",
+            )
+        if any(isinstance(i, bool) or not isinstance(i, int) or i <= 0
+               for i in raw_ids):
+            raise HTTPException(
+                status_code=422, detail="ids must be positive integers")
+        unique_ids = list(dict.fromkeys(raw_ids))
+        ts = _world_now(session)
+        marked = mark_read_for_ids(
+            session, char.world_id, char, unique_ids, ts)
+        session.commit()
+        unread = _unread(session, char.world_id, char)
+        return {"marked": marked, "unread_count": unread}
 
     @app.get("/messages/sent")
     def sent_route(

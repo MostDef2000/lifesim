@@ -47,11 +47,13 @@ def test_bootstrap_tables(tmp_path):
     # #472 PR-3A: visual_observation_renders + visual_observations: 55 -> 57.
     # #481 PR-2A: command_receipts + character_return_checkpoints: 57 -> 59.
     # #477 PR-6: world_creatures (Exila concierge cat): 59 -> 60.
+    # #482 PR-7a: diary_entries (paper diary projection): 60 -> 61.
     assert "character_wishes" in tables, "wish table must exist after #400"
     assert "visual_observation_renders" in tables
     assert "visual_observations" in tables
     assert "world_creatures" in tables, "creature table must exist after #477"
-    assert len(tables) == 60, f"Expected 60 tables, found {len(tables)}: {tables}"
+    assert "diary_entries" in tables, "diary table must exist after #482"
+    assert len(tables) == 61, f"Expected 61 tables, found {len(tables)}: {tables}"
 
     # Check basic rows
     cursor.execute("SELECT id, seed FROM worlds")
