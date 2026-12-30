@@ -5320,6 +5320,228 @@ body.m3 .map-attribution { bottom: 44px; }
   }
 }
 
+/* #478 PR-7b: meeting layer — local-chat tab, reminder card, player-card
+   actions, people filter. Scoped additive rules, inserted before the #479
+   block and the #175 connection-banner tail; no new token mirrors. */
+.chat-shell .chat-tabs {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  justify-content: center;
+  width: 100%;
+}
+.chat-shell .chat-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  border: 1px solid rgba(120, 96, 64, 0.35);
+  border-radius: 10px;
+  padding: 6px 12px;
+  min-height: 44px;
+  background: var(--w-panel);
+  color: var(--w-text);
+  cursor: pointer;
+}
+.world3d-chat-dock > .chat-tabs {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  flex: 0 0 auto;
+}
+.chat-shell .chat-tab.active {
+  background: var(--w-accent);
+  color: var(--w-warm-ink);
+  border-color: var(--w-accent);
+}
+.chat-shell .chat-tab:focus-visible,
+.chat-shell .local-chat-send:focus-visible {
+  outline: 2px solid var(--w-accent);
+  outline-offset: 2px;
+}
+.chat-shell .local-chat-panel[hidden],
+.chat-shell #chat-view[hidden] { display: none; }
+.chat-shell .local-chat-panel {
+  display: grid;
+  gap: 8px;
+  grid-column: 1;
+  width: clamp(420px, 460px, 500px);
+  max-width: 100%;
+}
+.chat-shell .local-chat-log { min-height: 120px; }
+.chat-shell .local-chat-body { margin-left: 4px; }
+.chat-shell .local-chat-send {
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 12px;
+  flex: 0 0 auto;
+}
+/* #478 review: the 3D dock must show the local-chat panel (the #479
+   `.panel:not(#chat-view)` hide rule outranks plain class selectors, so the
+   override carries the same id-level specificity) and make it fill the dock. */
+.world3d-chat-dock > .panel:not(#chat-view).local-chat-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: auto;
+  overflow: hidden;
+}
+.world3d-chat-dock > .panel:not(#chat-view).local-chat-panel[hidden] {
+  display: none;
+}
+.world3d-chat-dock .local-chat-log {
+  flex: 1 1 auto;
+  min-height: 48px;
+  max-height: none;
+  overflow-y: auto;
+  width: auto;
+}
+/* #478 review: composer input must shrink inside the bar so the 44px send
+   button stays fully inside the dock card (mobile right-edge clipping). */
+.chat-shell .chat-bar { min-width: 0; }
+.chat-shell .chat-bar > input {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+body.m3 .world3d-chat-dock {
+  bottom: calc(var(--m3-tabs-height, 60px) + var(--m3-tabs-bottom, 16px) + 12px);
+  padding-right: 12px;
+  box-sizing: border-box;
+}
+@media (max-width: 720px) {
+  .chat-shell .local-chat-panel { width: 100%; }
+  body.m3 .world3d-chat-dock {
+    bottom: calc(var(--m3-tabs-height, 60px) + var(--m3-tabs-bottom, 8px) + 12px);
+    max-height: 52vh;
+  }
+}
+body.m3 .diary-shell {
+  padding-bottom: max(
+    120px,
+    calc(var(--m3-tabs-height, 60px) + var(--m3-tabs-bottom, 16px) + 24px)
+  );
+}
+body.m3 .chat-shell:not(.world3d-chat-dock) {
+  padding-bottom: max(
+    120px,
+    calc(var(--m3-tabs-height, 60px) + var(--m3-tabs-bottom, 16px) + 24px)
+  );
+}
+.reminder-card {
+  /* #478 review: passive card floats above the bottom nav (never overlapping
+     it) and above the world panels; dismissible, no modal. */
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(var(--m3-tabs-height, 60px) + var(--m3-tabs-bottom, 16px) + 16px);
+  width: min(420px, calc(100vw - 24px));
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--w-line, rgba(120, 96, 64, 0.22));
+  border-radius: 10px;
+  background: var(--w-panel, #fff9ef);
+  color: var(--w-text, #30271f);
+  z-index: 11;
+}
+.world-shell .reminder-card {
+  bottom: calc(var(--m3-tabs-height, 106px) + 24px);
+}
+.reminder-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.reminder-card-title { font-weight: 600; }
+.reminder-card-close {
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid var(--w-line, rgba(120, 96, 64, 0.22));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.reminder-row {
+  padding: 4px 0;
+  border-top: 1px solid var(--w-line, rgba(120, 96, 64, 0.22));
+}
+@media (max-width: 720px) {
+  .reminder-card {
+    bottom: calc(var(--m3-tabs-height, 100px) + var(--m3-tabs-bottom, 8px) + 12px);
+  }
+  .world-shell .reminder-card {
+    bottom: calc(var(--m3-tabs-height, 106px) + 24px);
+  }
+}
+.place-player-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: auto;
+}
+.place-player-actions button { padding: 4px 8px; font-size: 12px; }
+.map-dynamic-marker.player-person {
+  position: absolute;
+  transform: translate(calc(-50% + var(--npc-dx, 0px)),
+    calc(-50% + var(--npc-dy, 0px)));
+  pointer-events: auto;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--m3-edge, #6e5f4e);
+  border-radius: 999px;
+  background: var(--m3-enamel, #30271f);
+  cursor: pointer;
+}
+.map-dynamic-marker.player-person .player-glyph {
+  display: block;
+  width: 8px;
+  height: 8px;
+  margin: 4px;
+  border-radius: 999px;
+  background: var(--m3-gold, #c98a2e);
+}
+.map-player-card {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 12px));
+  display: grid;
+  gap: 6px;
+  min-width: 150px;
+  padding: 8px;
+  border: 1px solid var(--w-line, rgba(120, 96, 64, 0.22));
+  border-radius: 10px;
+  background: var(--w-panel, #fff9ef);
+  color: var(--w-text, #30271f);
+  z-index: 8;
+}
+.map-player-card-title { font-weight: 600; }
+.map-player-card-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.people-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.people-shell .people-filter {
+  min-height: 44px;
+  border: 1px solid rgba(120, 96, 64, 0.35);
+  border-radius: 8px;
+  background: var(--w-panel);
+  color: var(--w-text);
+  padding: 4px 8px;
+}
 /* #479 opt-in 3D stage — existing world and MMO HUD tokens. */
 .world3d-host {
   position: absolute;

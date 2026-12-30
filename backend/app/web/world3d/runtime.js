@@ -325,7 +325,11 @@ export function mount(host, options = {}) {
       locationId: data.locationId ?? null,
       here,
       entity,
-      actionSlot: typeof ensureHooks(win).onEntityAction === "function",
+      // #478 PR-7b: the action slot additionally opens for a player-role
+      // character (meeting actions: local chat + letter) even before the
+      // app's onEntityAction hook is installed.
+      actionSlot: typeof ensureHooks(win).onEntityAction === "function"
+        || (data.kind === "character" && data.role === "player"),
     });
     emitEntitySelected(win, entity);
   }

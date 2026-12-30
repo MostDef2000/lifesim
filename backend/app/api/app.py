@@ -703,6 +703,7 @@ def create_app(
             CharacterTaskAuthority,
             CharacterTrait,
             CharacterWish,
+            ChatMessage,
             CommandReceipt,
             Crime,
             DialogueMessage,
@@ -720,6 +721,7 @@ def create_app(
             OrgLawViolation,
             Relationship,
             RelationshipEvent,
+            Reminder,
             VisualAsset,
             WorldObject,
         )
@@ -892,6 +894,14 @@ def create_app(
                 Message.from_character_id.in_(cids),
                 Message.to_character_id.in_(cids),
             )).delete(synchronize_session=False)
+            # #478 PR-7b: local chat + reminders are NOT NULL FK children of
+            # characters — delete before the character rows.
+            session.query(ChatMessage).filter(
+                ChatMessage.sender_character_id.in_(cids)
+            ).delete(synchronize_session=False)
+            session.query(Reminder).filter(
+                Reminder.character_id.in_(cids)
+            ).delete(synchronize_session=False)
             session.query(InteractionPermission).filter(or_(
                 InteractionPermission.actor_character_id.in_(cids),
                 InteractionPermission.target_character_id.in_(cids),
@@ -4319,6 +4329,10 @@ def create_app(
             "location_id": character.location_id,
             "control_mode": character.control_mode,
             "is_owner": is_owner,
+            # #478 PR-7b: additive capability marker — the client claims due
+            # reminders on entry only when the server advertises the feature
+            # (old static fixtures without this flag stay silent).
+            "reminders_enabled": True,
         }
         if is_owner:
             acc = (
@@ -6602,7 +6616,289 @@ def create_app(
                 "game_timestamp": entry.game_timestamp,
                 "title": title, "body": body,
             })
-        return {"items": items, "next_cursor": next_cursor}
+        # #478 PR-7b: additive capability marker — the client claims due
+        # reminders on entry only when the server advertises the feature.
+        return {"items": items, "next_cursor": next_cursor, "reminders_enabled": True}
+
+    # ---------- #478 PR-7b: local chat (private location channel) ----------
+
+    class LocalChatIn(BaseModel):
+        body: str | None = None
+
+    def _local_chat_location(session: Session, loc_id: int):
+        from app.db.models import Location
+
+        wid = state["settings"].world.world_id
+        loc = session.get(Location, loc_id)
+        if loc is None or loc.world_id != wid:
+            raise HTTPException(status_code=404, detail="location not found")
+        return loc
+
+    @app.get("/locations/{loc_id}/chat")
+    def get_local_chat(
+        loc_id: int, cursor: int | None = None, limit: int = 50,
+        user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        """#478 PR-7b: local chat read — private channel (never a world event,
+        never WS). Caller must be a living session-owned character standing AT
+        the location (co-location enforced server-side, 403 otherwise; a
+        foreign-world location is 404). Initial page: newest ``limit`` (default
+        50) chronological; ``cursor``: ``id > cursor`` ascending, limit 1..100
+        (422 invalid)."""
+        from app.db.models import Character, ChatMessage
+
+        character = _owned_character_by_user(session, user)
+        _local_chat_location(session, loc_id)
+        if character.location_id != loc_id:
+            raise HTTPException(status_code=403, detail="not at location")
+        if limit < 1 or limit > 100:
+            raise HTTPException(
+                status_code=422, detail="limit must be between 1 and 100")
+        cursor_value = cursor
+        if cursor_value is not None and (isinstance(cursor_value, bool) or cursor_value < 0):
+            raise HTTPException(status_code=422, detail="invalid cursor")
+        base = session.query(ChatMessage).filter_by(
+            world_id=character.world_id, location_id=loc_id)
+        if cursor_value is None:
+            rows = (
+                base.order_by(ChatMessage.id.desc()).limit(limit).all()
+            )
+            rows.reverse()
+        else:
+            rows = (
+                base.filter(ChatMessage.id > cursor_value)
+                .order_by(ChatMessage.id).limit(limit).all()
+            )
+        sender_ids = {m.sender_character_id for m in rows}
+        names = {}
+        if sender_ids:
+            names = {
+                c.id: f"{c.first_name} {c.last_name}".strip()
+                for c in session.query(Character).filter(Character.id.in_(sender_ids)).all()
+            }
+        next_cursor = rows[-1].id if rows else cursor_value
+        return {
+            "messages": [
+                {
+                    "id": m.id,
+                    "sender_character_id": m.sender_character_id,
+                    "sender_name": names.get(m.sender_character_id, m.sender_character_id),
+                    "body": m.body,
+                    "game_timestamp": m.game_timestamp,
+                }
+                for m in rows
+            ],
+            "next_cursor": next_cursor,
+        }
+
+    @app.post("/locations/{loc_id}/chat", status_code=201)
+    def post_local_chat(
+        loc_id: int, body: LocalChatIn, request: Request,
+        user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        """#478 PR-7b: local chat write. Sender is ALWAYS the session character
+        (any sender/location fields in the body are ignored); body is trimmed
+        1..2000 chars (422 empty/over). Receipt-wrapped via _run_command
+        (Idempotency-Key) — co-location is rechecked INSIDE the mutation and
+        the receipt returns the message id only. No world event / WS."""
+        from app.db.models import ChatMessage
+
+        character = _owned_character_by_user(session, user)
+        text = (body.body or "").strip()
+        if not text or len(text) > 2000:
+            raise HTTPException(
+                status_code=422, detail="body must be 1..2000 characters")
+        semantic = {"body": text}
+
+        def mutate(current):
+            _local_chat_location(session, loc_id)
+            if not current.alive or current.location_id != loc_id:
+                raise HTTPException(status_code=403, detail="not at location")
+            msg = ChatMessage(
+                world_id=current.world_id,
+                location_id=loc_id,
+                sender_character_id=current.id,
+                body=text,
+                game_timestamp=_world_now(session),
+            )
+            session.add(msg)
+            session.flush()
+            return {"message_id": msg.id}
+
+        return _run_command(request, session, user, character, semantic, 201, mutate)
+
+    # ---------- #478 PR-7b: reminders (player-written, client-claimed) ----------
+
+    class ReminderIn(BaseModel):
+        text: str | None = None
+        due_game_ts: int | None = None
+        idempotency_key: str | None = None
+
+    class ReminderDueIn(BaseModel):
+        idempotency_key: str | None = None
+
+    @app.post("/characters/{cid}/reminders", status_code=201)
+    def create_reminder(
+        cid: str, body: ReminderIn, request: Request,
+        user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        """#478 PR-7b: create a reminder for an owned character. text trimmed
+        1..2000, due_game_ts integer >= 0. Receipt-wrapped via _run_command:
+        the optional Idempotency-Key header (or legacy body idempotency_key)
+        makes a retry return the SAME reminder id with ONE row; a same-key
+        different-intent retry is COMMAND_CONFLICT (409)."""
+        from app.db.models import Reminder
+
+        character = _owned_character(session, user, cid)
+        text = (body.text or "").strip()
+        if not text or len(text) > 2000:
+            raise HTTPException(
+                status_code=422, detail="text must be 1..2000 characters")
+        due = body.due_game_ts
+        if isinstance(due, bool) or not isinstance(due, int) or due < 0:
+            raise HTTPException(
+                status_code=422, detail="due_game_ts must be an integer >= 0")
+        semantic = {
+            "text": text, "due_game_ts": due,
+            "idempotency_key": body.idempotency_key,
+        }
+
+        def mutate(current):
+            row = Reminder(
+                world_id=current.world_id, character_id=current.id,
+                text=text, due_game_ts=due,
+            )
+            session.add(row)
+            session.flush()
+            return {
+                "reminder_id": row.id, "text": row.text,
+                "due_game_ts": row.due_game_ts, "delivered_at": None,
+            }
+
+        return _run_command(request, session, user, character, semantic, 201, mutate)
+
+    @app.get("/characters/{cid}/reminders")
+    def list_reminders(
+        cid: str, user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        """#478 PR-7b: owner-scoped list — pending (due order) + up to 20 recent
+        delivered rows."""
+        from app.db.models import Reminder
+
+        character = _owned_character(session, user, cid)
+        pending = (
+            session.query(Reminder)
+            .filter_by(world_id=character.world_id, character_id=cid)
+            .filter(Reminder.delivered_at.is_(None))
+            .order_by(Reminder.due_game_ts, Reminder.id).all()
+        )
+        delivered = (
+            session.query(Reminder)
+            .filter_by(world_id=character.world_id, character_id=cid)
+            .filter(Reminder.delivered_at.is_not(None))
+            .order_by(Reminder.delivered_at.desc(), Reminder.id.desc())
+            .limit(20).all()
+        )
+
+        def dto(row):
+            return {
+                "id": row.id, "text": row.text,
+                "due_game_ts": row.due_game_ts,
+                "delivered_at": row.delivered_at,
+            }
+
+        return {
+            "pending": [dto(r) for r in pending],
+            "delivered": [dto(r) for r in delivered],
+        }
+
+    @app.delete("/characters/{cid}/reminders/{rid}")
+    def delete_reminder(
+        cid: str, rid: int,
+        user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        """#478 PR-7b: delete a PENDING reminder only; a delivered reminder is
+        409 (immutable after claim — documented decision), missing/wrong-world
+        404. Serialized in the writer transaction with a conditional DELETE
+        WHERE delivered_at IS NULL: a concurrent claim/delete race has exactly
+        one winner (delete 200 + claim empty, or claim 200 + delete 409)."""
+        from sqlalchemy import delete as sa_delete
+
+        from app.db.models import Reminder
+
+        if session.in_transaction():
+            session.rollback()
+        with command_receipts.writer_txn(session):
+            character = _owned_character(session, user, cid)
+            row = (
+                session.query(Reminder)
+                .filter_by(world_id=character.world_id, character_id=cid, id=rid)
+                .first()
+            )
+            if row is None:
+                raise HTTPException(status_code=404, detail="reminder not found")
+            if row.delivered_at is not None:
+                raise HTTPException(status_code=409, detail="reminder already delivered")
+            result = session.execute(
+                sa_delete(Reminder).where(
+                    Reminder.world_id == character.world_id,
+                    Reminder.character_id == cid,
+                    Reminder.id == rid,
+                    Reminder.delivered_at.is_(None),
+                )
+            )
+            if int(result.rowcount or 0) == 0:
+                raise HTTPException(
+                    status_code=409, detail="reminder already delivered")
+            session.commit()
+        return {"deleted": True}
+
+    @app.post("/characters/{cid}/reminders/due")
+    def claim_due_reminders(
+        cid: str, request: Request, body: ReminderDueIn | None = None,
+        user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        """#478 PR-7b: atomic claim of all undelivered reminders with
+        due_game_ts <= current game timestamp (equality counts due). Runs in
+        the serialized writer transaction of the command receipt
+        (Idempotency-Key REQUIRED — 422 when absent): concurrent claims are
+        serialized (the second claim sees the delivered rows and returns an
+        empty/next set), a same-key replay returns the SAME claimed set with
+        no double claim. Game time only: admin pause freezes game timestamp so
+        nothing becomes due; no /world mutation, no diary projection, no ticker
+        changes, no wall-clock."""
+        character = _owned_character(session, user, cid)
+        payload = body.model_dump() if body is not None else {}
+        key = _command_key(request, payload)
+        if key is None:
+            raise HTTPException(
+                status_code=422, detail="idempotency_key_required")
+
+        def mutate(current):
+            from app.db.models import Reminder
+
+            now = _world_now(session)
+            rows = (
+                session.query(Reminder)
+                .filter(
+                    Reminder.world_id == current.world_id,
+                    Reminder.character_id == current.id,
+                    Reminder.delivered_at.is_(None),
+                    Reminder.due_game_ts <= now,
+                )
+                .order_by(Reminder.due_game_ts, Reminder.id).all()
+            )
+            claimed = []
+            for row in rows:
+                row.delivered_at = now
+                claimed.append({
+                    "id": row.id, "text": row.text,
+                    "due_game_ts": row.due_game_ts,
+                })
+            session.flush()
+            return {"claimed": claimed, "game_timestamp": now}
+
+        return _run_command(request, session, user, character, payload, 200, mutate)
 
     @app.post("/messages")
     def send_message_route(

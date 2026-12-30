@@ -1135,6 +1135,43 @@ class DiaryEntry(Base):
     )
 
 
+# #478 PR-7b: local chat at a location — a private channel (no world event,
+# no WS broadcast; only GET/POST /locations/{id}/chat). Additive only:
+# create_all creates the table, SchemaMeta stays 0.15.0.
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    world_id = Column(String, ForeignKey("worlds.id"), nullable=False)
+    location_id = Column(Integer, ForeignKey("locations.id"), nullable=False)
+    sender_character_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    body = Column(Text, nullable=False)
+    game_timestamp = Column(Integer, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+    __table_args__ = (
+        Index("ix_chat_messages_world_location_id", "world_id", "location_id", "id"),
+    )
+
+
+# #478 PR-7b: player-written reminders claimed by the client on entry.
+# delivered_at is the game timestamp of the atomic claim (NULL = pending).
+# Additive only: create_all creates the table, SchemaMeta stays 0.15.0.
+class Reminder(Base):
+    __tablename__ = "reminders"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    world_id = Column(String, ForeignKey("worlds.id"), nullable=False)
+    character_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    text = Column(Text, nullable=False)
+    due_game_ts = Column(Integer, nullable=False)
+    delivered_at = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+    __table_args__ = (
+        Index(
+            "ix_reminders_due",
+            "world_id", "character_id", "delivered_at", "due_game_ts", "id",
+        ),
+    )
+
+
 def create_engine_factory(settings: Settings):
     engine = create_engine(
         f"sqlite:///{settings.persistence.db_path}",

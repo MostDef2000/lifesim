@@ -408,6 +408,40 @@ function syncWorld3d() {
   fetchWorld3dObjects(session, cache);
 }
 
+/* #478 PR-7b: 3D entity-card meeting actions for a player-role entity.
+   The runtime exposes the card action slot (data-entity-action) and emits
+   world3dHooks.onEntitySelected / onEntityAction; app fills the slot and
+   wires the two actions (local chat tab / letter composer). */
+function installMeetingWorld3dHooks() {
+  if (typeof window === "undefined") return;
+  const hooks = window.world3dHooks || (window.world3dHooks = {});
+  hooks.onEntitySelected = (entity) => {
+    if (!entity || entity.kind !== "character" || entity.role !== "player") return;
+    const slot = document.querySelector(".world3d-card-slot");
+    if (!slot) return;
+    const here = entity.here === true;
+    const talk = el("button", {
+      type: "button", class: "world3d-card-btn player-talk-btn",
+      "data-entity-action": "talk",
+    }, "Поговорить");
+    const letter = el("button", {
+      type: "button", class: "world3d-card-btn player-letter-btn",
+      "data-entity-action": "letter",
+    }, "Написать письмо");
+    if (!here) talk.disabled = true;
+    slot.replaceChildren(talk, letter);
+    hooks.onEntityAction = (ent, action) => {
+      if (!ent || String(ent.id) !== String(entity.id)) return;
+      if (action === "talk") {
+        if (!here) { toast("Игрок в другом месте"); return; }
+        openLocalChatAt(ent.locationId);
+      } else if (action === "letter") {
+        openLetterComposer({ id: ent.id, name: ent.name });
+      }
+    };
+  };
+}
+
 async function mountWorld3d(host) {
   const session = { host };
   world3d = session;
@@ -424,6 +458,7 @@ async function mountWorld3d(host) {
   try {
     const { mount } = await import("./world3d/runtime.js");
     if (!current()) return;
+    installMeetingWorld3dHooks();
     session.runtime = mount(host, {
       onFailure: fallback,
       isLensOpen: () => lensState.open,
@@ -538,6 +573,18 @@ function resetGameUiContext() {
   }
   chatRuntime = null;
   chatPendingPresence = null;
+  // #478 PR-7b: meeting UI state dies with the session — local chat channel,
+  // tab selection, pending letter target, reminder entry/card, player card.
+  chatTab = "dialogue";
+  localChatReset();
+  chatDialoguePanel = null;
+  chatLocalPanel = null;
+  chatTabButtons = null;
+  chatLocName = "";
+  diaryComposeTarget = null;
+  mapPlayerSelId = null;
+  peopleFilterState = "all";
+  resetReminderEntry();
   S.mapFocusManual = false;
   S.mapFocusAnchor = null;
   // #304: the action-lifecycle adapter dies with the session — the
@@ -3941,6 +3988,7 @@ async function viewWorld() {
     }
     gameUiContext.viewLocationId = null;
     renderWorld(locs, tasksData);
+    maybeClaimReminders(me.reminders_enabled === true, ".world-shell");
     // #311: start (identity-reconciled, idempotent — NO transport restart on
     // returning to World) + attach the world view's feed listener. The World
     // view also fires the ONE-TIME session bootstrap poll (place/chat
@@ -4155,6 +4203,67 @@ function mapNpcMarkers(visibleLocs, cardW, cardH) {
     });
   }
   return markers;
+}
+
+/* #478 PR-7b: DOM map markers for OTHER players (kind === "player") — a
+   click opens the small player-action card in the same map anchors layer. */
+function mapPlayerMarkers(visibleLocs, cardW, cardH) {
+  const markers = [];
+  if (!S.character) return markers;
+  for (const loc of visibleLocs) {
+    const players = (loc.occupants || []).filter((o) => o && o.kind === "player"
+      && String(o.id) !== String(S.character.id));
+    if (!players.length) continue;
+    const pos = worldToScreen(locationToWorld(loc), cardW, cardH);
+    players.forEach((pl, index) => {
+      const angle = ((index + 3) * 137.5) * Math.PI / 180;
+      const radius = 12 + Math.floor(index / 6) * 5;
+      const dx = Math.round(Math.cos(angle) * radius);
+      const dy = Math.round(Math.sin(angle) * radius);
+      markers.push(el("button", {
+        type: "button",
+        class: "map-dynamic-marker player-person",
+        style: `left:${pos.x}%; top:${pos.y}%; --npc-dx:${dx}px; --npc-dy:${dy}px`,
+        "data-character-id": String(pl.id),
+        "data-location-id": String(loc.id),
+        title: `${pl.name} · ${loc.name}`,
+        "aria-label": `${pl.name || "Игрок"} — игрок`,
+        onclick: () => { mapPlayerSelId = String(pl.id); rerenderLivingMap(); },
+      }, el("span", { class: "player-glyph", "aria-hidden": "true" })));
+    });
+  }
+  return markers;
+}
+
+function mapPlayerCardNode(visibleLocs, cardW, cardH) {
+  if (mapPlayerSelId == null || !S.character) return null;
+  let found = null;
+  for (const loc of visibleLocs) {
+    for (const o of (loc.occupants || [])) {
+      if (o && o.kind === "player" && String(o.id) === mapPlayerSelId
+        && String(o.id) !== String(S.character.id)) {
+        found = { loc, occ: o };
+      }
+    }
+  }
+  if (!found) { mapPlayerSelId = null; return null; }
+  const pos = worldToScreen(locationToWorld(found.loc), cardW, cardH);
+  const sameHere = String(found.loc.id) === String(S.character.location_id);
+  return el("div", {
+    class: "map-player-card", id: "map-player-card", role: "group",
+    "aria-label": `${found.occ.name || "Игрок"} — карточка игрока`,
+    style: `left:${pos.x}%; top:${pos.y}%`,
+  },
+    el("div", { class: "map-player-card-title" }, found.occ.name || `#${found.occ.id}`),
+    sameHere
+      ? el("div", { class: "map-player-card-actions" },
+          el("button", { type: "button", class: "place-cta player-talk-btn",
+            onclick: () => openLocalChatAt(found.loc.id) }, "Поговорить"),
+          el("button", { type: "button", class: "place-cta player-letter-btn",
+            onclick: () => openLetterComposer(found.occ) }, "Написать письмо"),
+          el("button", { type: "button", class: "place-cta",
+            onclick: () => { mapPlayerSelId = null; rerenderLivingMap(); } }, "Закрыть"))
+      : el("div", { class: "muted" }, "Игрок в другом месте"));
 }
 
 function mapEventMarkers(visibleLocs, cardW, cardH) {
@@ -4467,7 +4576,9 @@ function buildLivingMap(locs, cardW, cardH) {
         el("span", { class: "map-label" }, String(g.children.length)));
     });
 
-  const dynamicMarkers = [...mapNpcMarkers(visibleLocs, cardW, cardH), ...mapEventMarkers(visibleLocs, cardW, cardH)];
+  const playerMarkers = mapPlayerMarkers(visibleLocs, cardW, cardH);
+  const dynamicMarkers = [...mapNpcMarkers(visibleLocs, cardW, cardH),
+    ...playerMarkers, ...mapEventMarkers(visibleLocs, cardW, cardH)];
   const markerCount = houseSpans.length + locationAnchors.length + groupSymbols.length
     + dynamicMarkers.length + (mapHasCoords(currentLoc) ? 1 : 0);
   const nightLightLimit = S.mapQuality === "low-mobile" ? 8 : 24;
@@ -4513,6 +4624,7 @@ function buildLivingMap(locs, cardW, cardH) {
         ...groupSymbols,
         ...locationAnchors,
         ...dynamicMarkers,
+        mapPlayerCardNode(visibleLocs, cardW, cardH),
         currentLoc && mapHasCoords(currentLoc) ? el("span", {
           class: "anchor player",
           id: "player-marker",
@@ -5673,6 +5785,7 @@ function renderWorld(locs, tasksData) {
   // poll publication path carries the same rule (pollEvents).
   if (observedPlayerLocId !== null && observedPlayerLocId !== ch.location_id) {
     discardSceneEntry(observedPlayerLocId);
+    localChatOnMove();  // #478 PR-7b: movement clears the local chat channel
   }
   observedPlayerLocId = ch.location_id;
 
@@ -7302,6 +7415,23 @@ function placeDialogueNpcs(locId, occupants) {
   return occupants.filter((o) => "npc" === o.kind);
 }
 
+/* #478 PR-7b: player-card actions for a co-located OTHER player — local
+   chat tab («Поговорить», never NPC dialogue selection) and the diary
+   letter composer («Написать письмо», preselected recipient). Excludes the
+   caller and remote places; kept outside the renderPlace body (m238 pins). */
+function placePlayerActions(o, locId) {
+  if (!o || o.kind !== "player") return null;
+  if (!S.character || String(o.id) === String(S.character.id)) return null;
+  if (String(locId) !== String(S.character.location_id)) return null;
+  return el("span", { class: "place-player-actions" },
+    el("button", { type: "button", class: "place-cta player-talk-btn",
+      "aria-label": `Поговорить с ${o.name || "игроком"}`,
+      onclick: () => openLocalChatAt(locId) }, "Поговорить"),
+    el("button", { type: "button", class: "place-cta player-letter-btn",
+      "aria-label": `Написать письмо: ${o.name || "игрок"}`,
+      onclick: () => openLetterComposer(o) }, "Написать письмо"));
+}
+
 /* #477 PR-6: Exila at a place — present means the creature row names this
    location and is not away on the boat. */
 function placeExilaAt(locId) {
@@ -7613,7 +7743,8 @@ function renderPlace(locId, place, locs, tasksData) {
         ? el("div", { class: "place-roster" },
             ...occupants.map((o) => el("div", { class: "place-roster-row" },
               el("span", {}, o.name || `#${o.id}`),
-              el("span", { class: "muted" }, o.kind || ""))))
+              el("span", { class: "muted" }, o.kind || ""),
+              placePlayerActions(o, locId))))
         : el("p", { class: "muted" }, "Сейчас здесь никого нет."),
       ...placeExilaRosterRow(locId),
       eventsPanel));
@@ -8314,6 +8445,7 @@ async function pollEvents() {
     // the player at a DIFFERENT location drops it (same rule as renderWorld).
     if (observedPlayerLocId !== null && observedPlayerLocId !== character.location_id) {
       discardSceneEntry(observedPlayerLocId);
+      localChatOnMove();  // #478 PR-7b: movement clears the local chat channel
     }
     observedPlayerLocId = character.location_id;
     // F1: LOD focus follows the authoritative player location on every poll
@@ -10286,6 +10418,411 @@ function thoughtsRender() {
 let chatRuntime = null;
 let chatPendingPresence = null;
 
+/* #478 PR-7b: meeting layer — local location chat tab, reminder entry claim,
+   player-card actions. All module-level state (never S / gameUiContext):
+   the local chat channel is completely isolated from the NPC dialogue state
+   (its own draft, messages, poll timer and stale-response guards). */
+let chatTab = "dialogue";
+let chatDialoguePanel = null;
+let chatLocalPanel = null;
+let chatTabButtons = null;
+let chatLocName = "";
+const localChatState = {
+  locId: null, locName: "", messages: [], nextCursor: null, draft: "",
+  pollTimer: null, reqSeq: 0, denied: false, error: "", sentBusy: false, seq: 0,
+};
+const localChatDom = { log: null, status: null, input: null, sendBtn: null };
+let reminderEntry = {
+  epoch: null, userRef: null, charId: null, key: null,
+  claimed: false, dismissed: new Set(), pendingDisplay: [],
+};
+let reminderEntrySeq = 0;
+let reminderCardNode = null;
+let diaryComposeTarget = null;
+let mapPlayerSelId = null;
+let peopleFilterState = "all";
+
+function localChatStopPoll() {
+  if (localChatState.pollTimer != null) {
+    clearInterval(localChatState.pollTimer);
+    localChatState.pollTimer = null;
+  }
+}
+
+function localChatClearChannel() {
+  localChatStopPoll();
+  localChatState.messages = [];
+  localChatState.nextCursor = null;
+  localChatState.denied = false;
+  localChatState.error = "";
+  localChatState.reqSeq += 1;
+}
+
+function localChatReset() {
+  localChatClearChannel();
+  localChatState.locId = null;
+  localChatState.locName = "";
+  localChatState.draft = "";
+  localChatState.sentBusy = false;
+}
+
+function localChatOnMove() {
+  localChatReset();
+  if (localChatDom.log) localChatRenderMessages();
+  if (localChatDom.status) {
+    localChatDom.status.textContent = "Вы переместились — чат места очищен.";
+  }
+  const field = localChatDom.input;
+  if (field && field.value) field.value = "";
+}
+
+function localChatGuard(ctx) {
+  return !!(S.user && ctx.userRef === S.user
+    && S.character && String(S.character.id) === String(ctx.charId)
+    && String(S.character.location_id) === String(ctx.locId)
+    && navEpoch === ctx.epoch);
+}
+
+/* #478 review: distinguish a pure navigation (navEpoch changed while the
+   same session/character stayed at the same location — stale response is
+   silently discarded and the draft preserved) from an actual movement
+   (character.location_id changed → clear the channel + «Вы переместились»). */
+function localChatHandleStaleContext(ctx) {
+  if (localChatGuard(ctx)) return false;
+  const sameSession = !!(S.user && S.user === ctx.userRef && S.character
+    && String(S.character.id) === String(ctx.charId));
+  if (sameSession && String(S.character.location_id) !== String(ctx.locId)) {
+    localChatOnMove();
+    return true;
+  }
+  if (sameSession && navEpoch !== ctx.epoch) return true;  // navigation only
+  return true;
+}
+
+function localChatPanelMounted() {
+  return !!(localChatDom.log && localChatDom.log.isConnected);
+}
+
+function localChatRenderMessages() {
+  const log = localChatDom.log;
+  if (!log) return;
+  const selfId = S.character ? String(S.character.id) : "";
+  const nodes = localChatState.messages.map((msg) => {
+    const mine = String(msg.sender_character_id) === selfId;
+    return el("div", {
+      class: `chatmsg local-chat-msg${mine ? " mine" : ""}`,
+      "data-message-id": String(msg.id),
+    },
+      el("span", { class: "who" },
+        mine ? "Вы" : (msg.sender_name || msg.sender_character_id || "—")),
+      el("span", { class: "local-chat-body" }, msg.body || ""),
+      el("span", { class: "muted local-chat-when" },
+        " " + dayTime(msg.game_timestamp || 0)));
+  });
+  log.replaceChildren(...nodes);
+}
+
+async function localChatFetch(ctx, initial) {
+  const seq = ++localChatState.reqSeq;
+  const locId = ctx.locId;
+  const query = (!initial && localChatState.nextCursor != null)
+    ? `?cursor=${localChatState.nextCursor}&limit=100` : "?limit=50";
+  try {
+    const data = await api(`/locations/${locId}/chat${query}`);
+    if (seq !== localChatState.reqSeq) return;
+    if (localChatHandleStaleContext(ctx)) return;
+    if (!localChatPanelMounted()) return;
+    const messages = Array.isArray(data && data.messages) ? data.messages : [];
+    const known = new Set(localChatState.messages.map((m) => String(m.id)));
+    for (const msg of messages) {
+      if (msg && msg.id != null && !known.has(String(msg.id))) {
+        localChatState.messages.push(msg);
+        known.add(String(msg.id));
+      }
+    }
+    localChatState.messages.sort((a, b) => Number(a.id) - Number(b.id));
+    if (data && data.next_cursor != null) localChatState.nextCursor = data.next_cursor;
+    localChatState.denied = false;
+    localChatState.error = "";
+    if (localChatDom.status) {
+      localChatDom.status.textContent = localChatState.messages.length
+        ? "" : "В чате места пока нет сообщений.";
+    }
+    localChatRenderMessages();
+    if (localChatDom.log) localChatDom.log.scrollTop = localChatDom.log.scrollHeight;
+  } catch (e) {
+    if (seq !== localChatState.reqSeq) return;
+    if (localChatHandleStaleContext(ctx)) return;
+    if (e && (e.status === 403 || e.status === 404)) {
+      localChatClearChannel();
+      localChatState.denied = true;
+      if (localChatDom.log) localChatRenderMessages();
+      if (localChatDom.status) {
+        localChatDom.status.textContent = "Чат места недоступен — вы не здесь.";
+      }
+      return;
+    }
+    if (localChatPanelMounted() && localChatDom.status) {
+      localChatDom.status.textContent = "Чат места недоступен — проверьте связь.";
+    }
+  }
+}
+
+function localChatOpen() {
+  if (!S.user || !S.character) return;
+  const locId = S.character.location_id;
+  if (locId == null) return;
+  const ctx = { epoch: navEpoch, userRef: S.user, charId: S.character.id, locId };
+  if (String(localChatState.locId) !== String(locId)) {
+    localChatClearChannel();
+    localChatState.locId = locId;
+    localChatState.locName = chatLocName || "";
+    localChatState.draft = "";
+    const field = localChatDom.input;
+    if (field) field.value = "";
+  }
+  localChatStopPoll();
+  if (localChatDom.status) localChatDom.status.textContent = "Загрузка чата места…";
+  const tick = () => {
+    if (chatTab !== "local" || !localChatPanelMounted()) return;
+    if (!localChatGuard(ctx)) { localChatOnMove(); return; }
+    localChatFetch(ctx, false);
+  };
+  localChatState.pollTimer = setInterval(tick, 5000);
+  localChatFetch(ctx, true);
+}
+
+function localChatClose() {
+  localChatStopPoll();
+  localChatState.reqSeq += 1;
+}
+
+async function localChatSend() {
+  if (localChatState.sentBusy || !S.user || !S.character) return;
+  const field = localChatDom.input;
+  if (!field) return;
+  const text = String(field.value || "").trim();
+  if (!text) return;
+  const locId = S.character.location_id;
+  if (locId == null || String(localChatState.locId) !== String(locId)) return;
+  const ctx = { epoch: navEpoch, userRef: S.user, charId: S.character.id, locId };
+  if (!localChatGuard(ctx)) return;
+  localChatState.sentBusy = true;
+  localChatState.seq += 1;
+  const key = `local-chat-${S.character.id}-${locId}-${Date.now()}-${localChatState.seq}`;
+  try {
+    await api(`/locations/${locId}/chat`, {
+      method: "POST",
+      body: { body: text, idempotency_key: key },
+    });
+    if (localChatHandleStaleContext(ctx)) return;
+    if (String(field.value || "").trim() === text) {
+      field.value = "";
+      localChatState.draft = "";
+    }
+    await localChatFetch(ctx, false);
+  } catch (e) {
+    if (localChatHandleStaleContext(ctx)) return;
+    if (e && (e.status === 403 || e.status === 404)) {
+      localChatClearChannel();
+      localChatState.denied = true;
+      if (localChatDom.log) localChatRenderMessages();
+      if (localChatDom.status) {
+        localChatDom.status.textContent = "Чат места недоступен — вы не здесь.";
+      }
+      return;
+    }
+    if (localChatDom.status) {
+      localChatDom.status.textContent = "Не удалось отправить в чат места.";
+    }
+  } finally {
+    localChatState.sentBusy = false;
+  }
+}
+
+function buildLocalChatPanel(locName) {
+  const log = el("div", { class: "chatlog local-chat-log", id: "local-chat-log" });
+  const status = el("div", {
+    class: "muted local-chat-status", id: "local-chat-status", role: "status" });
+  const field = el("input", {
+    id: "local-chat-input", "aria-label": "Сообщение в чат места",
+    placeholder: "Написать в чат места…" });
+  field.value = localChatState.draft || "";
+  field.addEventListener("input", () => { localChatState.draft = field.value; });
+  field.addEventListener("keydown", (ev) => { if (ev.key === "Enter") localChatSend(); });
+  const sendBtn = el("button", {
+    type: "button", class: "primary local-chat-send", id: "local-chat-send",
+    "aria-label": "Отправить в чат места", onclick: () => localChatSend(),
+  }, "Отправить");
+  localChatDom.log = log;
+  localChatDom.status = status;
+  localChatDom.input = field;
+  localChatDom.sendBtn = sendBtn;
+  const panel = el("div", {
+    class: "panel local-chat-panel", id: "local-chat-panel",
+    "aria-label": "Чат места" },
+    el("h2", {}, "Чат места"),
+    el("div", { class: "muted local-chat-place", id: "local-chat-place" },
+      (locName || chatLocName) ? String(locName || chatLocName) : ""),
+    log, status,
+    el("div", { class: "chat-bar" }, field, sendBtn));
+  chatLocalPanel = panel;
+  localChatRenderMessages();
+  return panel;
+}
+
+function buildChatTabBar() {
+  const d = el("button", {
+    type: "button", class: "chat-tab active", id: "chat-tab-dialogue", role: "tab",
+    "aria-selected": chatTab === "dialogue" ? "true" : "false",
+  }, "Диалог");
+  const l = el("button", {
+    type: "button", class: chatTab === "local" ? "chat-tab active" : "chat-tab",
+    id: "chat-tab-local", role: "tab",
+    "aria-selected": chatTab === "local" ? "true" : "false",
+  }, "Локация");
+  d.onclick = () => setChatTab("dialogue");
+  l.onclick = () => setChatTab("local");
+  chatTabButtons = { dialogue: d, local: l };
+  return el("nav", { class: "chat-tabs", role: "tablist", "aria-label": "Чат" }, d, l);
+}
+
+function setChatTab(tab) {
+  chatTab = tab === "local" ? "local" : "dialogue";
+  if (chatDialoguePanel) chatDialoguePanel.hidden = chatTab === "local";
+  if (chatLocalPanel) chatLocalPanel.hidden = chatTab !== "local";
+  if (chatTabButtons) {
+    const on = chatTab === "dialogue" ? chatTabButtons.dialogue : chatTabButtons.local;
+    const off = chatTab === "dialogue" ? chatTabButtons.local : chatTabButtons.dialogue;
+    on.className = "chat-tab active";
+    on.setAttribute("aria-selected", "true");
+    off.className = "chat-tab";
+    off.setAttribute("aria-selected", "false");
+  }
+  if (chatTab === "local") localChatOpen(); else localChatClose();
+}
+
+function openLocalChatAt(locId) {
+  chatTab = "local";
+  const locs = Array.isArray(S.mapLocations) ? S.mapLocations : [];
+  const loc = locs.find((l) => String(l.id) === String(locId));
+  chatLocName = loc && loc.name ? loc.name : "";
+  const already = location.hash === "#/chat";
+  location.hash = "#/chat";
+  if (already && document.getElementById("chat-tab-local")) setChatTab("local");
+}
+
+function openLetterComposer(target) {
+  if (!target || target.id == null) return;
+  diaryComposeTarget = { id: String(target.id), name: target.name || String(target.id) };
+  const already = location.hash === "#/diary";
+  location.hash = "#/diary";
+  if (already) viewDiary();
+}
+
+function resetReminderEntry() {
+  reminderEntry = {
+    epoch: null, userRef: null, charId: null, key: null,
+    claimed: false, dismissed: new Set(), pendingDisplay: [],
+  };
+  if (reminderCardNode) { reminderCardNode.remove(); reminderCardNode = null; }
+}
+
+/* #478 review: a claim response that arrives after the navigation epoch
+   changed still owns its claimed rows (server already marked them delivered).
+   Queue them for the next mount/entry — exactly-once display, cleared only
+   after the card was actually shown in a live shell. */
+function queueReminderItems(items) {
+  if (!Array.isArray(items)) return;
+  const known = new Set(reminderEntry.pendingDisplay.map((r) => String(r.id)));
+  for (const item of items) {
+    if (!item || item.id == null) continue;
+    const key = String(item.id);
+    if (reminderEntry.dismissed.has(key) || known.has(key)) continue;
+    reminderEntry.pendingDisplay.push(item);
+    known.add(key);
+  }
+}
+
+function flushReminderDisplay(shellSelector) {
+  if (!reminderEntry.pendingDisplay.length) return false;
+  const shell = document.querySelector(shellSelector);
+  if (!shell) return false;
+  const fresh = reminderEntry.pendingDisplay.filter((r) => r && r.id != null
+    && !reminderEntry.dismissed.has(String(r.id)));
+  reminderEntry.pendingDisplay = [];
+  if (!fresh.length) return false;
+  showReminderCard(fresh, shellSelector);
+  return true;
+}
+
+function showReminderCard(items, shellSelector) {
+  const shell = document.querySelector(shellSelector);
+  if (!shell || !Array.isArray(items) || !items.length) return;
+  if (reminderCardNode && reminderCardNode.isConnected) reminderCardNode.remove();
+  const card = el("section", {
+    class: "reminder-card panel", id: "reminder-card", role: "status",
+    "aria-label": "Напоминания" },
+    el("div", { class: "reminder-card-head" },
+      el("span", { class: "reminder-card-title" }, "Напоминания"),
+      el("button", { type: "button", class: "reminder-card-close",
+        "aria-label": "Скрыть напоминания", onclick: () => {
+          for (const item of items) reminderEntry.dismissed.add(String(item.id));
+          card.remove();
+          reminderCardNode = null;
+        } }, "×")),
+    ...items.map((item) => el("div", {
+      class: "reminder-row", "data-reminder-id": String(item.id),
+    }, item.text || "")));
+  shell.insertBefore(card, shell.firstChild);
+  reminderCardNode = card;
+}
+
+async function maybeClaimReminders(enabled, shellSelector) {
+  if (!S.user || !S.character) return;
+  const epoch = navEpoch;
+  const userRef = S.user;
+  const charId = S.character.id;
+  if (reminderEntry.userRef !== userRef || reminderEntry.charId !== charId) {
+    resetReminderEntry();  // a new session never inherits pending/dismissed rows
+    reminderEntry.userRef = userRef;
+    reminderEntry.charId = charId;
+  }
+  if (reminderEntry.epoch !== epoch) {
+    reminderEntry.epoch = epoch;
+    reminderEntry.key = `rem-${charId}-${Date.now()}-${++reminderEntrySeq}`;
+    reminderEntry.claimed = false;
+  }
+  // stale claimed rows from a previous entry are displayed BEFORE any new claim
+  flushReminderDisplay(shellSelector);
+  if (enabled !== true) return;
+  if (reminderEntry.claimed) return;
+  reminderEntry.claimed = true;
+  const key = reminderEntry.key;
+  const guard = () => epoch === navEpoch && S.user === userRef
+    && S.character && S.character.id === charId;
+  try {
+    const data = await api(`/characters/${charId}/reminders/due`, {
+      method: "POST", body: { idempotency_key: key },
+    });
+    const claimed = Array.isArray(data && data.claimed) ? data.claimed : [];
+    if (!guard()) {
+      // A stale navigation response still owns its claimed rows: keep them
+      // for the next mount/entry (exactly-once display). A session change
+      // (different user/character) drops them instead of leaking.
+      if (S.user === userRef && S.character
+        && S.character.id === charId) {
+        queueReminderItems(claimed);
+      }
+      return;
+    }
+    queueReminderItems(claimed);
+    flushReminderDisplay(shellSelector);
+  } catch (e) {
+    if (guard()) reminderEntry.claimed = false;
+  }
+}
+
 /* #305: the NPC roster of ONE location record — the kind-based slice of
    its occupants, mapped to ids. Shared by the chat entry load, the poll
    hook and the send revalidation (a distinct spelling from the renderPlace
@@ -11012,9 +11549,8 @@ function renderChat(session, locName) {
       el("a", { href: ctxBackHash(), "aria-label": "Назад" }, "←"),
       el("span", { class: "ctx-title" }, "Диалог"),
       topbar("#/chat"));
-  const chatShell = el("div", { class: "grid chat-shell" },
-      el("div", { class: "chat-backdrop" }),
-      el("div", { class: "panel", id: "chat-view" },
+  chatLocName = locName || "";
+  const dialoguePanel = el("div", { class: "panel", id: "chat-view" },
         el("h2", {}, "Диалог"),
         // #311: the quiet live-events indicator — empty on render, filled by
         // the chat listener on a LIVE event; never touches the composer.
@@ -11050,10 +11586,21 @@ function renderChat(session, locName) {
         status,
         sugg,
         partnerBtn,
-        el("div", { class: "chat-bar" }, input, sendBtn)),
+        el("div", { class: "chat-bar" }, input, sendBtn));
+  // #478 PR-7b: the local-chat tab lives in the SAME shell beside the NPC
+  // dialogue panel (isolated state; no NPC selection involved).
+  const localPanel = buildLocalChatPanel(locName);
+  const tabBar = buildChatTabBar();
+  chatDialoguePanel = dialoguePanel;
+  dialoguePanel.hidden = chatTab === "local";
+  localPanel.hidden = chatTab !== "local";
+  const chatShell = el("div", { class: "grid chat-shell" },
+      el("div", { class: "chat-backdrop" }),
+      tabBar, dialoguePanel, localPanel,
       el("div", { class: "panel" }, el("h2", {}, "Подсказки"),
         el("div", { class: "muted" },
           "Подсказки заполняют поле ввода, свободный текст — основной")));
+  if (chatTab === "local") localChatOpen(); else localChatClose();
   if (world3d?.host) {
     // #479 PR-4C: the conversation overlay docks over the persistent 3D
     // scene; camera unchanged (setView("conversation") is camera-neutral).
@@ -13959,8 +14506,11 @@ async function viewPeople() {
       S.character = { ...S.character, ...me };
     }
     const cid = S.character.id;
-    const rels = await api(`/characters/${cid}/relationships`);
-    renderPeople(cid, rels);
+    const [rels, locs] = await Promise.all([
+      api(`/characters/${cid}/relationships`),
+      api("/locations").catch(() => []),
+    ]);
+    renderPeople(cid, rels, locs);
   } catch (e) {
     // #93: transient failure — explicit retry instead of a dead «Загрузка…».
     loadRetryNode(loading, () => viewPeople());
@@ -13968,13 +14518,37 @@ async function viewPeople() {
   }
 }
 
-function renderPeople(cid, rels) {
-  // Names: the relationships response already carries other_name (joined
-  // from Character rows server-side). The contacts endpoint is the EXTERNAL
-  // services roster, not island people — no second name source to merge.
-  const people = rels.map((r) => ({
-    id: r.other_id, name: r.other_name || r.other_id, rel: r,
-  }));
+function renderPeople(cid, rels, locs) {
+  // #478 PR-7b: merge occupants with relationships by character id (no new
+  // catalog API). A player without a relationship row stays neutral — no
+  // fabricated affection; kind drives the filter (player vs resident).
+  const selfId = String(cid);
+  const byId = new Map();
+  for (const r of (Array.isArray(rels) ? rels : [])) {
+    if (!r || r.other_id == null || String(r.other_id) === selfId) continue;
+    byId.set(String(r.other_id), {
+      id: String(r.other_id), name: r.other_name || String(r.other_id),
+      rel: r, kind: "resident", locId: null,
+    });
+  }
+  for (const loc of (Array.isArray(locs) ? locs : [])) {
+    for (const o of ((loc && Array.isArray(loc.occupants)) ? loc.occupants : [])) {
+      if (!o || o.id == null || String(o.id) === selfId) continue;
+      const key = String(o.id);
+      const kind = o.kind === "player" ? "player" : "resident";
+      const existing = byId.get(key);
+      if (existing) {
+        existing.kind = kind;
+        existing.locId = loc.id;
+        if (o.name && !existing.name) existing.name = o.name;
+      } else {
+        byId.set(key, {
+          id: key, name: o.name || key, rel: null, kind, locId: loc.id,
+        });
+      }
+    }
+  }
+  const people = [...byId.values()];
   if (!people.length) {
     app.replaceChildren(topbar("#/people"),
       el("div", { class: "grid people-shell" },
@@ -13983,9 +14557,15 @@ function renderPeople(cid, rels) {
           el("a", { href: "#/world" }, "К карте острова"))));
     return;
   }
-  // Selection persists across re-entries; default to the first person.
-  if (!people.some((p) => p.id === S.peopleSelId)) {
-    S.peopleSelId = people[0].id;
+  const filterMatch = (p) => {
+    if (peopleFilterState === "players") return p.kind === "player";
+    if (peopleFilterState === "residents") return p.kind === "resident";
+    return true;  // all / everyone — игроки и жители
+  };
+  const filtered = people.filter(filterMatch);
+  // Selection persists across re-entries; default to the first visible person.
+  if (!filtered.some((p) => p.id === S.peopleSelId)) {
+    S.peopleSelId = filtered.length ? filtered[0].id : null;
   }
 
   const heroName = el("div", { class: "people-name" }, "—");
@@ -14015,8 +14595,8 @@ function renderPeople(cid, rels) {
   // Bottom strip: one card per relationship; the small warmth bar maps
   // affection around the center tick (same signed semantics as the meters,
   // warm fill in the shell scope).
-  const cards = people.map((p) => {
-    const warmth = Number(p.rel && p.rel.affection);
+  const cards = filtered.map((p) => {
+    const warmth = p.rel ? Number(p.rel.affection) : NaN;
     const ok = Number.isFinite(warmth);
     const val = ok ? Math.max(-100, Math.min(100, warmth)) : 0;
     const half = Math.round(Math.abs(val) / 2);
@@ -14027,7 +14607,8 @@ function renderPeople(cid, rels) {
         onclick: () => { S.peopleSelId = p.id; draw(); mark(); },
       },
         el("span", { class: "people-card-name" }, p.name),
-        el("span", { class: "muted people-card-status" }, peopleStatus(p.rel)),
+        el("span", { class: "muted people-card-status" },
+          p.rel ? peopleStatus(p.rel) : "Нет отношений"),
         el("div", { class: "bar people-warmth" },
           el("div", {
             class: "people-fill" + (val < 0 ? " neg" : ""),
@@ -14042,26 +14623,51 @@ function renderPeople(cid, rels) {
   }
 
   function draw() {
-    const sel = people.find((p) => p.id === S.peopleSelId) || people[0];
+    const sel = filtered.find((p) => p.id === S.peopleSelId) || filtered[0];
+    if (!sel) {
+      heroName.textContent = "—";
+      heroStatus.textContent = "";
+      actions.replaceChildren();
+      metersBox.replaceChildren();
+      heroPortrait.replaceChildren(el("div", { class: "portrait-status muted" }, "—"));
+      return;
+    }
     heroName.textContent = sel.name;
-    heroStatus.textContent = peopleStatus(sel.rel);
-    actions.replaceChildren(
-      el("button", { onclick: () => {
-        // Hand the person to the chat screen through its OWN persisted
-        // selection mechanism: the chat view restores S.chatNpcId whenever
-        // the id is among the NPCs at the player's location; otherwise chat
-        // opens normally on its default target (no partner-param endpoint
-        // exists in v1 — noted in issue #69).
-        S.chatNpcId = sel.id;
-        location.hash = "#/chat";
-      } }, "Поговорить"),
-      el("button", { onclick: () => { location.hash = "#/world"; } },
-        "Найти на карте"));
+    heroStatus.textContent = sel.rel
+      ? peopleStatus(sel.rel) : "Нет отношений";
+    if (sel.kind === "player") {
+      // #478 PR-7b: player entry — local chat tab (never NPC dialogue
+      // selection) + letter composer with the recipient preselected.
+      actions.replaceChildren(
+        el("button", { onclick: () => {
+          if (sel.locId != null && S.character
+            && String(sel.locId) === String(S.character.location_id)) {
+            openLocalChatAt(sel.locId);
+          } else {
+            toast("Игрок в другом месте");
+          }
+        } }, "Поговорить"),
+        el("button", { onclick: () => openLetterComposer(sel) },
+          "Написать письмо"));
+    } else {
+      actions.replaceChildren(
+        el("button", { onclick: () => {
+          // Hand the person to the chat screen through its OWN persisted
+          // selection mechanism: the chat view restores S.chatNpcId whenever
+          // the id is among the NPCs at the player's location; otherwise chat
+          // opens normally on its default target (no partner-param endpoint
+          // exists in v1 — noted in issue #69).
+          S.chatNpcId = sel.id;
+          location.hash = "#/chat";
+        } }, "Поговорить"),
+        el("button", { onclick: () => { location.hash = "#/world"; } },
+          "Найти на карте"));
+    }
     metersBox.replaceChildren(
-      peopleMeter("Доверие", sel.rel.trust),
-      peopleMeter("Симпатия", sel.rel.affection),
-      peopleMeter("Романтика", sel.rel.romantic_interest),
-      peopleMeter("Уважение", sel.rel.respect));
+      peopleMeter("Доверие", sel.rel ? sel.rel.trust : undefined),
+      peopleMeter("Симпатия", sel.rel ? sel.rel.affection : undefined),
+      peopleMeter("Романтика", sel.rel ? sel.rel.romantic_interest : undefined),
+      peopleMeter("Уважение", sel.rel ? sel.rel.respect : undefined));
     // Portrait: the canonical-asset → file-blob two-step is composed right
     // here (the shared blob-fetch helper's call-site count is pinned, so
     // this view builds its own <img>) with the distinct fallback string.
@@ -14096,6 +14702,19 @@ function renderPeople(cid, rels) {
   draw();
   mark();
 
+  const filterSelect = el("select", {
+    id: "people-filter", class: "people-filter", "aria-label": "Игроки и жители",
+    onchange: (ev) => {
+      peopleFilterState = ev.target.value;
+      renderPeople(cid, rels, locs);
+    },
+  },
+    el("option", { value: "all" }, "Все"),
+    el("option", { value: "everyone" }, "Игроки и жители"),
+    el("option", { value: "players" }, "Игроки"),
+    el("option", { value: "residents" }, "Жители"));
+  filterSelect.value = peopleFilterState;
+
   app.replaceChildren(topbar("#/people"),
     el("div", { class: "grid people-shell" },
       el("div", { class: "people-main" },
@@ -14110,7 +14729,13 @@ function renderPeople(cid, rels) {
           repList)),
       el("section", { class: "panel people-strip-panel" },
         el("h2", {}, "Круг общения"),
-        el("div", { class: "people-strip" }, ...cards.map((c) => c.node)))));
+        el("div", { class: "people-filter-row" },
+          el("label", { for: "people-filter" }, "Игроки и жители"),
+          filterSelect),
+        cards.length
+          ? el("div", { class: "people-strip" }, ...cards.map((c) => c.node))
+          : el("div", { class: "muted people-empty-filter" },
+              "Никого не найдено по этому фильтру."))));
 }
 
 /* ---------- #482 PR-7a: paper diary (#/diary) ----------
@@ -14146,7 +14771,9 @@ async function viewDiary() {
     && S.character && S.character.id === charId
     && "#/diary" === location.hash && host.isConnected;
 
-  let activeTab = "entries";
+  // #478 PR-7b: a player-card «Написать письмо» opens the composer tab with
+  // the recipient preselected; a plain diary entry keeps the entries tab.
+  let activeTab = diaryComposeTarget ? "letters" : "entries";
   let tabSeq = 0;
   let unread = null;
   const tabButtons = {};
@@ -14238,6 +14865,9 @@ async function viewDiary() {
         if (!guard()) return;
         if (!data || !Array.isArray(data.items)) {
           throw new Error("Некорректный ответ дневника");
+        }
+        if (data.reminders_enabled === true) {
+          maybeClaimReminders(true, "#diary-shell");
         }
         const next = typeof data.next_cursor === "number" ? data.next_cursor : null;
         if (data.items.length === 0 && next != null && autoCount < 3) {
@@ -14346,6 +14976,11 @@ async function viewDiary() {
         ? recipients.map((r) => el("option", { value: r.id }, r.name))
         : [el("option", { value: "" }, "Нет получателей")]));
       if (!recipients.length) select.disabled = true;
+      if (diaryComposeTarget && recipients.some((r) =>
+        String(r.id) === String(diaryComposeTarget.id))) {
+        select.value = String(diaryComposeTarget.id);
+        diaryComposeTarget = null;
+      }
       const area = el("textarea", {
         id: "diary-compose-body", rows: "3", maxlength: "2000",
         "aria-label": "Текст письма",
@@ -14378,14 +15013,17 @@ async function viewDiary() {
           if (guard()) sendBtn.disabled = false;
         }
       };
-      composeHost.replaceChildren(
+      const composeKids = [
         el("div", { class: "diary-compose-row" },
           el("label", {}, "Кому"), select),
         el("label", {}, "Текст"), area,
         el("div", { class: "diary-compose-actions" }, sendBtn, composeStatus),
-        recipients.length ? null
-          : el("div", { class: "muted" },
-              "Нет получателей — заведите знакомство или подойдите ближе."));
+      ];
+      if (!recipients.length) {
+        composeKids.push(el("div", { class: "muted" },
+          "Нет получателей — заведите знакомство или подойдите ближе."));
+      }
+      composeHost.replaceChildren(...composeKids);
     }
 
     async function reloadInboxSent() {
@@ -14479,6 +15117,12 @@ async function viewDiary() {
         if (o && o.id != null && String(o.id) !== charId) {
           if (!names.has(String(o.id))) names.set(String(o.id), o.name || String(o.id));
         }
+      }
+      if (diaryComposeTarget && diaryComposeTarget.id
+        && String(diaryComposeTarget.id) !== charId
+        && !names.has(String(diaryComposeTarget.id))) {
+        names.set(String(diaryComposeTarget.id), diaryComposeTarget.name
+          || String(diaryComposeTarget.id));
       }
       recipients = [...names.entries()].map(([id, name]) => ({ id, name }));
       messages = inbox.messages.filter((m) => m && typeof m === "object");
