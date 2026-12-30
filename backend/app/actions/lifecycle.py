@@ -1,4 +1,5 @@
 import json
+import logging
 from typing import Any, Dict, Optional
 
 from sqlalchemy import and_, func, or_
@@ -22,6 +23,125 @@ from app.events.events import EventType, log_event
 from app.inventory import adjust_resource, consume_object, transfer_object
 from app.presence import lease
 from app.world.seed_world import find_path
+
+# #480 PR-8a: internal HELP_UNLOAD task (never a utility candidate/action).
+HELP_UNLOAD_TASK_TYPE = "HELP_UNLOAD"
+HELP_UNLOAD_DURATION_MINUTES = 30
+
+
+def settle_offer_for_task(session: Session, task: CharacterTask, state: str,
+                          game_timestamp: int):
+    """Settle an accepted NpcOffer linked to ``task`` (failed/cancelled).
+
+    Only an accepted offer transitions; terminal states are never overwritten.
+    Returns the offer row or None.
+    """
+    from app.db.models import NpcOffer
+
+    if task is None or task.id is None:
+        return None
+    offer = session.query(NpcOffer).filter_by(task_id=task.id).first()
+    if offer is None or offer.state != "accepted":
+        return offer
+    offer.state = state
+    offer.updated_at = int(game_timestamp)
+    session.add(offer)
+    session.flush()
+    return offer
+
+
+def _help_offer_valid_at(session: Session, character: Character,
+                         task: CharacterTask, params: Dict[str, Any],
+                         now: int) -> bool:
+    """Validate the HELP_UNLOAD offer + grounded facts (activation/completion)."""
+    from app.db.models import Character as _Character
+    from app.db.models import NpcOffer, WorldObject
+    from app.simulation.engine import _is_offer_crate, find_offer_pier
+
+    offer_id = params.get("offer_id")
+    if not isinstance(offer_id, int) or isinstance(offer_id, bool):
+        return False
+    offer = session.get(NpcOffer, offer_id)
+    if (
+        offer is None
+        or offer.world_id != character.world_id
+        or offer.kind != "help_unload"
+        or offer.state != "accepted"
+        or offer.task_id != task.id
+        or offer.player_character_id != character.id
+    ):
+        return False
+    npc = session.get(_Character, offer.npc_character_id)
+    if (
+        npc is None
+        or npc.world_id != character.world_id
+        or npc.user_id is not None
+        or not npc.alive
+    ):
+        return False
+    if offer.crate_id is None:
+        return False
+    crate = session.get(WorldObject, offer.crate_id)
+    pier = find_offer_pier(session, character.world_id)
+    if (
+        crate is None
+        or pier is None
+        or crate.world_id != character.world_id
+        or crate.location_id != pier.id
+        or not _is_offer_crate(crate)
+    ):
+        return False
+    return True
+
+
+def _reserve_offer_observation(session: Session, world_id: str,
+                               character: Character, task: CharacterTask,
+                               game_timestamp: int, settings: Settings) -> None:
+    """#480 PR-8a D1: reserve the help-completion frame inside a savepoint
+    AFTER gameplay flushed. Never commits; failure leaves gameplay intact."""
+    from app.db.models import NpcOffer, WorldObject
+
+    offer = (
+        session.query(NpcOffer)
+        .populate_existing()
+        .filter_by(task_id=task.id)
+        .first()
+    )
+    if (
+        offer is None
+        or offer.state != "completed"
+        or offer.observation_id is not None
+        or not getattr(getattr(settings, "visual", None),
+                       "observations_enabled", False)
+    ):
+        return
+    crate = session.get(WorldObject, offer.crate_id) if offer.crate_id else None
+    if crate is None:
+        return
+    try:
+        from app.visual.observation_snapshot import build_snapshot
+        from app.visual.observations import reserve_observation_no_commit
+
+        bundle = build_snapshot(
+            session, character,
+            {"kind": "world_object", "id": int(crate.id)},
+            {"kind": "full"}, {"view": "scene"},
+        )
+        with session.begin_nested():
+            obs, _render, _reused = reserve_observation_no_commit(
+                session, bundle, character)
+            offer.observation_id = obs.id
+            offer.updated_at = int(game_timestamp)
+            session.add(offer)
+            session.flush()
+        try:
+            from app.visual.observation_worker import wake_observation_consumer
+            wake_observation_consumer()
+        except Exception:
+            pass
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "offer observation reservation failed", exc_info=True)
 
 
 def enqueue_task(
@@ -325,6 +445,20 @@ def activate(
                         settings, params,
                     )
                     validated_params = validated
+                if (
+                    dependent_holds
+                    and next_task.task_type == HELP_UNLOAD_TASK_TYPE
+                    and not _help_offer_valid_at(
+                        session, character, next_task, params, timestamp
+                    )
+                ):
+                    _cancel_planned_task(
+                        next_task, "offer_unavailable", timestamp
+                    )
+                    settle_offer_for_task(
+                        session, next_task, "cancelled", timestamp
+                    )
+                    dependent_holds = False
                 if not dependent_holds:
                     _cancel_planned_task(
                         next_task, "prerequisite_unavailable", timestamp
@@ -406,6 +540,9 @@ def activate(
     if next_task.task_type == "MOVE":
         # Duration is the precomputed total travel time along the path
         duration = params.get("total_minutes", 0)
+    elif next_task.task_type == HELP_UNLOAD_TASK_TYPE:
+        # #480 PR-8a: internal help task has a fixed server duration.
+        duration = HELP_UNLOAD_DURATION_MINUTES
     else:
         # duration_minutes from config
         duration = getattr(settings.actions, next_task.task_type).duration_minutes
@@ -433,6 +570,9 @@ def complete_task(
     """
     params = json.loads(task.parameters)
     task_type = task.task_type
+    # #480 PR-8a: duplicate terminal calls are no-ops before any side effect.
+    if getattr(task, "status", None) in ("completed", "failed", "cancelled"):
+        return
 
     if task_type == "SLEEP":
         # Restore already handled gradually in progress_tick
@@ -1067,6 +1207,56 @@ def complete_task(
             },
         )
 
+    elif task_type == HELP_UNLOAD_TASK_TYPE:
+        # #480 PR-8a: conditional accepted->completed; the winner alone
+        # applies the shared affection rule once.
+        from app.db.models import NpcOffer
+        from app.social.affection import apply_socialize_affection
+
+        if not _help_offer_valid_at(
+            session, character, task, params, game_timestamp
+        ):
+            fail_task(
+                session, world_id, character, task, game_timestamp,
+                "цель недоступна",
+            )
+            return
+        offer = (
+            session.query(NpcOffer)
+            .filter_by(
+                task_id=task.id,
+                player_character_id=character.id,
+                world_id=world_id,
+                kind="help_unload",
+                state="accepted",
+            )
+            .first()
+        )
+        if offer is None:
+            fail_task(
+                session, world_id, character, task, game_timestamp,
+                "цель недоступна",
+            )
+            return
+        result = session.query(NpcOffer).filter_by(
+            id=offer.id, state="accepted", task_id=task.id,
+            player_character_id=character.id, world_id=world_id,
+        ).update(
+            {"state": "completed", "updated_at": game_timestamp},
+            synchronize_session=False,
+        )
+        if int(result or 0) != 1:
+            fail_task(
+                session, world_id, character, task, game_timestamp,
+                "цель недоступна",
+            )
+            return
+        session.flush()
+        apply_socialize_affection(
+            session, world_id, character.id, offer.npc_character_id,
+            game_timestamp, settings,
+        )
+
     task.status = "completed"
 
     task.completed_at = game_timestamp
@@ -1081,12 +1271,18 @@ def complete_task(
         payload={"task_type": task_type, "task_id": task.id}
     )
     session.flush()
+    if task_type == HELP_UNLOAD_TASK_TYPE:
+        _reserve_offer_observation(
+            session, world_id, character, task, game_timestamp, settings)
 
 def fail_task(
     session: Session, world_id: str, character: Character,
     task: CharacterTask, game_timestamp: int, reason: str
 ):
     task.status = "failed"
+    # #480 PR-8a: failure settles a linked accepted offer (failed).
+    if task.task_type == HELP_UNLOAD_TASK_TYPE:
+        settle_offer_for_task(session, task, "failed", game_timestamp)
     # #482 PR-7a review: failed tasks carry their terminal timestamp too
     # (diary projection reads completed_at for both completed and failed;
     # recent_terminal ordering uses the same terminal field).
@@ -1393,10 +1589,14 @@ def cancel_chain_for_task(
         _chain_tasks(session, task.character_id, chain_id)
         if chain_id else [task]
     )
-    return [
+    cancelled = [
         member for member in members
         if _cancel_planned_task(member, reason, game_timestamp)
     ]
+    for member in cancelled:
+        if member.task_type == HELP_UNLOAD_TASK_TYPE:
+            settle_offer_for_task(session, member, "cancelled", game_timestamp)
+    return cancelled
 
 def _enqueue_decision(
     session: Session, world_id: str, char: Character,
@@ -1681,6 +1881,8 @@ def interrupt_active_task(
     _merge_task_parameters(task, reason=reason)
     if task.ends_at is None or task.ends_at > game_timestamp:
         task.ends_at = game_timestamp
+    if task.task_type == HELP_UNLOAD_TASK_TYPE:
+        settle_offer_for_task(session, task, "cancelled", game_timestamp)
 
 
 def _presence_now(session: Session, now_utc: Optional[float] = None) -> float:
@@ -2093,7 +2295,11 @@ def _advance_character(
                 chain_time = active_task.ends_at
                 continue
 
-            max_dur = getattr(settings.actions, active_task.task_type).max_duration_minutes
+            max_dur = (
+                HELP_UNLOAD_DURATION_MINUTES
+                if active_task.task_type == HELP_UNLOAD_TASK_TYPE
+                else getattr(settings.actions, active_task.task_type).max_duration_minutes
+            )
             if not present and active_task.ends_at - active_task.started_at > max_dur:
                 fail_task(session, world_id, char, active_task, now, "время вышло")
                 continue

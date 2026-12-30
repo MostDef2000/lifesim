@@ -5542,6 +5542,113 @@ body.m3 .chat-shell:not(.world3d-chat-dock) {
   color: var(--w-text);
   padding: 4px 8px;
 }
+/* #480 PR-8a: NPC offers — dialogue/place cards + tasks board. Scoped to
+   offer/tasks-offer classes; no palette tokens added. */
+.offer-card {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(120, 96, 64, 0.35);
+  border-radius: 10px;
+  background: var(--w-panel, #fffaf0);
+  color: var(--w-text, #2f2618);
+}
+.offer-card-title { margin: 0; font-size: 14px; line-height: 1.35; }
+.offer-card-body { font-size: 12px; line-height: 1.4; color: var(--w-dim, #6b5b45); }
+.offer-card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.offer-card-actions button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 6px 12px;
+  border: 1px solid rgba(120, 96, 64, 0.45);
+  border-radius: 8px;
+  background: var(--w-warm, #f6ead4);
+  color: var(--w-text, #2f2618);
+  font-size: 12px;
+  cursor: pointer;
+}
+.offer-card-actions .offer-accept-btn {
+  background: #8a5a16;
+  color: #fffaf0;
+  border-color: #8a5a16;
+  font-weight: 600;
+}
+.offer-card-actions button:disabled { opacity: .55; cursor: default; }
+.offer-card-actions button:focus-visible { outline: 2px solid #86551e; outline-offset: 2px; }
+.offer-expired { border-style: dashed; color: #805316; font-size: 12px; }
+.offer-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 6px;
+  border: 1px dashed rgba(120, 96, 64, 0.35);
+  border-radius: 8px;
+  color: var(--w-dim, #6b5b45);
+  font-size: 12px;
+  text-align: center;
+}
+.offer-frame-img { max-width: 100%; height: auto; border-radius: 6px; }
+.chat-offer-host { margin-top: 8px; }
+.place-offer-block { margin-top: 8px; }
+.tasks-offers-sub {
+  margin-top: 8px;
+  color: var(--w-dim, #6b5b45);
+  font-size: 11px;
+  font-weight: 600;
+}
+.tasks-offer-item { margin-top: 6px; }
+.tasks-offer-item.tasks-offer-done {
+  display: grid;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px dashed rgba(120, 96, 64, 0.35);
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.tasks-offer-item.tasks-offer-done b { font-size: 12px; }
+#tasks-offers .offer-card { margin: 6px 0 0; }
+#tasks-offers .offer-card-title { font-size: 13px; }
+
+/* #480 PR-8a round 2: stacking, mobile HUD clearance, offer touch targets,
+   and portrait placeholder ellipsis (scoped, no new tokens). */
+.world3d-conversation-shell { z-index: 9; }
+.chat-shell:not(.world3d-chat-dock) { z-index: 9; }
+.world3d-offer-btn,
+.offer-card-actions button {
+  box-sizing: border-box;
+  min-height: 44px;
+  min-width: 44px;
+}
+.chat-shell .chat-hero .portrait-status {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+.world3d-chat-dock .chat-hero .portrait-status {
+  padding: 2px 10px;
+  font-size: 12px;
+}
+.world3d-chat-dock .chat-hero .portrait-initials {
+  margin-top: 2px;
+  font-size: 16px;
+}
+@media (max-width: 720px) {
+  body.m3 .ctx-topbar .m3-lens-slot.diary-book {
+    position: fixed;
+    right: 8px;
+    top: calc(var(--m3-pill-height, 48px) + 80px);
+  }
+  .tasks-shell { padding-bottom: 120px; }
+}
+
 /* #479 opt-in 3D stage — existing world and MMO HUD tokens. */
 .world3d-host {
   position: absolute;

@@ -87,7 +87,7 @@ def test_task_type_ru_keys_match_registry_plus_lifecycle():
     js = _read_app_js()
     d = _parse_js_dict(js, "TASK_TYPE_RU")
     registry_names = {a.name for a in ACTION_REGISTRY}
-    expected_keys = registry_names | {"TRAVEL_EXTERNAL", "CONSTRUCT"}
+    expected_keys = registry_names | {"TRAVEL_EXTERNAL", "CONSTRUCT", "HELP_UNLOAD"}
     assert set(d) == expected_keys, (
         f"TASK_TYPE_RU keys drifted from the registry.\n"
         f"only in JS: {sorted(set(d) - expected_keys)}\n"

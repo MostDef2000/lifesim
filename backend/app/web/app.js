@@ -661,7 +661,8 @@ function gameLoading(text) {
 const TASK_TYPE_RU = { SLEEP: "сон", EAT: "еда", DRINK: "питьё", WORK: "работа",
   MOVE: "перемещение", BUY_ITEM: "покупка", SOCIALIZE: "общение", IDLE: "безделье",
   TRAVEL_EXTERNAL: "внешняя поездка", CONSTRUCT: "строительство",
-  CREATIVE_WORK: "творческая работа", SHARED_MEAL: "совместная трапеза" };
+  CREATIVE_WORK: "творческая работа", SHARED_MEAL: "совместная трапеза",
+  HELP_UNLOAD: "Разгрузка ящика" };
 const TASK_STATUS_RU = { planned: "запланирована", active: "активна",
   queued: "в очереди",
   completed: "выполнена", failed: "провалена", cancelled: "отменена",
@@ -679,6 +680,216 @@ const OBJECT_TYPE_RU = { food_bread: "хлеб", food_canned: "консервы"
 function codeLabel(map, code) {
   if (code == null) return "";
   return Object.prototype.hasOwnProperty.call(map, code) ? map[code] : String(code);
+}
+
+/* ---------- #480 PR-8a: NPC offers (dialogue/place cards + tasks board) ---------- */
+let chatOffers = [];
+let placeOffers = [];
+const offerBusyIds = new Set();
+
+function offerNpcName(offer) {
+  return offer && typeof offer.npc_name === "string" && offer.npc_name
+    ? offer.npc_name : "Анна";
+}
+
+function offerTitleText(offer) {
+  const full = offerNpcName(offer);
+  const name = String(full).split(/\s+/)[0] || "Анна";
+  return offer && offer.kind === "evening_fish"
+    ? `${name} предлагает рыбу`
+    : `${name} предлагает помочь`;
+}
+
+function offerBodyText(offer) {
+  if (!offer) return "";
+  if (offer.state === "offered") {
+    return offer.kind === "evening_fish"
+      ? "В благодарность за помощь — рыба к ужину."
+      : "Помочь разгрузить ящик на причале.";
+  }
+  if (offer.state === "accepted") return "Помощь принята — дело в работе.";
+  if (offer.state === "completed") {
+    return offer.kind === "evening_fish"
+      ? "Рыба получена." : "Помощь выполнена.";
+  }
+  if (offer.state === "expired") {
+    return offer.kind === "evening_fish"
+      ? "Предложение истекло." : "Разгрузили сами";
+  }
+  if (offer.state === "declined") return "Отклонено.";
+  if (offer.state === "failed") return "Помощь не удалась.";
+  if (offer.state === "cancelled") return "Отменено.";
+  return "";
+}
+
+function offerStateLine(offer) {
+  if (!offer) return "";
+  if (offer.state === "expired" && offer.kind === "help_unload") {
+    return "Разгрузили сами";
+  }
+  return offerBodyText(offer);
+}
+
+function offerFrameNode(offer) {
+  const box = el("div", { class: "offer-frame", "data-offer-frame": "" });
+  if (offer.observation_id == null) {
+    box.textContent = "Кадр встречи недоступен";
+    return box;
+  }
+  box.textContent = "Кадр встречи готовится";
+  const charId = S.character ? S.character.id : null;
+  (async () => {
+    try {
+      const dto = await api(`/visual/observations/${offer.observation_id}`);
+      if (!box.isConnected) return;
+      const obs = dto && dto.observation ? dto.observation : null;
+      if (!obs || obs.status === "pending") {
+        box.textContent = "Кадр встречи готовится";
+        return;
+      }
+      if (obs.status !== "ready" || !obs.asset || !obs.asset.url) {
+        box.textContent = "Кадр встречи недоступен";
+        return;
+      }
+      const res = await fetch(obs.asset.url, { credentials: "same-origin" });
+      if (!res.ok) throw new Error("frame fetch failed");
+      const blob = await res.blob();
+      if (!box.isConnected || !S.character || S.character.id !== charId) return;
+      const url = URL.createObjectURL(blob);
+      const img = el("img", { class: "offer-frame-img", src: url, alt: "Кадр встречи" });
+      img.addEventListener("error", () => {
+        box.replaceChildren("Кадр встречи недоступен");
+      });
+      box.replaceChildren(img);
+    } catch (e) {
+      if (box.isConnected) box.textContent = "Кадр встречи недоступен";
+    }
+  })();
+  return box;
+}
+
+async function refreshTasksAfterOffer() {
+  if (!S.character) return;
+  const charId = S.character.id;
+  const token = ++taskReadSequence;
+  taskListReadsInFlight++;
+  try {
+    const tasks = await api(`/characters/${charId}/tasks`);
+    if (!S.character || S.character.id !== charId) return;
+    ingestTaskSnapshot(tasks, token);
+  } catch (e) {
+    // best-effort snapshot refresh; the offer card still reflects the response
+  } finally {
+    taskListReadsInFlight--;
+  }
+}
+
+async function offerSubmit(offer, action, onChange) {
+  if (!offer || !S.character) return null;
+  if (offerBusyIds.has(offer.id)) return null;
+  if (presenceFlagOn() && !presenceAuthorityLive()) {
+    toast(PRESENCE_HINT, true);
+    return null;
+  }
+  offerBusyIds.add(offer.id);
+  try {
+    const body = {};
+    if (presenceAuthorityLive()) body.expected_epoch = presenceClient.epoch;
+    const path = `/characters/${S.character.id}/offers/${offer.id}/${action}`;
+    const command = action === "accept" ? "offer-accept" : "offer-decline";
+    const result = await api(path, { command, method: "POST", body });
+    if (action === "accept" && result && result.task_id != null) {
+      const token = beginActionSubmission();
+      if (token) {
+        acceptTask({
+          task_id: result.task_id,
+          task_type: "HELP_UNLOAD",
+          status: "planned",
+        }, token);
+        finishActionSubmission(token);
+      }
+    }
+    await refreshTasksAfterOffer();
+    if (typeof onChange === "function") onChange(result);
+    return result;
+  } catch (e) {
+    const detail = String((e && e.data && e.data.detail) || (e && e.detail) || "");
+    if (e && e.status === 409 && /BUSY/.test(detail)) {
+      toast("Персонаж уже занят другим действием", true);
+    } else if (e && e.status === 409 && /OFFER_EXPIRED/.test(detail)) {
+      toast("Предложение уже истекло", true);
+      if (typeof onChange === "function") onChange(null);
+    } else {
+      toast((e && e.message) || "Не удалось", true);
+    }
+    return null;
+  } finally {
+    offerBusyIds.delete(offer.id);
+  }
+}
+
+function offerCardNode(offer, opts = {}) {
+  const box = el("div", {
+    class: "offer-card",
+    "data-offer-id": String(offer.id),
+    "data-offer-kind": String(offer.kind || ""),
+    "data-offer-state": String(offer.state || ""),
+  });
+  box.append(
+    el("h3", { class: "offer-card-title" }, offerTitleText(offer)),
+    el("div", { class: "offer-card-body" }, offerStateLine(offer)));
+  if (offer.state === "offered") {
+    const acceptLabel = offer.kind === "evening_fish"
+      ? "Принять рыбу" : "Помочь";
+    const acceptBtn = el("button", {
+      type: "button", class: "offer-accept-btn world3d-offer-btn",
+      onclick: async () => {
+        if (acceptBtn.disabled) return;
+        acceptBtn.disabled = true;
+        await offerSubmit(offer, "accept", opts.onChange);
+        acceptBtn.disabled = false;
+      },
+    }, acceptLabel);
+    const declineBtn = el("button", {
+      type: "button", class: "offer-decline-btn world3d-offer-btn",
+      onclick: async () => {
+        if (declineBtn.disabled) return;
+        declineBtn.disabled = true;
+        await offerSubmit(offer, "decline", opts.onChange);
+        declineBtn.disabled = false;
+      },
+    }, "Отклонить");
+    box.append(el("div", { class: "offer-card-actions" }, acceptBtn, declineBtn));
+  } else if (offer.state === "completed" && offer.kind === "help_unload") {
+    box.append(offerFrameNode(offer));
+  }
+  return box;
+}
+
+async function fetchOffersList(charId) {
+  const data = await api(`/characters/${charId}/offers`);
+  return data && Array.isArray(data.offers) ? data.offers : [];
+}
+
+function offersForNpc(offers, npcId) {
+  if (!Array.isArray(offers) || npcId == null) return [];
+  return offers.filter((o) => o && String(o.npc_id) === String(npcId));
+}
+
+function pickOfferForCard(offers, npcId) {
+  const rows = offersForNpc(offers, npcId);
+  if (!rows.length) return null;
+  const offered = rows.find((o) => o.state === "offered");
+  if (offered) return offered;
+  const accepted = rows.find((o) => o.state === "accepted");
+  if (accepted) return accepted;
+  const completed = rows.find((o) => o.state === "completed");
+  return completed || null;
+}
+
+function expiredHelpOffer(offers, npcId) {
+  return offersForNpc(offers, npcId).find(
+    (o) => o.kind === "help_unload" && o.state === "expired") || null;
 }
 
 /* #175: connection banner — a dead server must be visible. The banner is
@@ -7306,6 +7517,7 @@ async function viewLocation(locId) {
   // bounded read per place load, staged locally like world/weather.
   let tasksData = null;
   let tasksReadToken = null;  // #304: the adapter read token (assigned at START)
+  let offersData = null;
   // #72 validator: world context is fetched into LOCALS — a stale response
   // must not mutate the SHARED S.world/S.weather for a screen that is about
   // to be dropped. Other screens read S.world/S.weather (topbar clock, map
@@ -7344,6 +7556,11 @@ async function viewLocation(locId) {
       catch (e) { tasksData = null; }
       finally { taskListReadsInFlight--; }
     }
+    if ((charData && charData.offers_enabled === true)
+      || S.character.offers_enabled === true) {
+      try { offersData = await fetchOffersList(ctxCharId); }
+      catch (e) { offersData = null; }
+    }
   } catch (e) {
     // #93: transient failure — explicit retry instead of a dead «Загрузка…».
     // Same stale guard as the apply path (review F3: session checks included),
@@ -7379,6 +7596,7 @@ async function viewLocation(locId) {
   commonTimeColdEntry();
   // #303: publish only after the stale guard — same discipline as world/weather; renderPlace derives isCurrent / «Вы сейчас» / placeDialogueNpcs from it.
   if (charData) S.character = { ...S.character, ...charData };
+  placeOffers = Array.isArray(offersData) ? offersData : [];
   // #312: publish the catalog + reconcile the scene cache BEFORE the place
   // renders — the stage reads the cache against the fresh state.
   S.mapLocations = locs;
@@ -7536,6 +7754,19 @@ function placeExilaNode(locId, place) {
       button("gaze", "Спросить путь")));
 }
 
+function placeOfferBlock(locId) {
+  if (!S.character || S.character.offers_enabled !== true) return null;
+  if (String(locId) !== String(S.character.location_id)) return null;
+  const loc = (S.mapLocations || []).find((l) => String(l.id) === String(locId));
+  const ids = new Set((loc && loc.occupants ? loc.occupants : [])
+    .map((o) => String(o && o.id)));
+  const offer = (placeOffers || []).find(
+    (o) => o && o.state === "offered" && ids.has(String(o.npc_id)));
+  if (!offer) return null;
+  return el("div", { class: "place-offer-block" },
+    offerCardNode(offer, { onChange: () => viewLocation(locId) }));
+}
+
 function renderPlace(locId, place, locs, tasksData) {
   const viewHash = `#/location/${locId}`;
   const occupants = place.occupants || [];
@@ -7632,6 +7863,7 @@ function renderPlace(locId, place, locs, tasksData) {
               } }, "Поговорить")
             : null))
       : [el("p", { class: "muted" }, "Рядом никого нет.")])));
+  contextKids.push(placeOfferBlock(locId));
 
   if (isCurrent) {
     // Contextual actions — CURRENT place only, the SAME vocabulary as the
@@ -10958,6 +11190,12 @@ async function viewChat() {
         if (o && o.id != null && names[o.id] == null) names[o.id] = o.name || o.id;
       }
     }
+    let offersRead = null;
+    if (me.offers_enabled === true) {
+      try { offersRead = await fetchOffersList(me.id); }
+      catch (e) { offersRead = null; }
+    }
+    if (stale()) return;
     // #302/#305: a Place-roster «Поговорить» carries the intended target
     // in gameUiContext.npcId. It is resolved BEFORE the select is built —
     // a stale carry (the NPC has left) stays IDENTIFIABLE and keeps its
@@ -11006,6 +11244,7 @@ async function viewChat() {
     // + disabled send — never silently co-located).
     chatPendingPresence = targetNpc == null ? "none"
       : (targetDeparted ? "departed" : "valid");
+    chatOffers = Array.isArray(offersRead) ? offersRead : [];
     renderChat(sess, loc.name);
   } catch (e) {
     // #93: transient failure — explicit retry instead of a dead «Загрузка…».
@@ -11174,6 +11413,39 @@ function renderChat(session, locName) {
   // most once per cooldown window per pair); no client-side guessing.
   // Hidden unless THIS reply applied the delta; cleared when it did not.
   const relNote = el("div", { id: "chat-rel-note", hidden: true });
+  const offerHost = el("div", { class: "chat-offer-host", id: "chat-offer-host" });
+  function paintOffer() {
+    const npcId = npcSel.value || S.chatNpcId;
+    const card = pickOfferForCard(chatOffers, npcId);
+    const expired = expiredHelpOffer(chatOffers, npcId);
+    const offerRows = [];
+    if (card) {
+      offerRows.push(offerCardNode(card, {
+        onChange: async () => { await reloadChatOffers(); },
+      }));
+    }
+    if (expired && (!card || card.id !== expired.id)) {
+      offerRows.push(el("div", {
+        class: "offer-card offer-expired",
+        "data-offer-state": "expired",
+      }, "Разгрузили сами"));
+    }
+    offerHost.replaceChildren(...offerRows);
+  }
+  async function reloadChatOffers() {
+    if (!S.character || S.character.offers_enabled !== true) {
+      chatOffers = [];
+      paintOffer();
+      return;
+    }
+    const charId = S.character.id;
+    try {
+      const list = await fetchOffersList(charId);
+      if (!S.character || S.character.id !== charId) return;
+      chatOffers = list;
+    } catch (e) { /* keep the last authoritative snapshot */ }
+    paintOffer();
+  }
   function applyRel(band, trustText, ariaText) {
     relSegs.forEach((seg, i) => {
       seg.className = i < band.filled ? `rel-seg on ${band.cls}` : "rel-seg";
@@ -11292,6 +11564,7 @@ function renderChat(session, locName) {
     .reverse().find((m) => m.sender === "npc");
   renderSugg(lastNpc && lastNpc.suggested_responses
     ? lastNpc.suggested_responses : []);
+  paintOffer();
 
   const status = el("div", { class: "muted", id: "chat-status" });
   const input = el("input", { id: "chat-msg-input", "aria-label": "Сообщение", placeholder: "Сообщение…" });
@@ -11383,6 +11656,9 @@ function renderChat(session, locName) {
       // no message POST on the stale session, the fresh render's shared
       // state is never hijacked.
       if (!chatOpCurrent(rt)) return;
+      if (S.user === rt.userRef && S.character?.id === rt.charId) {
+        await reloadChatOffers();
+      }
       // #370/#399: recheck at the POST — /dialogue/start awaited above, so
       // authority can be lost in between; refuse before the typing surface
       // instead of sending an unfenced message.
@@ -11582,6 +11858,7 @@ function renderChat(session, locName) {
             (S.chatNpcNames && S.chatNpcNames[S.chatNpcId])
               ? S.chatNpcNames[S.chatNpcId] : (S.chatNpcId || "")),
           subLine, rolesLine, relBox, relNote),
+        offerHost,
         el("div", { style: "margin-top:8px" }, log),
         status,
         sugg,
@@ -12792,6 +13069,12 @@ async function viewTasks() {
       const me = await api(`/characters/${S.character.id}`);
       S.character = { ...S.character, ...me };
     }
+    if (S.character.offers_enabled === undefined) {
+      try {
+        const me = await api(`/characters/${S.character.id}`);
+        if (me && typeof me === "object") S.character = { ...S.character, ...me };
+      } catch (e) { /* flag stays unknown: offers section omitted */ }
+    }
     // #304: the Tasks screen's list read is an authoritative adapter
     // refresher — token at START, the in-flight counter spans the await.
     const listToken = ++taskReadSequence;
@@ -12809,8 +13092,11 @@ async function viewTasks() {
     // section retry re-reads only its endpoint, never the tasks list.
     const goalsPath = `/characters/${ctxCharId}/goals`;
     const oppsPath = `/characters/${ctxCharId}/desire/opportunities`;
-    const [goalsRead, oppsRead, locsRead] = await Promise.allSettled([
-      api(goalsPath), api(oppsPath), api("/locations")]);
+    const offersPath = `/characters/${ctxCharId}/offers`;
+    const offersEnabled = S.character.offers_enabled === true;
+    const [goalsRead, oppsRead, locsRead, offersRead] = await Promise.allSettled([
+      api(goalsPath), api(oppsPath), api("/locations"),
+      offersEnabled ? api(offersPath) : Promise.resolve(null)]);
     // #304: the session/navigation guard before publishing the async result.
     if (epoch !== navEpoch || S.user !== ctxUser || !S.character
       || S.character.id !== ctxCharId) return;
@@ -12829,7 +13115,17 @@ async function viewTasks() {
           ? oppsRead.value.opportunities : [],
       };
     }
-    renderTasks(tasks, { goals: goalsSection, opps: oppsSection, goalsPath, oppsPath });
+    let offersSection = null;
+    if (offersEnabled) {
+      offersSection = offersRead.status === "fulfilled" && offersRead.value
+        && Array.isArray(offersRead.value.offers)
+        ? { ok: true, rows: offersRead.value.offers, path: offersPath }
+        : { ok: false, rows: [], path: offersPath };
+    }
+    renderTasks(tasks, {
+      goals: goalsSection, opps: oppsSection, offers: offersSection,
+      goalsPath, oppsPath,
+    });
   } catch (e) {
     // #93: transient failure — explicit retry instead of a dead «Загрузка…».
     loadRetryNode(loading, () => viewTasks());
@@ -13093,6 +13389,59 @@ function tasksHistoryPanel(history) {
     el("a", { class: "tasks-events-link", href: "#/events" }, "Журнал событий →"));
 }
 
+function tasksOfferHistRow(o) {
+  const day = o && o.game_day;
+  return el("div", {
+    class: "tasks-offer-item tasks-offer-done",
+    "data-offer-id": String(o.id),
+    "data-offer-state": String(o.state || ""),
+    "data-offer-day": String(day),
+  },
+    el("b", {}, offerTitleText(o)),
+    el("span", { class: "tasks-note" }, offerStateLine(o)));
+}
+
+function tasksOffersPanel(state, path, ctx) {
+  const panel = el("section", { class: "panel", id: "tasks-offers",
+    "aria-label": "Предложения Анны" });
+  function paint(read) {
+    const body = [];
+    if (!read.ok) {
+      body.push(el("div", { class: "tasks-unavailable" },
+        "Предложения недоступны: не удалось загрузить."));
+      body.push(tasksSectionRetry(ctx, path, (value) => paint(
+        value && Array.isArray(value.offers)
+          ? { ok: true, rows: value.offers } : { ok: false, rows: [] })));
+    } else {
+      const rows = read.rows || [];
+      const available = rows.filter((o) => o && o.state === "offered");
+      const nowTs = S.world && typeof S.world.game_timestamp === "number"
+        ? S.world.game_timestamp : null;
+      const today = nowTs != null ? Math.floor(nowTs / 1440) : null;
+      const completed = rows.filter((o) => o && o.state !== "offered"
+        && o.state !== "accepted"
+        && (today == null || Number(o.game_day) === today));
+      if (!available.length && !completed.length) {
+        body.push(el("div", { class: "tasks-empty" }, "Предложений пока нет."));
+      }
+      if (available.length) {
+        body.push(el("div", { class: "tasks-offers-sub" }, "Доступные"));
+        for (const o of available) {
+          body.push(el("div", { class: "tasks-offer-item" },
+            offerCardNode(o, { onChange: () => viewTasks() })));
+        }
+      }
+      if (completed.length) {
+        body.push(el("div", { class: "tasks-offers-sub" }, "Завершённые"));
+        for (const o of completed) body.push(tasksOfferHistRow(o));
+      }
+    }
+    panel.replaceChildren(tasksPanelHead("Предложения Анны"), ...body);
+  }
+  paint(state);
+  return panel;
+}
+
 function renderTasks(tasks, sections) {
   // #440 (#376 handoff): current action first, the remaining queue next,
   // the short-term goal and opportunities beside it, and the short history
@@ -13127,6 +13476,8 @@ function renderTasks(tasks, sections) {
   app.replaceChildren(topbar("#/tasks"),
     el("div", { class: "grid tasks-shell" },
       el("div", { class: "tasks-col tasks-col-main" },
+        ...(sections.offers ? [tasksOffersPanel(
+          sections.offers, sections.offers.path, ctx)] : []),
         tasksCurrentPanel(current), tasksNextPanel(queue)),
       el("div", { class: "tasks-col tasks-col-side" },
         tasksGoalPanel(sections.goals, sections.goalsPath, ctx),
