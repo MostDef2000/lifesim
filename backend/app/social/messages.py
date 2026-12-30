@@ -69,6 +69,13 @@ def send_message(
         payload={"to": recipient.id, "len": len(body)},
     )
 
+    # #478 PR-7b: a player recipient (user_id not None) is a real person —
+    # record ONLY the letter, never fabricate an auto-reply in their name.
+    # NPC recipients (user_id None) keep the deterministic immediate reply
+    # (MVP simplification, spec).
+    if recipient.user_id is not None:
+        return msg
+
     # deterministic NPC auto-reply (immediate — MVP simplification, spec)
     affection = rel.affection if rel is not None else 0.0
     player_name = f"{sender.first_name} {sender.last_name}".strip()

@@ -193,9 +193,12 @@ def test_schema_version_and_tables(world):
     # #481 PR-2A: command_receipts + character_return_checkpoints: 57 -> 59.
     # #477 PR-6: world_creatures: 59 -> 60.
     # #482 PR-7a: diary_entries: 60 -> 61.
-    assert len(tables) == 61, f"Expected 61 tables, found {len(tables)}"
+    # #478 PR-7b: chat_messages + reminders: 61 -> 63.
+    assert len(tables) == 63, f"Expected 63 tables, found {len(tables)}"
     assert "partnerships" in tables
     assert "diary_entries" in tables
+    assert "chat_messages" in tables
+    assert "reminders" in tables
 
 
 def test_partnership_canonical_constraints(world):
