@@ -38,6 +38,40 @@ export function createInputController({
      resume) so the scene lifecycle keeps the same registrations. */
   let enabled = true;
 
+  /* #491 D1: lens-mode canvas gestures. While the lens is open, LMB/touch
+     drags select (never pan/quote/card/movement) and RMB is consumed as a
+     full gesture resolved on pointer-up. */
+  let lensDrag = null;
+  let lensOutline = null;
+  const lensOpen = () => Boolean(handlers.isLensOpen?.());
+  function clearLensOutline() {
+    lensOutline?.remove();
+    lensOutline = null;
+  }
+  function cancelLensDrag() {
+    if (lensDrag) {
+      const canvas = getCanvas();
+      if (canvas?.hasPointerCapture?.(lensDrag.id)) {
+        try { canvas.releasePointerCapture(lensDrag.id); } catch { /* synthetic pointer */ }
+      }
+    }
+    lensDrag = null;
+    clearLensOutline();
+  }
+  function drawLensOutline(x0, y0, x1, y1) {
+    if (!lensOutline) {
+      lensOutline = doc.createElement("div");
+      lensOutline.className = "world3d-lens-rect";
+      lensOutline.setAttribute("aria-hidden", "true");
+      host.append(lensOutline);
+    }
+    const r = host.getBoundingClientRect();
+    Object.assign(lensOutline.style, {
+      left: `${Math.min(x0, x1) - r.left}px`, top: `${Math.min(y0, y1) - r.top}px`,
+      width: `${Math.abs(x1 - x0)}px`, height: `${Math.abs(y1 - y0)}px`,
+    });
+  }
+
   const modalOpen = () => Boolean(overlay?.isHelpOpen?.());
   const cardOpen = () => Boolean(isCardOpen?.() || overlay?.getCard?.());
 
@@ -74,6 +108,20 @@ export function createInputController({
         ev.stopImmediatePropagation();
         return;
       }
+      if (lensOpen()) {
+        // #491: Esc cancels an active rect first, then closes the lens.
+        // With no rect active the historical scene cancel (POI card /
+        // route fix) still runs alongside the lens close.
+        if (lensDrag) {
+          cancelLensDrag();
+        } else {
+          handlers.lensCancel?.("esc");
+          handlers.cancelContext?.();
+        }
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        return;
+      }
       handlers.cancelContext?.();
       return;
     }
@@ -105,6 +153,7 @@ export function createInputController({
       angle: Math.atan2(b.y - a.y, b.x - a.x),
     };
     drag = null;
+    cancelLensDrag();
   }
 
   function onPointerDown(ev) {
@@ -120,6 +169,21 @@ export function createInputController({
       // and suppress any click on release.
       suppressClick = true;
       if (!multi) beginMulti();
+      return;
+    }
+    // #491 MAJOR-1: label/focus hits are lens selections too — consume
+    // before card/pan routing, never fall through to entity selection.
+    const lensTarget = ev.target === canvas || Boolean(ev.target?.closest?.(
+      ".world3d-anchor, .world3d-event-marker, .world3d-object-focus"));
+    if (lensOpen() && lensTarget) {
+      if (lensDrag) return;
+      suppressClick = false;
+      lensDrag = {
+        id: ev.pointerId, button: ev.button ?? 0, touch,
+        startX: ev.clientX, startY: ev.clientY, moved: false,
+        guard: handlers.lensGuard?.() || null,
+      };
+      try { canvas.setPointerCapture?.(ev.pointerId); } catch { /* synthetic pointer */ }
       return;
     }
     if (drag) return;
@@ -162,6 +226,16 @@ export function createInputController({
     }
     if (multi) {
       moveMulti(ev);
+      return;
+    }
+    if (lensDrag?.id === ev.pointerId) {
+      if (!lensDrag.moved
+        && Math.hypot(ev.clientX - lensDrag.startX, ev.clientY - lensDrag.startY) >= DRAG_THRESHOLD) {
+        lensDrag.moved = true;
+      }
+      if (lensDrag.moved && lensDrag.button !== 2) {
+        drawLensOutline(lensDrag.startX, lensDrag.startY, ev.clientX, ev.clientY);
+      }
       return;
     }
     if (drag?.id !== ev.pointerId) return;
@@ -212,6 +286,27 @@ export function createInputController({
       } : null;
       return;
     }
+    if (lensDrag?.id === ev.pointerId) {
+      const finishedLens = lensDrag;
+      pointers.delete(ev.pointerId);
+      cancelLensDrag();
+      suppressClick = true;
+      if (ev.type !== "pointerup") return;
+      if (finishedLens.button === 2) {
+        // RMB consumed as a full gesture on pointer-up (not contextmenu).
+        handlers.lensCancel?.("rmb");
+        return;
+      }
+      const guard = handlers.lensGuard?.() || null;
+      if (finishedLens.guard && guard
+        && finishedLens.guard.cameraVersion !== guard.cameraVersion) {
+        return; // pose changed mid-gesture: cancel, no selection
+      }
+      handlers.lensSelection?.(
+        { x: finishedLens.startX, y: finishedLens.startY },
+        { x: ev.clientX, y: ev.clientY });
+      return;
+    }
     if (drag?.id !== ev.pointerId) {
       pointers.delete(ev.pointerId);
       return;
@@ -245,6 +340,13 @@ export function createInputController({
     }
     if (ev.target !== getCanvas()) return;
     if (modalOpen()) return;
+    if (lensOpen() && (ev.target === getCanvas() || ev.target?.closest?.(
+      ".world3d-anchor, .world3d-event-marker, .world3d-object-focus"))) {
+      // MAJOR-1: label/focus clicks must not reach the entity card.
+      ev.preventDefault();
+      ev.stopPropagation();
+      return;
+    }
     const key = handlers.pickEntity?.(ev.clientX, ev.clientY);
     if (key) handlers.onPickEntity?.(key, ev.clientX, ev.clientY);
     else handlers.onCanvasMiss?.(ev.clientX, ev.clientY);
@@ -290,6 +392,7 @@ export function createInputController({
   function setEnabled(next) {
     enabled = Boolean(next);
     if (enabled) return;
+    cancelLensDrag();
     const canvas = getCanvas();
     if (drag && canvas?.hasPointerCapture?.(drag.id)) {
       try { canvas.releasePointerCapture(drag.id); } catch { /* synthetic pointer */ }
@@ -309,6 +412,8 @@ export function createInputController({
       events.abort();
     },
     isDragging: () => Boolean(drag),
+    cancelLensDrag,
+    isLensDragging: () => Boolean(lensDrag),
     /* Input arbitration (#491): who owns input and the lens wheel bridge. */
     getInteractionFrame() {
       const modal = modalOpen();

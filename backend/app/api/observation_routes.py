@@ -17,6 +17,7 @@ import time
 from datetime import datetime, timezone
 
 from sqlalchemy import func, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config.config import Settings
@@ -51,7 +52,7 @@ def register_observation_routes(
         VisualObservation,
         VisualObservationRender,
     )
-    from app.visual.observation_snapshot import build_snapshot
+    from app.visual.observation_snapshot import VisibilityRefusal, build_snapshot
     from app.visual.observations import (
         compute_staleness,
         reserve_observation,
@@ -102,6 +103,30 @@ def register_observation_routes(
         pitch: int | float | None = None
         zoom: int | float | None = None
 
+    # #491 lens<->3D geometry (all optional; legacy bodies unchanged).
+    class AnchorOffsetIn(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        dx: int | float
+        dy: int | float
+        dz: int | float
+
+    class Vec3In(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        x: int | float
+        y: int | float
+        z: int | float
+
+    class Camera3dIn(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        position: Vec3In
+        target: Vec3In
+        fov: int | float | None = None
+
+    class ViewportIn(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        w: int | float
+        h: int | float
+
     class ObservationIn(BaseModel):
         model_config = ConfigDict(extra="forbid", strict=True)
         observer_character_id: str
@@ -112,9 +137,17 @@ def register_observation_routes(
         source_asset_id: int | None = None
         clarification: str | None = None
         retry: bool = False
+        anchor_offset: AnchorOffsetIn | None = None
+        surface_kind: str | None = None
+        surface_part: str | None = None
+        depth: int | float | None = None
+        camera3d: Camera3dIn | None = None
+        viewport: ViewportIn | None = None
+        parent_location_id: int | None = None
+        entity_version: str | None = None
 
     # ---------------- validation helpers
-    _TARGET_KINDS = ("world_object", "character", "location", "region")
+    _TARGET_KINDS = ("world_object", "character", "location", "region", "creature")
     _DECIMAL_RE = re.compile(r"^[0-9]+$")
 
     def _validate_target(target: TargetIn):
@@ -142,7 +175,7 @@ def register_observation_routes(
                 return kind, int(text)
             raise HTTPException(
                 status_code=422, detail="target id must be a decimal id")
-        if kind == "character":
+        if kind in ("character", "creature"):
             if raw_id is None:
                 raise HTTPException(
                     status_code=422, detail="target id is required")
@@ -439,6 +472,8 @@ def register_observation_routes(
             "stale_reason": stale_reason,
             "created_at": _iso(obs.created_at),
             "captured_game_ts": obs.captured_game_ts,
+            "parent_observation_id": obs.parent_observation_id,
+            "area": obs.area if isinstance(obs.area, dict) else None,
         }
         if include_generation:
             if status == "ready" and render is not None:
@@ -501,6 +536,23 @@ def register_observation_routes(
             "id": normalized_id,
             "clarification": body.clarification,
         }
+        # #491: optional 3D geometry rides in target_spec only when sent.
+        if body.anchor_offset is not None:
+            target_spec["anchor_offset"] = body.anchor_offset.model_dump()
+        if body.surface_kind is not None:
+            target_spec["surface_kind"] = body.surface_kind
+        if body.surface_part is not None:
+            target_spec["surface_part"] = body.surface_part
+        if body.depth is not None:
+            target_spec["depth"] = body.depth
+        if body.camera3d is not None:
+            target_spec["camera3d"] = body.camera3d.model_dump()
+        if body.viewport is not None:
+            target_spec["viewport"] = body.viewport.model_dump()
+        if body.parent_location_id is not None:
+            target_spec["parent_location_id"] = body.parent_location_id
+        if body.entity_version is not None:
+            target_spec["entity_version"] = body.entity_version
         if source_asset is not None:
             target_spec["source_frame_sha256"] = source_sha
             target_spec["reference_versions"] = [{
@@ -517,8 +569,13 @@ def register_observation_routes(
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
-        except LookupError as exc:
-            raise HTTPException(status_code=404, detail=str(exc))
+        except VisibilityRefusal as exc:
+            # MINOR-4: single generic refusal shape (reason code only).
+            raise HTTPException(
+                status_code=404, detail=f"{exc.reason}: unavailable")
+        except LookupError:
+            raise HTTPException(
+                status_code=404, detail="NOT_VISIBLE: unavailable")
 
         # Cache lookup BEFORE any budget charging.
         existing_obs = (
@@ -604,8 +661,15 @@ def register_observation_routes(
         try:
             obs, render, reused = reserve_observation(
                 session, bundle, observer)
-        except LookupError as exc:
-            raise HTTPException(status_code=404, detail=str(exc))
+        except IntegrityError:
+            # MAJOR-2: a stale DB CHECK (pre-heal) must surface as a clean
+            # refusal, never a 500.
+            session.rollback()
+            raise HTTPException(
+                status_code=404, detail="NOT_VISIBLE: unavailable")
+        except LookupError:
+            raise HTTPException(
+                status_code=404, detail="NOT_VISIBLE: unavailable")
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
         if render.status == "pending":

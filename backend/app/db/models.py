@@ -855,7 +855,7 @@ class VisualObservation(Base):
             name="uq_visual_observations_observer_key",
         ),
         CheckConstraint(
-            "target_kind IN ('world_object', 'character', 'location', 'region')",
+            "target_kind IN ('world_object', 'character', 'location', 'region', 'creature')",
             name="ck_visual_observations_target_kind",
         ),
         Index(
@@ -1430,6 +1430,78 @@ def ensure_world_object_visual_columns(bind) -> None:
             _run(conn)
     else:
         _run(bind)
+
+
+def ensure_observation_target_kind_check(bind) -> None:
+    """#491 MAJOR-2: widen ck_visual_observations_target_kind to include
+    'creature' on pre-#491 DBs. SQLite bakes CHECK constraints into the
+    table DDL, so create_all cannot widen an existing table — rebuild it
+    (new DDL from model metadata, INSERT SELECT, drop, rename, recreate
+    indexes) inside one transaction. Idempotent: sqlite_master SQL is
+    inspected first and a table already allowing 'creature' is untouched.
+    Accepts an Engine or a Connection (same discipline as the heals above).
+    """
+    from sqlalchemy import Engine
+    from sqlalchemy.schema import CreateIndex, CreateTable
+
+    def _needs_rebuild(conn) -> bool:
+        row = conn.execute(text(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'visual_observations'")).fetchone()
+        if row is None or not row[0]:
+            return False  # no table yet — create_all creates it correctly
+        return "'creature'" not in row[0]
+
+    def _rebuild_statements(bind_for_compile):
+        table = VisualObservation.__table__
+        ddl = str(CreateTable(table).compile(bind=bind_for_compile))
+        new_ddl = ddl.replace("visual_observations", "visual_observations_new", 1)
+        columns = ", ".join(c.name for c in table.columns)
+        statements = [
+            new_ddl,
+            f"INSERT INTO visual_observations_new ({columns}) "
+            f"SELECT {columns} FROM visual_observations",
+            "DROP TABLE visual_observations",
+            "ALTER TABLE visual_observations_new RENAME TO visual_observations",
+        ]
+        for index in table.indexes:
+            statements.append(
+                str(CreateIndex(index).compile(bind=bind_for_compile))
+                .replace("CREATE INDEX", "CREATE INDEX IF NOT EXISTS", 1))
+        return statements
+
+    def _rebuild(conn):
+        for statement in _rebuild_statements(conn):
+            conn.execute(text(statement))
+
+    if isinstance(bind, Engine):
+        # Raw DBAPI cursor: PRAGMA foreign_keys is a no-op inside a
+        # transaction, and SQLAlchemy's autobegin would fight an explicit
+        # BEGIN — so the rebuild runs on the raw connection with explicit
+        # BEGIN/COMMIT SQL, bypassing SQLAlchemy transaction tracking.
+        with bind.connect() as conn:
+            if not _needs_rebuild(conn):
+                return
+            statements = _rebuild_statements(bind)
+            conn.rollback()  # end the autobegun read transaction
+            raw = conn.connection
+            cursor = raw.cursor()
+            try:
+                cursor.execute("PRAGMA foreign_keys=OFF")
+                cursor.execute("BEGIN")
+                try:
+                    for statement in statements:
+                        cursor.execute(statement)
+                    cursor.execute("COMMIT")
+                except Exception:
+                    cursor.execute("ROLLBACK")
+                    raise
+            finally:
+                cursor.execute("PRAGMA foreign_keys=ON")
+                cursor.close()
+    else:
+        if _needs_rebuild(bind):
+            _rebuild(bind)
 
 
 # ---------- #482 PR-7a: paper diary projection (shared live + backfill) ----

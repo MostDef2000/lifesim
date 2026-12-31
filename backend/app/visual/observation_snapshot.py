@@ -42,6 +42,7 @@ from app.db.models import (
     VisualAsset,
     WeatherState,
     WorldClock,
+    WorldCreature,
     WorldObject,
 )
 from app.simulation.weather import describe_weather
@@ -51,9 +52,41 @@ from app.visual.descriptor import decode_stored_appearance
 CONTRACT = "visual-memory-v1"
 SEED_PREFIX = "visual-memory-seed-v1:"
 
-TARGET_KINDS = ("world_object", "character", "location", "region")
+TARGET_KINDS = ("world_object", "character", "location", "region", "creature")
 CAMERA_VIEWS = ("scene", "detail", "macro", "inventory")
 AREA_KINDS = ("full", "point", "rect")
+
+# #491 lens<->3D visibility tiers. The server validates envelope + frustum +
+# reach + co-location + tier, never ray-cast occlusion (no server 3D
+# geometry); the client crop is the exact pixels. Honest limit documented.
+TIER_NEAR = "near"
+TIER_EXTERIOR = "exterior"
+TIER_BACKGROUND = "background"
+TIER_LEGACY = "legacy"
+SURFACE_KINDS = (
+    "terrain", "water", "deck", "piling", "structure",
+    "object_part", "creature_part", "sky",
+)
+BACKGROUND_SURFACE_KINDS = ("sky", "water", "terrain")
+ALLOWED_SURFACE_PARTS = frozenset({
+    "terrain", "water", "sky", "deck", "piling", "house", "roof", "cluster",
+    "paw_key", "paw", "head", "ear", "body", "tail",
+})
+REACH_LOCAL = 12.0
+ENTITY_ENV = 8.0
+DISTANT_ENV = 80.0
+PIER_ENV = 12.0
+
+
+class VisibilityRefusal(LookupError):
+    """Generic visibility refusal with a closed reason code (D3).
+
+    MINOR-4: one generic message shape for every refusal — the reason
+    code is the only distinction; internal detail strings never echo."""
+
+    def __init__(self, reason: str, message: str = ""):
+        self.reason = reason
+        super().__init__(f"{reason}: unavailable")
 
 MAX_COORD = 10000
 QUANTUM = 10
@@ -299,6 +332,92 @@ def build_location_projection(location: Location) -> dict:
         "id": int(location.id),
         "type": normalize_text(location.type),
         "name": normalize_text(location.name),
+    }
+
+
+# ---------------------------------------------------------------- #491 anchors
+# Server anchor table mirroring client terrain.js/layout.js exactly:
+# locationToTerrain (x/y percent -> MAP_BOUNDS), TYPE_OFFSETS, pier shore
+# projection via eastShoreX over the same heightfield H. Parity is pinned by
+# tests/m492 (node layoutPosition vs location_anchor, tol 0.01).
+_MAP_MIN_X, _MAP_MAX_X = -40.0, 10.0
+_MAP_MIN_Z, _MAP_MAX_Z = -24.0, 24.0
+_TYPE_OFFSETS = {
+    "island": (0.0, 0.0), "settlement": (0.0, 0.0), "shop": (-1.6, 1.1),
+    "workshop": (1.5, -1.3), "kitchen": (1.2, 1.4), "storage": (-1.9, -1.0),
+    "well": (0.8, -1.7), "house": (0.0, 0.0),
+}
+
+
+def _clamp(value: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, value))
+
+
+def _terrain_h(x: float, z: float) -> float:
+    rad = (
+        0.112 * math.exp(-((z - 2) ** 2) / 41) * _clamp((x + 1) / 7, 0, 1)
+        + math.hypot((x + 33) / 47, z / 53)
+        + 0.037 * math.sin(z * 0.29)
+        + 0.026 * math.sin(x * 0.37 + z * 0.13)
+        + 0.014 * math.cos(x + z * 0.5)
+    )
+    e = 1 - rad
+    return min(
+        0.84 + max(0, -x - 21) * 0.017 * (5 + math.sin(x * 0.15) * 3 + math.cos(z * 0.34))
+        + max(0, abs(z) - 22) * 0.16,
+        e * 13 + 0.17,
+    )
+
+
+def _east_shore_x(x: float, z: float) -> float:
+    east_limit = -33 + 118 / 2
+    step = 0.25
+    while x > _MAP_MIN_X and _terrain_h(x, z) < 0.2:
+        x = max(_MAP_MIN_X, x - step)
+    while x < east_limit and _terrain_h(x + step, z) >= 0.2:
+        x += step
+    water = x + step
+    for _ in range(6):
+        mid = (x + water) / 2
+        if _terrain_h(mid, z) >= 0.2:
+            x = mid
+        else:
+            water = mid
+    return x
+
+
+def location_anchor(location: Location) -> tuple[float, float] | None:
+    """Island-plane anchor (x, z) for a server location, or None without coords."""
+    if location is None or location.x is None or location.y is None:
+        return None
+    try:
+        px = _clamp(float(location.x), 0, 100) / 100
+        py = _clamp(float(location.y), 0, 100) / 100
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(px) and math.isfinite(py)):
+        return None
+    base_x = _MAP_MIN_X + px * (_MAP_MAX_X - _MAP_MIN_X)
+    base_z = _MAP_MIN_Z + py * (_MAP_MAX_Z - _MAP_MIN_Z)
+    dx, dz = _TYPE_OFFSETS.get(str(location.type), (0.0, 0.0))
+    z = _clamp(base_z + dz, _MAP_MIN_Z, _MAP_MAX_Z)
+    x = _clamp(base_x + dx, _MAP_MIN_X, _MAP_MAX_X)
+    if location.type == "pier":
+        x = _clamp(_east_shore_x(x, z) - 0.3, _MAP_MIN_X, _MAP_MAX_X)
+    return (x, z)
+
+
+def build_creature_projection(creature: WorldCreature, surface_part=None) -> dict:
+    return {
+        "kind": "creature",
+        "id": creature.id,
+        "name": normalize_text(creature.name),
+        "creature_kind": normalize_text(creature.kind),
+        "role": "exila" if creature.kind == "exila" else normalize_text(creature.kind),
+        "state": normalize_text(creature.state),
+        "surface_part": normalize_text(surface_part) if surface_part else None,
+        "instance_id": None,
+        "appearance_version": None,
     }
 
 
@@ -721,6 +840,289 @@ def _scene_canonical_refs(scene: dict) -> list[dict]:
     return refs
 
 
+def _metadata_dict(obj: WorldObject) -> dict:
+    try:
+        parsed = json.loads(obj.object_metadata or "{}")
+    except (ValueError, TypeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _frustum_contains(camera3d: dict, viewport: dict, point: tuple) -> bool:
+    pos = camera3d["position"]
+    tgt = camera3d["target"]
+    fov = camera3d.get("fov")
+    if fov is None:
+        fov = 42.0
+    fx, fy, fz = tgt[0] - pos[0], tgt[1] - pos[1], tgt[2] - pos[2]
+    px, py, pz = point[0] - pos[0], point[1] - pos[1], point[2] - pos[2]
+    fl = math.hypot(fx, fy, fz)
+    pl = math.hypot(px, py, pz)
+    if fl <= 0 or pl <= 0:
+        return False
+    dot = (fx * px + fy * py + fz * pz) / (fl * pl)
+    if dot <= 0:
+        return False
+    angle = math.acos(max(-1.0, min(1.0, dot)))
+    vfov = math.radians(fov)
+    aspect = viewport["w"] / viewport["h"]
+    tan_h = math.tan(vfov / 2) * aspect
+    half = math.atan(math.sqrt(math.tan(vfov / 2) ** 2 + tan_h ** 2))
+    return angle <= half + 0.05
+
+
+def _validate_geometry(geometry: dict) -> dict:
+    """Normalize client geometry; malformed shapes raise ValueError (422)."""
+    out = {
+        "anchor_offset": None, "surface_kind": None, "surface_part": None,
+        "depth": None, "camera3d": None, "viewport": None,
+        "parent_location_id": None, "entity_version": None,
+    }
+    if not isinstance(geometry, dict):
+        raise ValueError("geometry must be an object")
+    offset = geometry.get("anchor_offset")
+    if offset is not None:
+        if not isinstance(offset, dict):
+            raise ValueError("anchor_offset must be an object")
+        out["anchor_offset"] = tuple(
+            round(_as_number(offset.get(k), f"anchor_offset.{k}"), 3)
+            for k in ("dx", "dy", "dz")
+        )
+    surface_kind = geometry.get("surface_kind")
+    if surface_kind is not None:
+        if surface_kind not in SURFACE_KINDS:
+            raise ValueError("surface_kind is invalid")
+        out["surface_kind"] = surface_kind
+    surface_part = geometry.get("surface_part")
+    if surface_part is not None:
+        # MINOR-6: closed enumeration of client surface parts.
+        if surface_part not in ALLOWED_SURFACE_PARTS:
+            raise ValueError("surface_part is invalid")
+        out["surface_part"] = surface_part
+    depth = geometry.get("depth")
+    if depth is not None:
+        depth = _as_number(depth, "depth")
+        if depth < 0:
+            raise ValueError("depth must be >= 0")
+        out["depth"] = depth
+    camera3d = geometry.get("camera3d")
+    if camera3d is not None:
+        if not isinstance(camera3d, dict):
+            raise ValueError("camera3d must be an object")
+        parsed = {}
+        for key in ("position", "target"):
+            vec = camera3d.get(key)
+            if not isinstance(vec, dict):
+                raise ValueError(f"camera3d.{key} must be an object")
+            parsed[key] = tuple(
+                _as_number(vec.get(axis), f"camera3d.{key}.{axis}")
+                for axis in ("x", "y", "z")
+            )
+        fov = camera3d.get("fov")
+        if fov is not None:
+            fov = _as_number(fov, "camera3d.fov")
+            if not (5 <= fov <= 120):
+                raise ValueError("camera3d.fov out of range")
+        parsed["fov"] = fov
+        out["camera3d"] = parsed
+    viewport = geometry.get("viewport")
+    if viewport is not None:
+        if not isinstance(viewport, dict):
+            raise ValueError("viewport must be an object")
+        w = viewport.get("w")
+        h = viewport.get("h")
+        if (isinstance(w, bool) or isinstance(h, bool)
+                or not isinstance(w, (int, float)) or not isinstance(h, (int, float))
+                or not math.isfinite(float(w)) or not math.isfinite(float(h))
+                or not (0 < float(w) <= 8000) or not (0 < float(h) <= 8000)):
+            raise ValueError("viewport dimensions are invalid")
+        out["viewport"] = {"w": float(w), "h": float(h)}
+    parent_location_id = geometry.get("parent_location_id")
+    if parent_location_id is not None:
+        out["parent_location_id"] = _require_int_id(
+            parent_location_id, "parent_location_id")
+    entity_version = geometry.get("entity_version")
+    if entity_version is not None:
+        if isinstance(entity_version, bool) or not isinstance(entity_version, (str, int)):
+            raise ValueError("entity_version must be a string")
+        out["entity_version"] = str(entity_version)
+    return out
+
+
+def resolve_visibility(
+    session: Session, observer: Character, kind: str,
+    target_id_str: str | None, geometry: dict,
+) -> dict:
+    """#491 D2/D3 visibility resolver (fresh roots only; frozen descendants
+    inherit their parent tier and never reach here).
+
+    Returns {tier, surface_kind, surface_part, anchor_offset,
+    parent_location_id, claimed_location_id}. Raises VisibilityRefusal with
+    a generic reason (OUT_OF_REACH/NOT_VISIBLE/CLOSED/UNAVAILABLE) or
+    ValueError for malformed geometry. Legacy requests (no geometry) keep
+    the historical co-location rules and tier ``legacy``.
+    """
+    geo = _validate_geometry(geometry or {})
+    has_geometry = any(geo[k] is not None for k in (
+        "anchor_offset", "surface_kind", "camera3d", "viewport",
+        "parent_location_id"))
+    result = {
+        "tier": TIER_LEGACY, "surface_kind": geo["surface_kind"],
+        "surface_part": geo["surface_part"], "anchor_offset": geo["anchor_offset"],
+        "parent_location_id": geo["parent_location_id"],
+        "claimed_location_id": None,
+    }
+    if not has_geometry and kind != "creature":
+        return result
+    world_id = observer.world_id
+    offset = geo["anchor_offset"]
+    offset_len = math.hypot(*offset) if offset else 0.0
+
+    def claimed_anchor(location_id):
+        if location_id is None:
+            return None
+        loc = session.get(Location, location_id)
+        if loc is None or loc.world_id != world_id:
+            return None
+        return location_anchor(loc)
+
+    def check_frustum(location_id):
+        if geo["camera3d"] is None or geo["viewport"] is None or offset is None:
+            return
+        if geo["surface_kind"] == "sky":
+            return  # sky carries no depth; envelope only (documented limit)
+        anchor = claimed_anchor(location_id)
+        if anchor is None:
+            return
+        point = (anchor[0] + offset[0], offset[1], anchor[1] + offset[2])
+        if not _frustum_contains(geo["camera3d"], geo["viewport"], point):
+            raise VisibilityRefusal(
+                "NOT_VISIBLE", "selection is outside the camera view")
+
+    def check_closed(loc):
+        if loc is not None and str(getattr(loc, "access_level", "public")) != "public":
+            raise VisibilityRefusal("CLOSED", "location is closed")
+
+    # Branch C: background ray (sky/water/terrain, no entity target).
+    if geo["surface_kind"] in BACKGROUND_SURFACE_KINDS and kind in ("region", "location"):
+        loc_id = geo["parent_location_id"]
+        if kind == "location" and target_id_str is not None:
+            loc_id = int(target_id_str)
+        loc = session.get(Location, loc_id) if loc_id is not None else None
+        if loc is None or loc.world_id != world_id:
+            raise VisibilityRefusal(
+                "NOT_VISIBLE", "background selection has no valid location")
+        check_closed(loc)
+        if geo["surface_kind"] != "sky" and offset is not None and offset_len > DISTANT_ENV:
+            raise VisibilityRefusal(
+                "OUT_OF_REACH", "background selection is too far from its location")
+        check_frustum(loc.id)
+        result.update(tier=TIER_BACKGROUND, claimed_location_id=int(loc.id))
+        return result
+
+    if kind == "location":
+        loc_id = _require_int_id(target_id_str, "target id")
+        loc = session.get(Location, loc_id)
+        if loc is None or loc.world_id != world_id:
+            raise LookupError(f"location not found: {loc_id}")
+        result["claimed_location_id"] = int(loc.id)
+        if int(loc.id) == int(observer.location_id):
+            if has_geometry and offset is not None:
+                if geo["surface_kind"] in ("piling", "deck"):
+                    if loc.type != "pier":
+                        raise VisibilityRefusal(
+                            "NOT_VISIBLE", "pier surface claimed at a non-pier location")
+                    if offset_len > PIER_ENV:
+                        raise VisibilityRefusal(
+                            "OUT_OF_REACH", "pier surface is outside the pier envelope")
+                elif geo["surface_kind"] == "structure":
+                    if offset_len > ENTITY_ENV:
+                        raise VisibilityRefusal(
+                            "OUT_OF_REACH", "structure is outside its location envelope")
+                elif offset_len > REACH_LOCAL:
+                    raise VisibilityRefusal(
+                        "OUT_OF_REACH", "selection is outside reach of this location")
+            check_frustum(loc.id)
+            result["tier"] = TIER_NEAR if has_geometry else TIER_LEGACY
+            return result
+        # Branch B: distant public exterior (validated geometry required).
+        if not has_geometry:
+            raise LookupError(f"location not accessible: {loc_id}")
+        check_closed(loc)
+        if offset is not None and offset_len > DISTANT_ENV:
+            raise VisibilityRefusal(
+                "OUT_OF_REACH", "distant selection is implausible for its location")
+        check_frustum(loc.id)
+        result["tier"] = TIER_EXTERIOR
+        return result
+
+    if kind == "region":
+        # Root region without a validated background pick stays refused by
+        # the caller (parent requirement preserved outside Branch C).
+        return result
+
+    # Entity targets: world_object / character / creature.
+    entity_location_id = None
+    held = False
+    if kind == "world_object":
+        obj_id = _require_int_id(target_id_str, "target id")
+        obj = session.get(WorldObject, obj_id)
+        if obj is None or obj.world_id != world_id:
+            raise LookupError(f"world object not found: {obj_id}")
+        entity_location_id = obj.location_id
+        meta = _metadata_dict(obj)
+        # Carried crates are unowned voyage objects: the carrying phase +
+        # holder id is the envelope, independent of ownership (D5).
+        carried = (
+            meta.get("offer_crate") is True
+            and meta.get("phase") == "carrying"
+            and meta.get("executor_id") == observer.id
+        )
+        if obj.owner_character_id == observer.id:
+            # MINOR-5: worn means worn === true (strict), matching D5.
+            held = meta.get("worn") is True or carried
+        else:
+            held = carried
+        if (geo["entity_version"] is not None
+                and str(obj.appearance_version or 1) != geo["entity_version"]):
+            raise VisibilityRefusal(
+                "NOT_VISIBLE", "entity version changed since selection")
+    elif kind == "character":
+        char = session.get(Character, target_id_str) if target_id_str else None
+        if char is None or char.world_id != world_id or not char.alive:
+            raise LookupError(f"character not accessible: {target_id_str}")
+        entity_location_id = char.location_id
+    else:  # creature
+        creature = session.get(WorldCreature, target_id_str) if target_id_str else None
+        if (creature is None or creature.world_id != world_id
+                or creature.location_id is None or creature.state == "boat_away"):
+            raise LookupError(f"creature not accessible: {target_id_str}")
+        entity_location_id = creature.location_id
+
+    result["claimed_location_id"] = (
+        int(entity_location_id) if entity_location_id is not None else None)
+    if held:
+        # Worn/carried by the observer: ownership is the envelope; the
+        # anchor offset is relative to the object's home location anchor
+        # and may legitimately be large while carried.
+        check_frustum(entity_location_id)
+        result["tier"] = TIER_NEAR
+        return result
+    if entity_location_id is None or int(entity_location_id) != int(observer.location_id):
+        raise VisibilityRefusal(
+            "NOT_VISIBLE", "target is not at the observer location")
+    if has_geometry and offset is not None:
+        if geo["surface_kind"] in ("creature_part", "object_part") and offset_len > ENTITY_ENV:
+            raise VisibilityRefusal(
+                "OUT_OF_REACH", "detail is outside its entity envelope")
+        elif offset_len > REACH_LOCAL:
+            raise VisibilityRefusal(
+                "OUT_OF_REACH", "selection is outside reach of this location")
+    check_frustum(entity_location_id)
+    result["tier"] = TIER_NEAR if has_geometry else TIER_LEGACY
+    return result
+
+
 def build_snapshot(
     session: Session,
     observer_character: Any,
@@ -762,7 +1164,14 @@ def build_snapshot(
 
     parent_ctx = _parent_context(parent_observation, observer)
     if kind == "region" and parent_ctx is None:
-        raise LookupError("region observation requires an authorized parent")
+        # #491 Branch C: a validated background pick (surface + claimed
+        # location) may root a region; anything else keeps the parent rule.
+        _bg_peek = (
+            target_spec.get("surface_kind") in BACKGROUND_SURFACE_KINDS
+            and target_spec.get("parent_location_id") is not None
+        )
+        if not _bg_peek:
+            raise LookupError("region observation requires an authorized parent")
 
     # Environment + scene: inherited from a parent observation when present
     # (conditions of the original observation are inherited), otherwise a
@@ -804,6 +1213,8 @@ def build_snapshot(
         target_id_str = str(_require_int_id(target_raw_id, "target id"))
     elif kind == "character":
         target_id_str = _require_character_id(target_raw_id)
+    elif kind == "creature":
+        target_id_str = _require_character_id(target_raw_id)
     elif kind == "region":
         if target_raw_id is not None:
             target_id_str = _require_character_id(target_raw_id)
@@ -814,6 +1225,34 @@ def build_snapshot(
         if parent_snapshot is not None
         else None
     )
+
+    # #491 D3: visibility resolution BEFORE cache hashing (the filtered
+    # projection below is what gets hashed and prompted). Frozen
+    # descendants inherit the parent tier/context and are never re-resolved
+    # against today's world.
+    _geometry = {
+        k: target_spec.get(k) for k in (
+            "anchor_offset", "surface_kind", "surface_part", "depth",
+            "camera3d", "viewport", "parent_location_id", "entity_version",
+        )
+    }
+    if parent_ctx is not None:
+        _parent_vis = (
+            parent_snapshot.get("visibility")
+            if isinstance(parent_snapshot, dict) else None
+        ) or {}
+        _offset = _parent_vis.get("anchor_offset")
+        visibility = {
+            "tier": _parent_vis.get("tier") or TIER_LEGACY,
+            "surface_kind": _parent_vis.get("surface_kind") or _geometry.get("surface_kind"),
+            "surface_part": _parent_vis.get("surface_part") or _geometry.get("surface_part"),
+            "anchor_offset": tuple(_offset) if isinstance(_offset, (list, tuple)) else None,
+            "parent_location_id": _parent_vis.get("parent_location_id"),
+            "claimed_location_id": _parent_vis.get("claimed_location_id"),
+        }
+    else:
+        visibility = resolve_visibility(
+            session, observer, kind, target_id_str, _geometry)
 
     if kind == "region":
         target_projection = {
@@ -860,12 +1299,20 @@ def build_snapshot(
             # Only observer-owned objects can carry ownership != public.
             if target_projection.get("ownership") != "public":
                 is_private = True
+    elif parent_ctx is not None and kind in (
+        "world_object", "character", "creature", "location",
+    ):
+        # Frozen descendants never resolve a missing historical target
+        # from today's world (D3).
+        raise LookupError("parent target not in frozen snapshot")
     elif kind == "location":
         loc_id = _require_int_id(target_raw_id, "target id")
         target_loc = session.get(Location, loc_id)
         if target_loc is None or target_loc.world_id != world_id:
             raise LookupError(f"location not found: {loc_id}")
-        if target_loc.id != observer.location_id:
+        if target_loc.id != observer.location_id and visibility["tier"] not in (
+            TIER_EXTERIOR, TIER_BACKGROUND,
+        ):
             raise LookupError(f"location not accessible: {loc_id}")
         target_projection = build_location_projection(target_loc)
         target_projection["kind"] = "location"
@@ -878,12 +1325,18 @@ def build_snapshot(
         obj = session.get(WorldObject, obj_id)
         if obj is None or obj.world_id != world_id:
             raise LookupError(f"world object not found: {obj_id}")
+        _meta = _metadata_dict(obj)
+        _carried_by_observer = (
+            _meta.get("offer_crate") is True
+            and _meta.get("phase") == "carrying"
+            and _meta.get("executor_id") == observer.id
+        )
         if obj.owner_character_id == observer.id:
             ownership = "observer"
         elif (
             obj.owner_character_id is None
             and obj.owner_organization_id is None
-            and obj.location_id == observer.location_id
+            and (obj.location_id == observer.location_id or _carried_by_observer)
         ):
             ownership = "public"
         else:
@@ -899,6 +1352,23 @@ def build_snapshot(
         appearance_version = target_projection["appearance_version"]
         if ownership != "public":
             is_private = True
+    elif kind == "creature":
+        creature = session.get(WorldCreature, target_id_str)
+        if (
+            creature is None
+            or creature.world_id != world_id
+            or creature.location_id is None
+            or creature.state == "boat_away"
+            or creature.location_id != observer.location_id
+        ):
+            raise LookupError(f"creature not accessible: {target_id_str}")
+        target_projection = build_creature_projection(
+            creature,
+            visibility.get("surface_part") or target_spec.get("surface_part"),
+        )
+        target_projection["instance_id"] = instance_override
+        target_instance_id = instance_override
+        appearance_version = None
     else:  # character
         character = session.get(Character, target_id_str)
         if (
@@ -920,6 +1390,31 @@ def build_snapshot(
             })
         if character.id == observer.id or character.user_id is not None:
             is_private = True
+
+    # #491 D3 tier projection (fresh roots): exterior/background expose
+    # only the claimed location's public environment — no occupants,
+    # contents or private references. Applied before hashing/prompt.
+    if parent_ctx is None and visibility["tier"] in (TIER_EXTERIOR, TIER_BACKGROUND):
+        _claimed_id = visibility.get("claimed_location_id")
+        _claimed_loc = (
+            session.get(Location, _claimed_id) if _claimed_id is not None else None
+        )
+        if _claimed_loc is not None and _claimed_loc.world_id == world_id:
+            environment = build_environment_state(
+                session, observer, _claimed_loc, current_game_ts)
+        scene = {"characters": [], "objects": []}
+        target_refs = []
+        if visibility["tier"] == TIER_BACKGROUND:
+            target_projection = {
+                "kind": "region",
+                "id": target_id_str,
+                "instance_id": instance_override,
+                "appearance_version": None,
+                "surface_kind": visibility.get("surface_kind"),
+                "surface_part": visibility.get("surface_part"),
+            }
+            target_instance_id = instance_override
+            appearance_version = None
 
     # Scene privacy: any visible player character (other than the excluded
     # observer) makes the snapshot observer-specific. Own canonical refs
@@ -950,6 +1445,19 @@ def build_snapshot(
             "parent_target": parent_ctx["target_meta"],
         }
 
+    _vis_offset = visibility.get("anchor_offset")
+    visibility_public = {
+        "tier": visibility.get("tier") or TIER_LEGACY,
+        "surface_kind": visibility.get("surface_kind"),
+        "surface_part": visibility.get("surface_part"),
+        "anchor_offset": (
+            [round(float(v), 3) for v in _vis_offset]
+            if isinstance(_vis_offset, (list, tuple)) else None
+        ),
+        "parent_location_id": visibility.get("parent_location_id"),
+        "claimed_location_id": visibility.get("claimed_location_id"),
+    }
+
     snapshot = {
         "contract": CONTRACT,
         "world_id": world_id,
@@ -960,6 +1468,7 @@ def build_snapshot(
         "scene": scene,
         "references": reference_versions,
         "lineage": lineage,
+        "visibility": visibility_public,
     }
 
     visible_state_hash = _sha256_hex(canonical_json(snapshot))
@@ -1011,4 +1520,5 @@ def build_snapshot(
             parent_ctx["parent_observation_id"] if parent_ctx else None),
         "observer_character_id": observer.id,
         "world_id": world_id,
+        "visibility": visibility_public,
     }

@@ -249,6 +249,12 @@ def create_app(
         from app.db.models import ensure_world_object_visual_columns
 
         ensure_world_object_visual_columns(session_factory.kw["bind"])
+        # #491 MAJOR-2: widen the observation target-kind CHECK to include
+        # 'creature' on pre-#491 DBs (idempotent table rebuild, no-op when
+        # the constraint already allows it).
+        from app.db.models import ensure_observation_target_kind_check
+
+        ensure_observation_target_kind_check(session_factory.kw["bind"])
         # #477 PR-6 review: world_creatures review columns for pre-review DBs.
         from app.db.models import ensure_world_creature_columns
 

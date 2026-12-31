@@ -584,7 +584,7 @@ async function mountWorld3d(host) {
     session.runtime = mount(host, {
       onFailure: fallback,
       isLensOpen: () => lensState.open,
-      onLensRequest(frame, entity, clientPoint, pick) {
+      onLensRequest(frame, entity, clientPoint, pick, geometry) {
         if (!current()) return;
         if (!lensState.open) toggleLens();
         // R5 (#503): viewport bounds and client point come from the resolved
@@ -592,26 +592,100 @@ async function mountWorld3d(host) {
         const box = pick?.viewportBounds || null;
         const point = pick?.clientPoint || clientPoint;
         if (frame.hit && entity?.id != null && box && point) {
-          // #477 PR-6: a lens hit on the Exila avatar maps to her LOCATION.
-          if (entity.kind === "exila" || entity.role === "exila") {
-            const locId = entity.locationId ?? (exilaCreature() || {}).location_id;
-            if (locId == null) {
-              showLensHint("Эксила сейчас не на месте.");
-              return;
-            }
-            const loc = (S.mapLocations || [])
-              .find((l) => String(l.id) === String(locId));
-            startLensObservation({ kind: "location", id: String(locId) },
-              loc && loc.name ? loc.name : entity.name,
-              lensArea(point, point, box, false), "scene");
-            return;
-          }
+          // #491 D4: creature targets use the real creature id (the old
+          // exila->location mapping is retired; m483:214 re-anchored).
           const kind = entity.kind === "object" ? "world_object" : entity.kind;
+          const geom = {};
+          if (geometry?.anchor_offset) geom.anchor_offset = geometry.anchor_offset;
+          if (geometry?.parent_location_id != null) {
+            geom.parent_location_id = geometry.parent_location_id;
+          }
+          if (kind === "creature") geom.surface_kind = "creature_part";
+          if (kind === "world_object") geom.surface_kind = "object_part";
           startLensObservation({ kind, id: String(entity.id) }, entity.name,
-            lensArea(point, point, box, false), "scene");
+            lensArea(point, point, box, false), "scene",
+            Object.keys(geom).length ? { geometry: geom } : {});
         } else {
           showLensHint("Выберите место или объект. Для области без цели сначала откройте снимок.");
         }
+      },
+      // #491 D1/D6: a canvas selection arrives with its crop + hit already
+      // resolved in one rendered frame; the crop stays in the lens card.
+      onLensSelection(selection) {
+        if (!current() || !selection) return;
+        if (!lensState.open) toggleLens();
+        const hit = selection.hit || {};
+        const ent = selection.entity || null;
+        const geom = {};
+        if (selection.anchorOffset) geom.anchor_offset = selection.anchorOffset;
+        if (selection.locationId != null) geom.parent_location_id = selection.locationId;
+        if (selection.camera) {
+          geom.camera3d = {
+            position: selection.camera.position,
+            target: selection.camera.target,
+            fov: selection.camera.fov,
+          };
+          geom.viewport = selection.viewport;
+        }
+        if (hit.surfaceKind) geom.surface_kind = hit.surfaceKind;
+        let part = hit.surfacePart || null;
+        if (ent?.kind === "creature" && part === "paw_key" && ent.role !== "exila") part = "paw";
+        if (part) geom.surface_part = part;
+        if (typeof hit.depth === "number" && Number.isFinite(hit.depth)) geom.depth = hit.depth;
+        const locName = selection.locationId != null
+          ? ((S.mapLocations || []).find((l) => String(l.id) === String(selection.locationId)) || {}).name
+          : null;
+        let target, label, view = "detail";
+        if (ent?.kind === "creature") {
+          target = { kind: "creature", id: String(ent.id) };
+          label = ent.name || "Существо";
+          if (!geom.surface_kind) geom.surface_kind = "creature_part";
+        } else if (ent?.kind === "character") {
+          target = { kind: "character", id: String(ent.id) };
+          label = ent.name || "Персонаж";
+        } else if (ent?.kind === "object") {
+          target = { kind: "world_object", id: String(ent.id) };
+          label = ent.name || "Объект";
+          if (!geom.surface_kind) geom.surface_kind = "object_part";
+        } else if (ent?.kind === "location") {
+          target = { kind: "location", id: String(ent.id) };
+          label = ent.name || locName || "Место";
+        } else if (["deck", "piling", "structure"].includes(hit.surfaceKind)
+          && selection.locationId != null) {
+          target = { kind: "location", id: String(selection.locationId) };
+          label = locName || "Место";
+        } else {
+          target = { kind: "region", id: null };
+          label = locName || "Область";
+          view = "scene";
+        }
+        const cam = selection.camera || {};
+        const dist = Number(cam.distance);
+        const cameraOverride = {
+          view,
+          yaw: Math.round((Number(cam.yaw) || 0) * 180 / Math.PI),
+          pitch: Math.round((Number(cam.pitch) || 0) * 180 / Math.PI),
+          zoom: Number.isFinite(dist) && dist > 0
+            ? Math.max(1, Math.min(8, Math.round(120 / dist))) : 1,
+        };
+        startLensObservation(target, label, selection.rect, view, {
+          geometry: geom,
+          cameraOverride,
+          previewOverride: selection.cropDataUrl ? {
+            url: selection.cropDataUrl,
+            ratio: selection.crop.width / Math.max(1, selection.crop.height),
+            area: selection.rect,
+          } : undefined,
+        });
+      },
+      onLensCancel(source) {
+        if (!current() || source === "guard") return;
+        if (lensState.drag) {
+          clearLensDrag();
+          renderLens();
+          return;
+        }
+        if (lensState.open) toggleLens();
       },
       onReady() {
         if (!current()) return;
@@ -3749,6 +3823,13 @@ function mmoTopPill() {
 const lensState = { open: false, notice: false, host: null, stack: [], seq: 0,
   bound: false, drag: null, outline: null, markLayer: null, markWrapper: null, hint: "" };
 const LENS_HINT = "Выберите место или объект. На снимке можно выделить область.";
+/* #491 D3: generic visibility refusal reasons (server detail prefix). */
+const LENS_REFUSAL_REASONS = {
+  OUT_OF_REACH: "Выбранная деталь вне досягаемости с этого места.",
+  NOT_VISIBLE: "Выбранное сейчас не видно с этого места.",
+  CLOSED: "Это место закрыто для осмотра.",
+  UNAVAILABLE: "Осмотр сейчас недоступен.",
+};
 const LENS_HTTP_ERRORS = {
   403: "Наблюдение недоступно этому персонажу.",
   404: "Место или объект недоступны для осмотра.",
@@ -3806,6 +3887,34 @@ function toggleLens() {
 function lensLabel(frame) {
   const ts = frame.dto?.captured_game_ts;
   return Number.isFinite(ts) ? `${frame.label} · ${dayTime(ts)}` : frame.label;
+}
+
+function lensTargetLabel(target) {
+  const kind = target?.kind;
+  return { world_object: "Объект", character: "Персонаж", location: "Место",
+    region: "Район", creature: "Существо" }[kind] || "Снимок";
+}
+
+/* #491 D6: album open is GET-only and timestamped; re-clicking an old
+   photo never generates or mutates world state. */
+function openAlbumObservation(item) {
+  if (!item || item.id == null || !S.character) return;
+  if (!lensState.open) toggleLens();
+  const area = item.area && typeof item.area === "object"
+    ? item.area : { kind: "full", x: 0, y: 0, w: 10000, h: 10000 };
+  const frame = {
+    body: { observer_character_id: String(S.character.id), target: item.target,
+      area, camera: { view: "scene", yaw: 0, pitch: 0, zoom: 1 } },
+    label: lensTargetLabel(item.target),
+    dto: item,
+    message: item.status === "pending" ? "Готовим снимок…"
+      : (item.status === "ready" ? "" : "Снимок недоступен."),
+    retryable: item.retryable === true,
+    mark: { area },
+  };
+  lensState.stack = [frame];
+  lensState.hint = "";
+  renderLens();
 }
 
 function lensMarkArea(frame) {
@@ -3872,14 +3981,40 @@ function renderLens() {
   const heading = el("h2", { tabindex: "-1" }, "Лупа");
   const restoreFocus = host.contains(document.activeElement);
   const kids = [heading];
-  if (stack.length > 1) {
-    kids.push(el("ol", { class: "m3-lens-crumb", "aria-label": "Цепочка снимков" },
-      stack.map(entry => el("li", entry === frame ? { "aria-current": "step" } : {}, lensLabel(entry)))),
-    el("button", { type: "button", onclick: () => {
-      ++lensState.seq;
-      lensState.stack.pop();
-      lensState.hint = "";
-      renderLens();
+  if (stack.length > 1 || frame?.dto?.parent_observation_id != null) {
+    if (stack.length > 1) {
+      kids.push(el("ol", { class: "m3-lens-crumb", "aria-label": "Цепочка снимков" },
+        stack.map(entry => el("li", entry === frame ? { "aria-current": "step" } : {}, lensLabel(entry)))));
+    }
+    kids.push(el("button", { type: "button", onclick: async () => {
+      if (stack.length > 1) {
+        ++lensState.seq;
+        lensState.stack.pop();
+        lensState.hint = "";
+        renderLens();
+        return;
+      }
+      // #491 D6: lazy GET-only Back from the album via the safe parent id.
+      const parentId = frame.dto.parent_observation_id;
+      const seq = ++lensState.seq;
+      try {
+        const data = await api(`/visual/observations/${parentId}`);
+        if (seq !== lensState.seq) return;
+        const dto = data?.observation;
+        if (!dto?.id) throw new Error("Missing parent observation");
+        lensState.stack = [{
+          body: { observer_character_id: String(S.character.id), target: dto.target,
+            area: dto.area || { kind: "full", x: 0, y: 0, w: 10000, h: 10000 },
+            camera: { view: "scene", yaw: 0, pitch: 0, zoom: 1 } },
+          label: lensTargetLabel(dto.target),
+          dto, message: "",
+          mark: frame.dto.area ? { area: frame.dto.area } : undefined,
+        }];
+        lensState.hint = "";
+        renderLens();
+      } catch {
+        if (seq === lensState.seq) showLensHint("Не удалось открыть исходный снимок.");
+      }
     } }, "Назад"));
   }
   kids.push(el("p", { class: "m3-lens-hint", role: "status" }, hint || LENS_HINT));
@@ -3914,12 +4049,18 @@ function renderLens() {
           `Снимок · ${lensLabel(frame)}`,
           dto.is_current === false ? ` · устарел: ${LENS_STALE_REASONS[dto.stale_reason] || dto.stale_reason || "причина не указана"}` : ""));
     } else {
-      if (frame.preview) kids.push(lensPreviewNode(frame.preview));
+      if (frame.preview) kids.push(lensPreviewNode(frame.preview, frame.refused === true));
       else if (frame.fragment) kids.push(el("img", { class: "m3-lens-fragment",
         src: frame.fragment, alt: "Фрагмент исходного снимка" }));
       kids.push(el("p", { role: "status" }, frame.message));
       if (frame.retryable) kids.push(el("button", { type: "button",
         onclick: () => requestLensObservation(frame, true) }, "Повторить"));
+      else if (!frame.pending && frame.preview && frame.body) {
+        // #491 VISUAL-7: a refused selection keeps its dimmed crop and a
+        // fresh retry (retry:true stays reserved for failed renders).
+        kids.push(el("button", { type: "button",
+          onclick: () => requestLensObservation(frame, false) }, "Повторить"));
+      }
     }
   }
   kids.push(el("button", { type: "button", onclick: () => {
@@ -3938,9 +4079,10 @@ function showLensHint(text) {
   renderLens();
 }
 
-function lensPreviewNode({ url, area, ratio }) {
+function lensPreviewNode({ url, area, ratio }, dimmed = false) {
   const { x, y, w, h } = area;
-  const node = el("div", { class: "m3-lens-fragment", role: "img", "aria-label": "Локальный фрагмент" });
+  const node = el("div", { class: dimmed ? "m3-lens-fragment is-dimmed" : "m3-lens-fragment",
+    role: "img", "aria-label": "Локальный фрагмент" });
   node.style.backgroundImage = `url(${JSON.stringify(url)})`;
   node.style.backgroundSize = `${1000000 / w}% ${1000000 / h}%`;
   node.style.backgroundPosition = `${w < 10000 ? 100 * x / (10000 - w) : 0}% ${h < 10000 ? 100 * y / (10000 - h) : 0}%`;
@@ -3949,10 +4091,25 @@ function lensPreviewNode({ url, area, ratio }) {
 }
 
 function startLensObservation(target, label, area, view,
-  { parent, assetId, image, previewArea = area, mark, lesson } = {}) {
+  { parent, assetId, image, previewArea = area, mark, lesson,
+    geometry, cameraOverride, previewOverride } = {}) {
   if (!lensState.open || !S.user || S.character?.id == null) return;
   const body = { observer_character_id: String(S.character.id), target, area,
-    camera: { view, yaw: 0, pitch: 0, zoom: 1 } };
+    camera: cameraOverride || { view, yaw: 0, pitch: 0, zoom: 1 } };
+  // #491: 3D geometry rides only when the selection carried it (legacy
+  // bodies stay byte-identical).
+  if (geometry) {
+    if (geometry.anchor_offset) body.anchor_offset = geometry.anchor_offset;
+    if (geometry.surface_kind) body.surface_kind = geometry.surface_kind;
+    if (geometry.surface_part) body.surface_part = geometry.surface_part;
+    if (typeof geometry.depth === "number") body.depth = geometry.depth;
+    if (geometry.camera3d) body.camera3d = geometry.camera3d;
+    if (geometry.viewport) body.viewport = geometry.viewport;
+    if (geometry.parent_location_id != null) {
+      body.parent_location_id = geometry.parent_location_id;
+    }
+    if (geometry.entity_version != null) body.entity_version = geometry.entity_version;
+  }
   if (parent) body.parent_observation_id = parent.dto.id;
   else if (assetId != null) body.source_asset_id = assetId;
   const frame = { body, label, mark, lesson: lesson === true };
@@ -3966,8 +4123,9 @@ function startLensObservation(target, label, area, view,
       slot: actCtx.slot, day: actCtx.day,
     };
   }
+  if (previewOverride) frame.preview = previewOverride;
   const url = image?.currentSrc || image?.src;
-  if (url && image.naturalWidth && image.naturalHeight) {
+  if (!frame.preview && url && image.naturalWidth && image.naturalHeight) {
     const { kind, x, y, w, h } = previewArea;
     const clamp = n => Math.max(0, Math.min(8000, n - 1000));
     frame.preview = { url, ratio: image.naturalWidth / image.naturalHeight,
@@ -3986,6 +4144,7 @@ async function requestLensObservation(frame, retry = false) {
   const flight = { seq: ++lensState.seq, user: S.user, characterId: frame.body.observer_character_id };
   frame.dto = null;
   frame.pending = true;
+  frame.refused = false;
   frame.retryable = false;
   frame.message = "Готовим снимок…";
   lensState.hint = "";
@@ -4028,6 +4187,12 @@ async function requestLensObservation(frame, retry = false) {
       return;
     }
     frame.message = LENS_HTTP_ERRORS[error.status] || "Не удалось получить снимок.";
+    const refusal = /OUT_OF_REACH|NOT_VISIBLE|CLOSED|UNAVAILABLE/
+      .exec(String(error.detail || error.message || ""));
+    if (refusal) {
+      frame.message = LENS_REFUSAL_REASONS[refusal[0]];
+      frame.refused = true;
+    }
     if (error.status === 429 && /^\d+$/.test(error.retryAfter || "")) {
       frame.message += ` Повторный запрос через ${error.retryAfter} сек.`;
     }
@@ -4108,6 +4273,20 @@ function bindLens() {
   lensState.bound = true;
   function cancelLens(event) {
     if (!lensState.open) return;
+    // #491: canvas gestures are owned by the 3D input controller — RMB is
+    // consumed on pointer-up there, and Esc cancels an active canvas rect
+    // before closing. Only swallow the contextmenu here.
+    if (event.type === "contextmenu"
+      && event.target?.closest?.(".world3d-canvas")) {
+      event.preventDefault();
+      return;
+    }
+    if (event.key === "Escape" && world3d?.runtime?.lensDragging?.()) {
+      world3d.runtime.cancelLensDrag();
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     event.preventDefault();
     event.stopImmediatePropagation();
     if (lensState.drag) clearLensDrag();
@@ -8342,13 +8521,13 @@ function placeExilaRosterRow(locId) {
     el("span", { class: "muted" }, "кошка-консьержка"))];
 }
 
-function openExilaLens(locationId) {
-  if (locationId == null) return;
-  const locs = Array.isArray(S.mapLocations) ? S.mapLocations : [];
-  const loc = locs.find((l) => String(l.id) === String(locationId));
+function openExilaLens(creature) {
+  // #491 D4/D5: the pet lesson now targets the real creature (the key at
+  // her paws is her creature_part, resolved server-side by creature id).
+  if (!creature || creature.id == null) return;
   if (!lensState.open) toggleLens();
-  startLensObservation({ kind: "location", id: String(locationId) },
-    loc && loc.name ? loc.name : "Эксила",
+  startLensObservation({ kind: "creature", id: String(creature.id) },
+    creature.name || "Эксила",
     { kind: "point", x: 5000, y: 5000, w: 2000, h: 2000 }, "scene",
     { lesson: true });
 }
@@ -8389,7 +8568,7 @@ async function interactExila(creature, action) {
     }
     if (action === "pet") {
       toast("Ключ у лап Эксилы — осмотри её");
-      openExilaLens(creature.location_id);
+      openExilaLens(creature);
     } else if (action === "call") {
       toast("Эксила откликнулась.");
     } else if (action === "gaze") {
@@ -15558,7 +15737,7 @@ const DIARY_TABS = [
 ];
 const DIARY_SNAP_TARGETS = {
   world_object: "Объект", character: "Персонаж",
-  location: "Место", region: "Район",
+  location: "Место", region: "Район", creature: "Существо",
 };
 
 async function viewDiary() {
@@ -16010,8 +16189,18 @@ async function viewDiary() {
         if (stale) {
           parts.push(el("div", { class: "muted diary-snap-stale" }, "Устарел"));
         }
-        return el("article", { class: "diary-snap",
-          "data-observation-id": String(item.id) }, ...parts);
+        const node = el("article", { class: "diary-snap",
+          "data-observation-id": String(item.id),
+          style: "cursor:pointer", title: "Открыть снимок",
+          role: "button", tabindex: "0" }, ...parts);
+        node.addEventListener("click", () => openAlbumObservation(item));
+        node.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            openAlbumObservation(item);
+          }
+        });
+        return node;
       });
       if (append) grid.append(...nodes);
       else grid.replaceChildren(...nodes);
