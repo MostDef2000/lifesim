@@ -75,9 +75,89 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
   ocean.position.y = -0.02;
   scene.add(ocean);
 
+  /* #490 D1: snapshot-driven environment cosmetics. Lighting/fog/wet
+     sheen come ONLY from the accepted snapshot (weather + time phase);
+     animation below is cosmetic phase only and never integrates hidden
+     elapsed time (per-frame delta is clamped and reset on suspend). */
+  const envState = {
+    phase: "day", enabled: false, precipitation: 0, wind: 0,
+    cloudiness: 0, visibility: 20, temperature: 15, raining: false,
+  };
+  let cosmeticT = 0;
+  let lastCosmeticNow = null;
+  /* Phase palette rationale (#490 round2): before #490 the renderer had
+     NO time-phase lighting — one constant day rig (bg 0xa6aa9a, warm sun
+     2.2, hemi 1.65) at every game hour. #490 D1 adds snapshot phases:
+     day keeps the base rig; dawn/dusk warm the sun (golden hour) and
+     raise window/lantern emissive; night is a readable moonlit rig —
+     dark blue-grey sky with denser fog, a pale hazy-moon sun, and warm
+     emissive windows + pier lantern carrying local warmth. Night must
+     stay legible (avatars/labels are gameplay), so darkness is carried
+     by background/fog color while the moon rig keeps subjects readable;
+     the post grade normalizes luminance, so sky/fog color and the warm
+     local lights are what separate night from day on screen. */
+  const PHASE_LIGHT = {
+    day: { bg: 0xa6aa9a, fog: 0.0026, sun: 0xffdd9d, sunI: 2.2, hemiI: 1.65, window: 0.25, lantern: 0.4 },
+    dawn: { bg: 0xb8a58e, fog: 0.0032, sun: 0xffc98a, sunI: 1.6, hemiI: 1.3, window: 0.9, lantern: 1.2 },
+    dusk: { bg: 0x9a7a5e, fog: 0.0038, sun: 0xffa050, sunI: 1.9, hemiI: 1.55, window: 1.6, lantern: 2.0 },
+    night: { bg: 0x2f3b47, fog: 0.0055, sun: 0xe8d9b8, sunI: 1.65, hemiI: 1.6, window: 2.0, lantern: 2.4 },
+  };
+  const hemiLight = scene.children.find((c) => c.isHemisphereLight);
+  function applyEnvironment() {
+    const spec = PHASE_LIGHT[envState.phase] || PHASE_LIGHT.day;
+    const cloud = envState.enabled ? Math.min(1, Math.max(0, envState.cloudiness || 0)) : 0;
+    const rainDim = envState.raining ? 0.55 : 1 - cloud * 0.35;
+    scene.background.setHex(spec.bg);
+    if (envState.raining) scene.background.lerp(new T.Color(0x6d7a7c), 0.35);
+    scene.fog.color.copy(scene.background);
+    let fogDensity = spec.fog * (1 + cloud * 0.6 + (envState.raining ? 0.5 : 0));
+    if (envState.enabled && envState.visibility < 1) fogDensity = Math.max(fogDensity, 0.012);
+    scene.fog.density = fogDensity;
+    sun.color.setHex(spec.sun);
+    sun.intensity = spec.sunI * rainDim;
+    if (hemiLight) hemiLight.intensity = spec.hemiI * (envState.raining ? 0.8 : 1);
+    if (materialsRef) {
+      const wet = envState.raining ? 0.35 : 0.85;
+      if (materialsRef.dock) materialsRef.dock.roughness = wet;
+      if (materialsRef.wood) materialsRef.wood.roughness = envState.raining ? 0.55 : 0.85;
+      if (materialsRef.plaster) materialsRef.plaster.roughness = envState.raining ? 0.6 : 0.9;
+      if (materialsRef.window) {
+        materialsRef.window.emissiveIntensity = spec.window + (envState.raining ? 0.3 : 0);
+      }
+      if (materialsRef.lantern) materialsRef.lantern.emissiveIntensity = spec.lantern;
+    }
+    ocean.material.roughness = envState.raining ? 0.45 : 0.85;
+    // #490 round2: soft lantern falloff (short radius, low intensity) —
+    // a warm pool at the deck head, never a hard disc on the ground.
+    if (lanternLight) lanternLight.intensity = spec.lantern > 1 ? 3 : 0;
+    if (rainMesh) rainMesh.visible = envState.raining;
+    if (glareMesh) {
+      glareMesh.material.opacity = envState.phase === "night" ? 0.05
+        : envState.raining ? 0.08 : 0.16;
+    }
+  }
+  function setEnvironment(next = {}) {
+    const w = next.weather || null;
+    envState.phase = ["day", "dawn", "dusk", "night"].includes(next.phase) ? next.phase : "day";
+    envState.enabled = !!(w && w.enabled);
+    envState.precipitation = envState.enabled ? Number(w.precipitation) || 0 : 0;
+    envState.wind = envState.enabled ? Number(w.wind) || 0 : 0;
+    envState.cloudiness = envState.enabled ? Number(w.cloudiness) || 0 : 0;
+    envState.visibility = envState.enabled ? Number(w.visibility) ?? 20 : 20;
+    envState.temperature = envState.enabled ? Number(w.temperature) || 0 : 0;
+    envState.raining = envState.enabled && envState.precipitation > 0.5;
+    applyEnvironment();
+  }
+  function resetCosmeticClock() { lastCosmeticNow = null; }
+  let materialsRef = null;
+  let lanternLight = null;
+  let rainMesh = null;
+  let glareMesh = null;
+
   /* #479 PR-4B: ink-and-gold palette + simple authored forms/scatter. */
   const palette = createMaterialPalette(T, { document });
   const materials = palette.materials;
+  materialsRef = materials;
   const unitBox = new T.BoxGeometry(1, 1, 1);
   // Triangular prism with a level base at y=0 and the ridge along depth (Z).
   const roofGeo = new T.CylinderGeometry(1, 1, 1, 3, 1);
@@ -96,8 +176,55 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
   const objectGroup = new T.Group();  // projected objects (LOD mid+)
   const objectDetail = new T.Group(); // crate edge bands (LOD near)
   const detailGroup = new T.Group();  // near-band detail rings
+  const foamGroup = new T.Group();    // #490 pooled foam at actual pilings
+  const ropeGroup = new T.Group();    // #490 near-only pier rope
+  const corridorGroup = new T.Group(); // #490 ground corridor tint ribbon
   scene.add(clusters, houses, scatterGroup, avatarGroup, creatureGroup,
-    objectGroup, objectDetail, detailGroup);
+    objectGroup, objectDetail, detailGroup, foamGroup, ropeGroup, corridorGroup);
+
+  /* #490 D1: shared cosmetic resources (one batched rain draw, pooled
+     foam rings, one water glare plane). No per-drop meshes. */
+  const windowGeo = new T.BoxGeometry(0.28, 0.34, 0.03);
+  const lanternGeo = new T.SphereGeometry(0.14, 10, 8);
+  const foamGeo = new T.RingGeometry(0.3, 0.46, 14);
+  foamGeo.rotateX(-Math.PI / 2);
+  const foamMat = new T.MeshBasicMaterial({ color: 0xeef6f2, transparent: true, opacity: 0.55, depthWrite: false });
+  const corridorMat = new T.MeshBasicMaterial({ color: 0xd8c48f, transparent: true, opacity: 0.28, depthWrite: false });
+  const ropeMat = new T.MeshStandardMaterial({ color: 0x8a6a44, roughness: 0.9 });
+  const glareGeo = new T.PlaneGeometry(12, 3.2);
+  glareGeo.rotateX(-Math.PI / 2);
+  glareMesh = new T.Mesh(glareGeo, new T.MeshBasicMaterial({
+    color: 0xffe9bb, transparent: true, opacity: 0.16, depthWrite: false,
+  }));
+  glareMesh.position.set(16, 0.06, 0);
+  glareMesh.visible = false;
+  scene.add(glareMesh);
+  const RAIN_COUNT = 240;
+  const rainGeo = new T.BoxGeometry(0.02, 0.55, 0.02);
+  const rainMat = new T.MeshBasicMaterial({ color: 0xcfe0e8, transparent: true, opacity: 0.55 });
+  rainMesh = new T.InstancedMesh(rainGeo, rainMat, RAIN_COUNT);
+  rainMesh.visible = false;
+  rainMesh.frustumCulled = false;
+  scene.add(rainMesh);
+  const rainDrops = [];
+  {
+    let seed = 490;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < RAIN_COUNT; i++) {
+      rainDrops.push({
+        x: -34 + rnd() * 52, y: rnd() * 14, z: -22 + rnd() * 44,
+        speed: 8 + rnd() * 4,
+      });
+    }
+  }
+  const rainDummy = new T.Object3D();
+  const foamPatches = [];
+  const ropeMeshes = [];
+  let ropeDisposed = 0; // #490 round2: regression counter for rebuild leaks
+  let lanternMeshes = [];
 
   const hero = new T.Mesh(new T.OctahedronGeometry(heroRadius),
     new T.MeshBasicMaterial({ color: 0xffc972 }));
@@ -302,6 +429,7 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     objectGroup.visible = vis.props;
     detailGroup.visible = vis.characterDetail;
     objectDetail.visible = vis.objectDetail;
+    ropeGroup.visible = vis.characterDetail; // #490: rope is near-only
   }
 
   function applyLodBand(band) {
@@ -342,6 +470,18 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     formsSignature = signature;
     clusters.clear();
     houses.clear();
+    foamGroup.clear();
+    // #490 round2 MAJOR-1: rope TubeGeometry is per-rebuild (not shared) —
+    // dispose every old rope geometry before clearing, or each forms
+    // rebuild leaks one GPU geometry. Foam/corridor/windows use shared
+    // geometries (foamGeo/unitBox/windowGeo) and must NOT be disposed here.
+    for (const rope of ropeMeshes) { rope.geometry.dispose(); ropeDisposed += 1; }
+    ropeGroup.clear();
+    corridorGroup.clear();
+    foamPatches.length = 0;
+    ropeMeshes.length = 0;
+    lanternMeshes = [];
+    if (lanternLight) { scene.remove(lanternLight); lanternLight = null; }
     houseBoxes = [];
     clusterBoxes = [];
     pierDecks = [];
@@ -357,6 +497,12 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
         roof.scale.set(form.width * 1.15, roofH, form.depth * 1.15);
         roof.position.y = baseY + form.height;
         group.add(body, roof);
+        // #490 D1: warm emissive windows on the frontage (+Z) wall.
+        for (const wx of [-form.width * 0.22, form.width * 0.22]) {
+          const win = new T.Mesh(windowGeo, materials.window);
+          win.position.set(wx, baseY + form.height * 0.55, form.depth / 2 + 0.02);
+          group.add(win);
+        }
         group.position.set(form.x, 0, form.z);
         houses.add(group);
         houseBoxes.push({
@@ -383,10 +529,80 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
         }
         pierDecks.push({ locationId: form.locationId, deck, pilings, shore: form.shore,
           halfWidth, lateral, thickness });
+        // #490 D1: pooled foam rings at the ACTUAL piling coordinates.
+        for (const p of pilings) {
+          const foam = new T.Mesh(foamGeo, foamMat);
+          foam.position.set(p.position.x, water + 0.05, p.position.z);
+          foamGroup.add(foam);
+          foamPatches.push(foam);
+        }
+        // #490 D1: near-only rope sagging between the water-side pilings.
+        const ropePilings = pilings.filter((p) => p.position.z > form.z);
+        if (ropePilings.length >= 2) {
+          const pts = [];
+          ropePilings.forEach((p, i) => {
+            pts.push(new T.Vector3(p.position.x, bottom + 0.18, p.position.z));
+            if (i < ropePilings.length - 1) {
+              const q = ropePilings[i + 1];
+              pts.push(new T.Vector3((p.position.x + q.position.x) / 2,
+                bottom - 0.08, (p.position.z + q.position.z) / 2));
+            }
+          });
+          const ropeGeo = new T.TubeGeometry(new T.CatmullRomCurve3(pts), 16, 0.035, 5, false);
+          const rope = new T.Mesh(ropeGeo, ropeMat);
+          ropeGroup.add(rope);
+          ropeMeshes.push(rope);
+        }
+        // #490 D1: pier lantern at the deck head + sheltered workbench
+        // canopy on the landward row (the rain work slot).
+        const deckTop = bottom + 0.26;
+        const post = box(clusters, materials.woodDark, form.x + 0.3, deckTop + 0.8, form.z - 1.0, 0.09, 1.6, 0.09);
+        const lamp = new T.Mesh(lanternGeo, materials.lantern);
+        lamp.position.set(form.x + 0.3, deckTop + 1.68, form.z - 1.0);
+        clusters.add(lamp);
+        lanternMeshes.push(lamp, post);
+        if (!lanternLight) {
+          lanternLight = new T.PointLight(0xffc06a, 0, 7, 2);
+          scene.add(lanternLight);
+        }
+        lanternLight.position.copy(lamp.position);
+        const benchX = form.x + 0.4, benchZ = form.z - 0.48;
+        box(clusters, materials.wood, benchX, deckTop + 0.35, benchZ, 1.5, 0.7, 0.8);
+        for (const px of [-0.65, 0.65]) for (const pz of [-0.45, 0.45]) {
+          box(clusters, materials.woodDark, benchX + px, deckTop + 0.85, benchZ + pz, 0.08, 1.7, 0.08);
+        }
+        box(clusters, materials.roof, benchX, deckTop + 1.78, benchZ, 1.9, 0.09, 1.4);
+        // Broad water glare sits just past the deck end.
+        glareMesh.position.set(form.x + form.length + 5, water + 0.08, form.z);
+        glareMesh.visible = true;
       } else {
         const group = box(clusters, materials.wood, form.x, baseY + form.height / 2,
           form.z, form.width, form.height, form.depth);
         clusterBoxes.push({ group, top: meshTop(group) });
+      }
+    }
+    // #490 D1: ground corridor tint along garden/trail/station/pier anchors
+    // (settlement -> garden -> trail -> station -> pier), following terrain.
+    {
+      const byType = new Map();
+      for (const loc of locations || []) {
+        if (loc && loc.type) byType.set(String(loc.type), loc);
+      }
+      const formById = new Map();
+      for (const f of formDescriptors(locations)) formById.set(String(f.locationId), f);
+      const chain = ["settlement", "garden", "trail", "station", "pier"]
+        .map((t) => byType.get(t)).filter(Boolean)
+        .map((loc) => formById.get(String(loc.id)) || null).filter(Boolean);
+      for (let i = 0; i + 1 < chain.length; i++) {
+        const a = chain[i], b = chain[i + 1];
+        const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2;
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        if (!(len > 0.1)) continue;
+        const seg = new T.Mesh(unitBox, corridorMat);
+        seg.scale.set(len, 0.04, 1.1);
+        seg.position.set(mx, surfaceY(mx, mz) + 0.05, mz);
+        seg.rotation.y = -Math.atan2(b.z - a.z, b.x - a.x);
+        corridorGroup.add(seg);
       }
     }
     applyBandToScene();
@@ -1392,8 +1608,47 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
   const frustum = new T.Frustum();
   const viewProjection = new T.Matrix4();
 
+  /* #490 D1: cosmetic animation step. Delta is clamped to 50ms and the
+     clock resets on suspend, so hidden elapsed time is never integrated;
+     an event/snapshot change never replays an animation. */
+  function stepCosmetics() {
+    const now = (typeof performance !== "undefined" && performance.now)
+      ? performance.now() : Date.now();
+    let dt = 0;
+    if (lastCosmeticNow !== null) dt = Math.min(0.05, Math.max(0, (now - lastCosmeticNow) / 1000));
+    lastCosmeticNow = now;
+    cosmeticT += dt;
+    const t = cosmeticT;
+    const windAmp = 1 + (envState.enabled ? envState.wind : 0) * 0.06;
+    ocean.position.y = -0.02 + Math.sin(t * 0.8) * 0.03 * windAmp;
+    foamPatches.forEach((foam, i) => {
+      const s = 1 + 0.18 * Math.sin(t * 2 + i * 1.3);
+      foam.scale.set(s, 1, s);
+      foam.position.y = ocean.position.y + 0.07;
+    });
+    if (glareMesh.visible) {
+      glareMesh.position.y = ocean.position.y + 0.08;
+      glareMesh.position.z += Math.sin(t * 0.3) * 0.002 * windAmp;
+    }
+    if (envState.raining && rainMesh) {
+      const slant = (envState.wind || 0) * 0.03;
+      rainDrops.forEach((d, i) => {
+        d.y -= d.speed * dt;
+        d.x += dt * (envState.wind || 0) * 0.4;
+        if (d.y < 0) { d.y = 13 + (i % 5); d.x = -34 + ((i * 37) % 52); }
+        if (d.x > 18) d.x = -34;
+        rainDummy.position.set(d.x, d.y, d.z);
+        rainDummy.rotation.set(0, 0, slant);
+        rainDummy.updateMatrix();
+        rainMesh.setMatrixAt(i, rainDummy.matrix);
+      });
+      rainMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
   function render() {
     renderer.info.reset();
+    stepCosmetics();
     faceCreaturesToCamera();
     post.render();
     const occupied = exclusionRects();
@@ -1622,6 +1877,7 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     for (const [key, rec] of characterMeshes) {
       characters.push({
         key, id: rec.data.id, role: rec.data.role,
+        activity: rec.data.activity ?? null, slot: rec.data.slot ?? null,
         visible: rec.mesh.visible && avatarGroup.visible,
         x: rec.mesh.position.x, z: rec.mesh.position.z,
         anchorX: rec.data.anchorX ?? null, anchorZ: rec.data.anchorZ ?? null,
@@ -1701,6 +1957,25 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
         }),
       },
       scatter: { trees: scatterCounts.trees, rocks: scatterCounts.rocks },
+      environment: {
+        phase: envState.phase, enabled: envState.enabled,
+        precipitation: envState.precipitation, wind: envState.wind,
+        cloudiness: envState.cloudiness, visibility: envState.visibility,
+        raining: envState.raining,
+        fogDensity: scene.fog.density,
+        sunIntensity: sun.intensity,
+        sunColor: sun.color.getHex(),
+        ropeDisposed,
+        windowLight: materials.window?.emissiveIntensity ?? null,
+        lanternLight: materials.lantern?.emissiveIntensity ?? null,
+        dockRoughness: materials.dock?.roughness ?? null,
+        foamPatches: foamPatches.length,
+        ropes: ropeMeshes.length,
+        ropeVisible: ropeGroup.visible,
+        rainVisible: !!(rainMesh && rainMesh.visible),
+        rainCount: RAIN_COUNT,
+        cosmeticT,
+      },
       markers,
       band: currentBand,
       rebuilds: rebuildCount,
@@ -1790,7 +2065,10 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     dropCameraOrigin() { cam.dropOrigin(); },
     setSelectionKey(key) { selectedKey = key || null; },
     getSelectionKey: () => selectedKey,
+    setEnvironment,
+    resetCosmeticClock,
     showEntityCard(spec) { return overlay.showCard(spec); },
+    updateEntityCard(spec) { return overlay.updateCard(spec); },
     hideEntityCard() { overlay.hideCard(); },
     isCardOpen: () => Boolean(overlay.getCard()),
     toggleHelp() { overlay.toggleHelp(); },
@@ -1836,7 +2114,8 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
         }
         const rec = characterMeshes.get(key);
         return rec ? { key, kind: "character", id: rec.data.id, name: rec.data.name || "",
-          role: rec.data.role, locationId: rec.data.locationId ?? null } : null;
+          role: rec.data.role, locationId: rec.data.locationId ?? null,
+          activity: rec.data.activity ?? null, slot: rec.data.slot ?? null } : null;
       }
       if (key?.startsWith("creature:")) {
         const rec = creatureMeshes.get(key);
@@ -1897,8 +2176,15 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
         item.mesh?.dispose?.();
       }
       scatterGeos.length = 0;
+      // #490 cosmetic resources: rope tubes own their geometries.
+      for (const rope of ropeMeshes) rope.geometry.dispose();
+      ropeMeshes.length = 0;
+      foamPatches.length = 0;
+      rainMesh?.dispose?.();
       for (const resource of [land, ocean.geometry, unitBox, roofGeo, avatarGeo, playerGeo, detailGeo,
-        hero.geometry, groundMaterial, ocean.material, hero.material]) resource.dispose();
+        hero.geometry, groundMaterial, ocean.material, hero.material,
+        windowGeo, lanternGeo, foamGeo, foamMat, corridorMat, ropeMat,
+        glareGeo, glareMesh.material, rainGeo, rainMat]) resource.dispose();
       palette.dispose();
       // Only a successfully initialized instance is assigned to renderer.
       const release = () => { if (renderer) releaseRenderer(renderer, true); };

@@ -175,6 +175,22 @@ const EXILA_ANGLES = Object.freeze([
   3 * Math.PI / 4, -3 * Math.PI / 4, Math.PI,
 ]);
 
+/* #490 D3: deterministic pier work slots for the projected resident
+   activity. Offsets are relative to the pier anchor (deck runs +X from
+   the anchor, width 2.5): dry mooring checks stand on the water-side
+   frontage row; rain sorting stands at the sheltered landward workbench
+   row. The slot is reserved BEFORE any viewer-dependent clearance, so
+   both clients place the resident identically regardless of hero. */
+export const PIER_ACTIVITY_SLOTS = Object.freeze({
+  checking_moorings: Object.freeze({ slot: "frontage", dx: 2.2, dz: 0.48 }),
+  sorting_under_cover: Object.freeze({ slot: "workbench", dx: 0.4, dz: -0.48 }),
+});
+
+export function pierActivitySlot(activity) {
+  const spec = PIER_ACTIVITY_SLOTS[String(activity || "")];
+  return spec ? { activity: String(activity), slot: spec.slot, dx: spec.dx, dz: spec.dz } : null;
+}
+
 export function entityKeyForLocation(id) { return `location:${id}`; }
 export function entityKeyForCharacter(id) { return `character:${id}`; }
 export function entityKeyForCreature(id) { return `creature:${id}`; }
@@ -238,8 +254,30 @@ export function createEntityRegistry() {
       && Number.isFinite(snapshot.hero.z) ? snapshot.hero : null;
     const heroId = hero && hero.id !== null && hero.id !== undefined
       ? String(hero.id) : null;
+    // #490 D3: the pier activity projection joins by verified character +
+    // location id. Its slot is computed from the pier anchor alone and
+    // reserved before the hero obstacle exists, so placement never depends
+    // on which player is the hero (or on camera/object cache state).
+    const pierActivity = snapshot.pierActivity && typeof snapshot.pierActivity === "object"
+      ? snapshot.pierActivity : null;
+    const activitySlot = pierActivity ? pierActivitySlot(pierActivity.activity) : null;
+    const activityReserved = new Map(); // character key -> {x,z,activity,slot}
+    if (activitySlot && pierActivity.character_id != null
+        && pierActivity.location_id != null) {
+      const base = locPos.get(String(pierActivity.location_id));
+      const loc = locations.find((l) => String(l.id) === String(pierActivity.location_id));
+      if (base && loc && loc.type === "pier") {
+        activityReserved.set(entityKeyForCharacter(pierActivity.character_id), {
+          x: base.x + activitySlot.dx,
+          z: base.z + activitySlot.dz,
+          activity: activitySlot.activity,
+          slot: activitySlot.slot,
+        });
+      }
+    }
     // Hero pose is server-authoritative and fixed; every other entity clears it.
     const obstacles = [];
+    for (const reserved of activityReserved.values()) obstacles.push({ x: reserved.x, z: reserved.z });
     if (hero) obstacles.push({ x: hero.x, z: hero.z });
     for (const loc of locations) {
       const base = locPos.get(String(loc.id));
@@ -253,9 +291,17 @@ export function createEntityRegistry() {
         const key = entityKeyForCharacter(occ.id);
         const [dx, dz] = arrangementOffset(index);
         const anchor = { x: base.x, z: base.z };
-        const placed = resolvePlacement(base.x + dx, base.z + dz, anchor,
-          HOUSE_PAD.character, houses, FRONTAGE.maxPlotRadius, obstacles);
-        obstacles.push(placed);
+        // #490 D3: a reserved work slot wins verbatim (house clearance only,
+        // never the hero/obstacle nudge) and joins the signature via data.
+        const reserved = activityReserved.get(key);
+        let placed;
+        if (reserved && String(loc.id) === String(pierActivity.location_id)) {
+          placed = clearHouse(reserved.x, reserved.z, HOUSE_PAD.character, houses, anchor, Infinity);
+        } else {
+          placed = resolvePlacement(base.x + dx, base.z + dz, anchor,
+            HOUSE_PAD.character, houses, FRONTAGE.maxPlotRadius, obstacles);
+          obstacles.push(placed);
+        }
         next.set(key, makeEntity(key, "character", {
           kind: "character",
           id: occ.id,
@@ -267,6 +313,7 @@ export function createEntityRegistry() {
           x: placed.x,
           z: placed.z,
           appearanceVersion: occ.appearance_version ?? null,
+          ...(reserved ? { activity: reserved.activity, slot: reserved.slot } : {}),
         }));
       });
     }

@@ -430,6 +430,29 @@ export function createOverlay(host, handlers = {}) {
     return node;
   }
 
+  /* #490 D3: in-place card refresh — title/subtitle text only; the action
+     slot and its buttons are preserved (never rebuilt on snapshot change). */
+  function updateCard(spec = {}) {
+    if (!card) return null;
+    const title = card.querySelector(".world3d-card-title");
+    if (title && spec.title != null) title.textContent = spec.title;
+    let sub = card.querySelector(".world3d-card-sub");
+    if (spec.subtitle != null) {
+      if (!sub && spec.subtitle) {
+        sub = doc.createElement("div");
+        sub.className = "world3d-card-sub";
+        const head = card.querySelector(".world3d-card-head");
+        if (head) head.after(sub); else card.prepend(sub);
+      }
+      if (sub) sub.textContent = spec.subtitle;
+    }
+    if (spec.key != null) {
+      card.dataset.entity = spec.key || "";
+      selectedKey = spec.key || null;
+    }
+    return card;
+  }
+
   function placeCard(node, input) {
     if (!node) return null;
     const placement = chooseCardPlacement(input);
@@ -455,6 +478,7 @@ export function createOverlay(host, handlers = {}) {
     sync,
     showCard,
     hideCard,
+    updateCard,
     placeCard,
     getCard: () => card,
     getCardKey: () => selectedKey,

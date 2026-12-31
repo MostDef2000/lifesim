@@ -273,7 +273,8 @@ export function mount(host, options = {}) {
      advances once per applied snapshot. */
   function setSnapshot(data = {}, version = null) {
     if (disposed) return;
-    const { world, locations, self, ownTasks, objects, events, creatures } = data || {};
+    const { world, locations, self, ownTasks, objects, events, creatures,
+      weather, pierActivity, timePhase } = data || {};
     void version;
     const list = Array.isArray(locations) ? locations : [];
     lastLocations = list;
@@ -337,9 +338,15 @@ export function mount(host, options = {}) {
       // #477 PR-6: resident creatures ride the /world payload separately from
       // the occupant roster (absent → registry despawns the entity).
       creatures: Array.isArray(creatures) ? creatures : [],
+      // #490 D2/D3: verified pier activity joins occupants by id; the
+      // registry reserves its slot before viewer-dependent clearance.
+      pierActivity: pierActivity && typeof pierActivity === "object" ? pierActivity : null,
     });
     adjustCrateOps(ops, entities, hero);
     stage.applyEntityOps(ops, { locations: list });
+    // #490 D1: lighting/fog/wet sheen from the accepted snapshot only.
+    stage.setEnvironment?.({ weather: weather || null, phase: timePhase || "day" });
+    refreshSelectedCard(ops);
     stage.applyHero(self, pose);
     // Generic event envelope only (feed already deduped by id); markers reuse
     // the DOM map's criticality semantics. Cargo #489 plugs object reconcile
@@ -353,6 +360,8 @@ export function mount(host, options = {}) {
     return setSnapshot({
       world, locations, self, ownTasks,
       objects: extras?.objects, events: extras?.events, creatures: extras?.creatures,
+      weather: extras?.weather, pierActivity: extras?.pierActivity,
+      timePhase: extras?.timePhase,
     });
   }
 
@@ -388,6 +397,56 @@ export function mount(host, options = {}) {
      flow (app.js selectPoi); every other entity — and any location outside
      the World view — opens the overlay entity card with the same DOM-mode
      actions (place link + «Пойти сюда» through the existing moveTo path). */
+  /* #490 D3: activity wording shared by selection and in-place refresh. */
+  const ACTIVITY_LABELS = {
+    checking_moorings: "проверяет швартовы",
+    sorting_under_cover: "сортирует под навесом",
+  };
+  function activityLabel(data) {
+    return data && data.activity ? (ACTIVITY_LABELS[data.activity] || data.activity) : null;
+  }
+  function cardTextFor(data, key) {
+    const idText = String(data.id);
+    const here = selfLocationId !== null
+      && String(data.locationId ?? (data.kind === "location" ? data.id : "")) === String(selfLocationId);
+    let title = data.name || `#${idText}`;
+    let subtitle;
+    if (data.kind === "location") {
+      const loc = lastLocations.find((l) => String(l.id) === idText);
+      subtitle = `${(loc && loc.type) || "место"}${here ? " · вы здесь" : " · другое место"}`;
+    } else if (data.kind === "character") {
+      const role = data.role === "hero" ? "герой"
+        : data.role === "player" ? "игрок" : "житель";
+      const act = activityLabel(data);
+      subtitle = `${role}${here ? " · вы здесь" : ""}${act ? ` · ${act}` : ""}`;
+    } else if (data.kind === "creature") {
+      const role = data.role === "exila" ? "кошка-консьержка" : "существо";
+      subtitle = `${role}${here ? " · вы здесь" : ""}`;
+    } else {
+      title = data.name || data.objectType || key;
+      subtitle = data.objectType || "предмет";
+    }
+    return { title, subtitle, here };
+  }
+  /* #490 D3: after a snapshot, refresh the open card IN PLACE (subtitle +
+     position text) when its entity changed; a departed target closes the
+     card silently — no selection hook re-fires. */
+  function refreshSelectedCard(ops) {
+    if (disposed || !stage.isCardOpen()) return;
+    const key = stage.getSelectionKey();
+    if (!key) return;
+    const touched = (ops || []).some((op) => op.key === key);
+    if (!touched) return;
+    const data = stage.entityData(key);
+    if (!data) {
+      stage.hideEntityCard();
+      stage.setSelectionKey(null);
+      return;
+    }
+    const { title, subtitle } = cardTextFor(data, key);
+    stage.updateEntityCard?.({ key, title, subtitle });
+  }
+
   function selectEntity(key) {
     if (disposed || !key) return;
     const data = stage.entityData(key);
@@ -396,6 +455,8 @@ export function mount(host, options = {}) {
     const here = selfLocationId !== null
       && String(data.locationId ?? (data.kind === "location" ? data.id : "")) === String(selfLocationId);
     const entity = entityHookPayload(data, { here });
+    if (data.activity) entity.activity = data.activity;
+    if (data.slot) entity.slot = data.slot;
     if (data.kind === "location" && view === "world") {
       // #479 PR-4E: an active hover/fixed quote owns the location click —
       // first activation fixes, second confirms (never opens the POI card
@@ -407,22 +468,7 @@ export function mount(host, options = {}) {
       emitEntitySelected(win, entity);
       return;
     }
-    let title = data.name || `#${idText}`;
-    let subtitle;
-    if (data.kind === "location") {
-      const loc = lastLocations.find((l) => String(l.id) === idText);
-      subtitle = `${(loc && loc.type) || "место"}${here ? " · вы здесь" : " · другое место"}`;
-    } else if (data.kind === "character") {
-      const role = data.role === "hero" ? "герой"
-        : data.role === "player" ? "игрок" : "житель";
-      subtitle = `${role}${here ? " · вы здесь" : ""}`;
-    } else if (data.kind === "creature") {
-      const role = data.role === "exila" ? "кошка-консьержка" : "существо";
-      subtitle = `${role}${here ? " · вы здесь" : ""}`;
-    } else {
-      title = data.name || data.objectType || key;
-      subtitle = data.objectType || "предмет";
-    }
+    const { title, subtitle } = cardTextFor(data, key);
     stage.setSelectionKey(key);
     stage.showEntityCard({
       key, title, subtitle,
@@ -598,6 +644,7 @@ export function mount(host, options = {}) {
     raf = null;
     resetFrameTiming("suspended");
     anchorClock();
+    stage.resetCosmeticClock?.(); // #490 D1: never integrate hidden time
     stage.setInputEnabled(false);
     stage.setOverlaySuspended(true);
     routeView.setSuspended(true);
@@ -612,6 +659,7 @@ export function mount(host, options = {}) {
     if (disposed || !suspended) return false;
     suspended = false;
     anchorClock();
+    stage.resetCosmeticClock?.();
     routeView.setSuspended(false);
     stage.setOverlaySuspended(false);
     stage.setInputEnabled(true);

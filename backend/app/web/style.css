@@ -6030,6 +6030,10 @@ body.m3 main.creator-shell:has(> .creator-hero) .creator-hero {
   cursor: pointer;
 }
 .world3d-card-sub { color: var(--w-dim, var(--m3-cream)); }
+:is(.world3d-host, .place-shell, #chat-view, .m3-lens-card) .place-activity { font-size: 0.85em; }
+:is(.world3d-host, .place-shell, #chat-view, .m3-lens-card) .chat-activity { font-size: 0.85em; }
+:is(.world3d-host, .place-shell, #chat-view, .m3-lens-card) .m3-entry-activity { margin: 0.25rem 0; }
+:is(.world3d-host, .place-shell, #chat-view, .m3-lens-card) .m3-lens-activity { margin: 0.25rem 0; }
 .world3d-card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .world3d-card-actions a, .world3d-card-actions button {
   display: inline-flex;

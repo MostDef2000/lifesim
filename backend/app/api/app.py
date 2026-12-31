@@ -3897,7 +3897,7 @@ def create_app(
         session.commit()
         if row is None:
             return {"enabled": False}
-        return {
+        payload = {
             "enabled": True,
             "day": row.day,
             "temperature": row.temperature,
@@ -3909,6 +3909,40 @@ def create_app(
             "real_date": row.real_date,
             "description": describe_weather(row),
         }
+        # #490 D2: pure pier_activity projection from the resolved daily
+        # weather row + verified living Anna at the pier. Dry days check
+        # moorings at the pier frontage; rain (precipitation > 0.5, the
+        # client's existing raining threshold) sorts under cover at the
+        # sheltered pier workbench. Missing Anna/pier -> no projection;
+        # disabled weather never reaches here (no unsupported rain claim).
+        # Cause is the existing WEATHER_CHANGED daily transition (emitted
+        # once per created day row in get_or_create_weather).
+        from app.simulation.engine import (
+            _anna_identity_ok,
+            find_offer_anna,
+            find_offer_pier,
+        )
+
+        pier = find_offer_pier(session, world_id)
+        anna = find_offer_anna(session, world_id) if pier is not None else None
+        if (
+            pier is not None
+            and anna is not None
+            and _anna_identity_ok(anna, world_id)
+            and anna.location_id == pier.id
+        ):
+            raining = row.precipitation > 0.5
+            payload["pier_activity"] = {
+                "character_id": anna.id,
+                "location_id": pier.id,
+                "activity": (
+                    "sorting_under_cover" if raining else "checking_moorings"
+                ),
+                "slot": "workbench" if raining else "frontage",
+                "cause": "WEATHER_CHANGED",
+                "day": row.day,
+            }
+        return payload
 
     @app.get("/weather/history")
     def get_weather_history(
