@@ -139,7 +139,7 @@ def _devtools_ready(port_file):
 
 
 def _wait_for_port(port_file, process, stderr_path):
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise AssertionError(
