@@ -49,6 +49,8 @@ import re
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 APP_JS = os.path.join(ROOT, "backend/app/web/app.js")
 APP_CSS = os.path.join(ROOT, "backend/app/web/style.css")
+# R4 (#502): the live-event transport moved to the session module.
+SESSION_JS = os.path.join(ROOT, "backend/app/web/session-controller.js")
 
 BANNER_TEXT = "Нет связи с островом — переподключение…"
 RECOVERY_TEXT = "Связь восстановлена"
@@ -93,25 +95,35 @@ def test_load_retry_sites_outside_inventory_and_appearance():
 
 def test_connection_banner_state_pins():
     js = _read(APP_JS)
-    # State rides on S: init field + the three transition sites.
+    mod = _read(SESSION_JS)
+    # State rides on S: init field stays in app.js; the transition sites moved
+    # to session-controller.js with the transport (#502). Identical counts.
     # S init: one line, after visualDisabled (m132 substring intact).
     assert js.count("connLost: false, pollFails: 0,") == 1
-    assert js.count("S.connLost = true;") == 1   # armed on the 2nd consecutive failure
+    assert mod.count("S.connLost = true;") == 1   # armed on the 2nd consecutive failure
     # #311: +1 — the feed controller's destructive teardown resets the
     # liveness state too (a torn-down session starts clean: no banner, no
     # failure streak carried into the next session).
     # cleared on the first full-refresh success + teardown
-    assert js.count("S.connLost = false;") == 2
-    assert js.count("S.pollFails += 1;") == 1    # failure streak in the poll catch
+    assert mod.count("S.connLost = false;") == 2
+    assert mod.count("S.pollFails += 1;") == 1    # failure streak in the poll catch
     # #311: +1 — same teardown liveness reset as S.connLost above.
-    assert js.count("S.pollFails = 0;") == 2     # streak reset on success + teardown
+    assert mod.count("S.pollFails = 0;") == 2     # streak reset on success + teardown
     # The banner arms on the SECOND consecutive failure (one blip stays quiet).
-    assert js.count("S.pollFails >= 2") == 1
+    assert mod.count("S.pollFails >= 2") == 1
     # The old silent-catch byte literal is gone on purpose (m162 pins the
     # new shape); the finally chain still releases the in-flight guard.
-    assert js.count(
+    # #502 D4: the poll finally releases only while its registered flight is
+    # still current (teardown forces the same release).
+    assert mod.count(
         "} catch (e) { /* silent */ } finally { S.pollBusy = false; }") == 0
-    assert js.count("finally { S.pollBusy = false; }") == 1
+    assert mod.count(
+        "  } finally {\n"
+        "    if (worldFeedPollFlight === flight) {\n"
+        "      worldFeedPollFlight = null;\n"
+        "      worldFeedReleasePollBusy();\n"
+        "    }\n"
+        "  }") == 1
 
 
 def test_connection_banner_node_pins():
@@ -140,7 +152,7 @@ def test_ws_close_never_drives_the_banner():
     banner. The liveness oracle is pollEvents failures ONLY: the onclose
     body must not touch the banner state at all (checked by block slice, so
     a future edit inside onclose cannot silently couple it)."""
-    js = _read(APP_JS)
+    js = _read(SESSION_JS)  # R4 (#502): connectWs/onclose moved to the module
     assert js.count("ws.onclose = () => {") == 1
     start = js.index("ws.onclose = () => {")
     end = js.index("\n  };", start)
@@ -295,8 +307,9 @@ def test_hygiene_and_neighbour_pins_untouched():
     # #258: the hello-deadline retire adds a third S.ws = null; site
     # (stopFeed detach, deadline-retire, guarded onclose) and a second
     # identity-guarded site (same #161 pattern as the onclose cleanup).
-    assert js.count("S.ws = null;") <= 3
-    assert js.count("if (S.ws === ws) S.ws = null;") == 2
+    mod = _read(SESSION_JS)
+    assert mod.count("S.ws = null;") <= 3
+    assert mod.count("if (S.ws === ws) S.ws = null;") == 2
     # m156/m162 negative guards: no new occurrences of the pinned singletons.
     assert js.count('location.hash === "#/world"') == 1
     assert js.count(

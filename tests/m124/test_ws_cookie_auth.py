@@ -18,6 +18,8 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 WS_PY = os.path.join(ROOT, "backend/app/api/ws.py")
 APP_PY = os.path.join(ROOT, "backend/app/api/app.py")
 APP_JS = os.path.join(ROOT, "backend/app/web/app.js")
+# R4 (#502): the WS handshake lives in the session module.
+SESSION_JS = os.path.join(ROOT, "backend/app/web/session-controller.js")
 
 
 def _read(path):
@@ -53,14 +55,24 @@ def test_ws_cookie_auth_pins():
     assert "verify_token" in ws
     assert "user.disabled" in ws
 
-    # ---------- client handshake (app.js) ----------
+    # ---------- client handshake (R4 #502: moved to session-controller.js) ----------
+    session_js = _read(SESSION_JS)
     ws_url = "new WebSocket(`${proto}://${location.host}/ws`)"
-    assert ws_url in app_js
-    assert app_js.count(ws_url) == 1
+    assert ws_url in session_js
+    assert session_js.count(ws_url) == 1
+    assert "?token=" not in session_js
+    assert "ws_token" not in session_js
 
     # ---------- syntax gate (m121 subprocess style) ----------
     result = subprocess.run(
         ["node", "--check", APP_JS],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    result = subprocess.run(
+        ["node", "--check", SESSION_JS],
         capture_output=True,
         text=True,
         check=False,

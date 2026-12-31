@@ -89,14 +89,20 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../.."))
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 APP_JS = os.path.join(ROOT, "backend/app/web/app.js")
+# R4 (#502): the live-event transport moved to the session-controller ES
+# module; moved literals are re-anchored there with identical counts/order.
+SESSION_JS = os.path.join(ROOT, "backend/app/web/session-controller.js")
 
 JS = ""
+MOD = ""
 
 
 def setup_module(module):
-    global JS
+    global JS, MOD
     with open(APP_JS, "r", encoding="utf-8") as f:
         JS = f.read()
+    with open(SESSION_JS, "r", encoding="utf-8") as f:
+        MOD = f.read()
 
 
 def _double_dispatch_hits(js_lines):
@@ -128,17 +134,18 @@ def test_startfeed_idempotent():
     # navigation, so the idempotence guard moved INTO the creation site:
     # the interval is created only when none exists (same never-stack
     # contract, inverted guard form).
-    assert JS.count(
+    # R4 (#502): the interval creation moved to session-controller.js.
+    assert MOD.count(
         "if (!S.pollTimer) S.pollTimer = setInterval(pollEvents, 5000);") == 1
     # connectWs() stays unguarded here — it self-guards via
     # `if (!S.user || S.ws) return;` (pinned in test 2's file-wide counts).
     # #311: the old early-return guard (`if (S.pollTimer) return;`) is gone
     # — its job is done by the guarded creation above (a running loop is
     # left alone, not re-created).
-    assert JS.count("if (S.pollTimer) return;") == 0
+    assert MOD.count("if (S.pollTimer) return;") == 0
     # Single creation site: the interval must be created exactly once.
     # (Round 2: tightened from <= 1 to == 1.)
-    assert JS.count("S.pollTimer = setInterval") == 1
+    assert MOD.count("S.pollTimer = setInterval") == 1
 
 
 # ---------- 2. stopFeed must detach handlers before closing ----------
@@ -146,23 +153,24 @@ def test_startfeed_idempotent():
 def test_stopfeed_detaches_socket_handlers():
     # Detach BEFORE close, in this order, so the old socket's async onclose
     # can never stomp the state of a newer socket created meanwhile.
-    assert JS.count(
+    # R4 (#502): teardown + connectWs moved to session-controller.js.
+    assert MOD.count(
         "w.onclose = null; w.onmessage = null; w.onopen = null;") == 1
     # Order proof: onclose is detached first.
-    assert JS.index("w.onclose = null") < JS.index("w.onmessage = null")
-    assert JS.count("try { w.close(); }") == 1
+    assert MOD.index("w.onclose = null") < MOD.index("w.onmessage = null")
+    assert MOD.count("try { w.close(); }") == 1
     # Old stomp pattern (null S.ws, then bump tries right after) is gone —
     # this is what let a stale onclose null out a NEWER socket's reference
     # and spawn duplicate parallel WebSockets.
-    assert JS.count("S.ws = null;\n    S.wsTries += 1;") == 0
+    assert MOD.count("S.ws = null;\n    S.wsTries += 1;") == 0
     # #161 (round 2): pin the guarded onclose cleanup that round 1 added but
     # never pinned — a stale socket may only clear S.ws while it is still
     # the current one. #258 adds a second site: the hello-deadline retire
     # path reuses the same #161 identity-guard pattern.
-    assert JS.count("if (S.ws === ws) S.ws = null;") == 2
+    assert MOD.count("if (S.ws === ws) S.ws = null;") == 2
     # Whole-file occurrences: stopFeed's detach + the #258 hello-deadline
     # retire + the guarded onclose cleanup.
-    assert JS.count("S.ws = null;") <= 3
+    assert MOD.count("S.ws = null;") <= 3
 
 
 # ---------- 3. no explicit double-dispatch navigation (round 2) ----------
@@ -207,25 +215,40 @@ def test_no_double_dispatch_navigation():
 # ---------- 4. pollEvents must not double-fire while in flight ----------
 
 def test_pollevents_inflight_guard():
+    # R4 (#502): pollEvents moved to session-controller.js; the entry keeps
+    # the `pollBusy: false` initializer field. Moved literals assert the
+    # module with identical counts; the split `pollBusy` census stays 4
+    # (app initializer 1 + module 3).
     # Overlapping timers/renders must never run two poll bursts concurrently.
-    assert JS.count("if (S.pollBusy) return;") == 1
+    assert MOD.count("if (S.pollBusy) return;") == 1
     # Exactly 3× with the S. prefix: the guard return, the set-true and the
-    # finally-false. The S initializer field is `pollBusy: false` (no "S."
-    # prefix inside the object literal) — pinned via the 4× total below.
-    assert JS.count("S.pollBusy") == 3
-    assert JS.count("pollBusy") == 4
+    # release (the module's worldFeedReleasePollBusy helper; #502 D4 keeps
+    # the poll's finally identity-checked on its own registered flight).
+    assert MOD.count("S.pollBusy") == 3
+    assert JS.count("pollBusy") == 1
+    assert MOD.count("pollBusy") == 3
+    assert JS.count("pollBusy") + MOD.count("pollBusy") == 4
     # The finally must release the flag on the same statement chain as the
     # catch. #175 rewrote the formerly silent catch (it now counts consecutive
     # failures and drives the connection banner) — the old byte literal is
     # gone on purpose; the finally chain and the new failure-counter shape
-    # are pinned instead.
-    assert JS.count("} catch (e) { /* silent */ }"
-                    " finally { S.pollBusy = false; }") == 0
-    assert JS.count("finally { S.pollBusy = false; }") == 1
-    assert JS.count("S.pollFails += 1;") == 1
+    # are pinned instead. #502 D4: the finally releases ONLY while its own
+    # registered flight is still the current one (teardown forces the same
+    # release via worldFeedReleasePollBusy()).
+    assert MOD.count("} catch (e) { /* silent */ }"
+                     " finally { S.pollBusy = false; }") == 0
+    assert MOD.count(
+        "  } finally {\n"
+        "    if (worldFeedPollFlight === flight) {\n"
+        "      worldFeedPollFlight = null;\n"
+        "      worldFeedReleasePollBusy();\n"
+        "    }\n"
+        "  }") == 1
+    assert MOD.count("function worldFeedReleasePollBusy() {\n  S.pollBusy = false;\n}") == 1
+    assert MOD.count("S.pollFails += 1;") == 1
     # #311: +1 — the feed controller's teardown resets the failure streak
     # as part of its liveness reset (same site m175 pins).
-    assert JS.count("S.pollFails = 0;") == 2
+    assert MOD.count("S.pollFails = 0;") == 2
 
 
 # ---------- 5. B3/resilience byte pins survive the #161 edits ----------

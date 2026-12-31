@@ -37,6 +37,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 APP_JS = os.path.join(ROOT, "backend/app/web/app.js")
 
 JS = ""
+MOD = ""
 
 # The combined refresh gate: CONTROL_CHANGED keeps its #177 liveness clauses
 # byte-identically inside the OR; the #262 own-actor branch rides on ID
@@ -86,22 +87,36 @@ OLD_UNCONDITIONAL_BLOCK = (
 )
 
 
+SESSION_JS = os.path.join(ROOT, "backend/app/web/session-controller.js")
+
+
 def setup_module(module):
-    global JS
+    global JS, MOD
     with open(APP_JS, "r", encoding="utf-8") as f:
         JS = f.read()
+    # R4 (#502): the WS transport + batch commit moved to session-controller.js;
+    # the app-level live gate stays in app.js (onCommittedEvents).
+    with open(SESSION_JS, "r", encoding="utf-8") as f:
+        MOD = f.read()
 
 
 # ---------- the combined predicate + own-actor filter ----------
 
 def test_combined_predicate_and_own_actor_filter():
-    # The combined gate exists exactly once, inside connectWs, after the
-    # fresh-dedup (only LIVE deliveries react).
+    # The combined gate exists exactly once in app.js (inside the
+    # onCommittedEvents callback). #502: the WS transport + dedupe/commit
+    # moved to session-controller.js; the single-file order
+    # connectWs < fresh_dedup < gate is preserved per file — the module
+    # commits then invokes onCommittedEvents, whose body holds the gate.
     assert JS.count(COMBINED_GATE_BLOCK) == 1
-    connect_ws = JS.index("function connectWs() {")
-    fresh_dedup = JS.index("const fresh = data.events.filter", connect_ws)
+    assert JS.count("function onCommittedEvents(fresh, source) {") == 1
+    connect_ws = MOD.index("function connectWs() {")
+    fresh_dedup = MOD.index(
+        "const fresh = worldFeedCommitBatch(data.events, seen)", connect_ws)
+    commit = MOD.index('onCommittedEvents(fresh, "ws");', fresh_dedup)
+    assert connect_ws < fresh_dedup < commit
     gate = JS.index(COMBINED_GATE_BLOCK)
-    assert connect_ws < fresh_dedup < gate
+    assert gate >= 0
     # The own-actor filter: exactly one site, own character only.
     assert JS.count("S.character && e.actor_id === S.character.id") == 1
     # Exactly the three completion event types, consumed via .includes.

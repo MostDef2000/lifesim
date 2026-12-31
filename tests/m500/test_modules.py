@@ -211,7 +211,9 @@ def test_browser_boot_matches_r1(tmp_path, case):
         )
 
     baseline = json.loads((HERE / "r1_boot.json").read_text(encoding="utf-8"))[case]
-    expected_static = stable_static([*baseline["static"], "/static/dom.js"])
+    expected_static = stable_static([
+        *baseline["static"], "/static/dom.js", "/static/session-controller.js",
+    ])
     reload = case not in {"anonymous", "no_character"}
     actual = browser_boot(WEB, tmp_path / "profile", case, reload=reload)
     assert len(actual) == (2 if reload else 1)

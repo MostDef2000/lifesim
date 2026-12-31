@@ -26,6 +26,8 @@ import subprocess
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 APP_JS = os.path.join(ROOT, "backend/app/web/app.js")
+# R4 (#502): the live-event transport lives in the session module.
+SESSION_JS = os.path.join(ROOT, "backend/app/web/session-controller.js")
 
 # Single source of truth for the localized refusal message (m121 pins the
 # literal; this lane reuses it via one const so all three surfaces match).
@@ -177,17 +179,25 @@ def test_autonomous_ui_gate_pins():
     assert js.index('if (loc.id === S.character.location_id) return;') < gate
 
     # ---------- Change 2: CONTROL_CHANGED refresh (guard lives in ws.onmessage) ----------
+    # R4 (#502): the WS transport + its batch commit live in
+    # session-controller.js; the app-level live gate block stays in app.js
+    # (inside onCommittedEvents) with identical bytes. Moved literals assert
+    # the module; the gate stays asserted in app.js; the single-file order
+    # connectWs < fresh_dedup < refresh becomes the module order
+    # connectWs -> commit helper -> onCommittedEvents callback (the callback
+    # holds the gated refresh in app.js).
+    mod = _read(SESSION_JS)
     assert js.count(CONTROL_CHANGED_BLOCK) == 1
     assert js.count('e.event_type === "CONTROL_CHANGED"') == 1
     assert js.count('location.hash === "#/world"') == 1
-    # The refresh lives in the WS path (connectWs), gated on the world view,
-    # and only fires for FRESH (deduped) events.
-    connect_ws = js.index("function connectWs() {")
-    fresh_dedup = js.index("const fresh = data.events.filter", connect_ws)
-    refresh = js.index(CONTROL_CHANGED_BLOCK)
-    assert connect_ws < fresh_dedup < refresh
+    assert js.count("function onCommittedEvents(fresh, source) {") == 1
+    connect_ws = mod.index("function connectWs() {")
+    fresh_dedup = mod.index(
+        "const fresh = worldFeedCommitBatch(data.events, seen)", connect_ws)
+    commit = mod.index('onCommittedEvents(fresh, "ws");', fresh_dedup)
+    assert connect_ws < fresh_dedup < commit
     # The REST fallback path (pollEventsFeed) is untouched by this lane.
-    assert js.count("async function pollEventsFeed() {") == 1
+    assert mod.count("async function pollEventsFeed() {") == 1
 
     # ---------- Change 3: §61 detail -> localized toast in ALL direct-control catches ----------
     assert js.count(ACTION_CATCH_BLOCK) == 1
@@ -222,9 +232,10 @@ def test_autonomous_ui_gate_pins():
     assert 'else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);' in dom
 
     # ---------- invariants still hold (m121/m146 counts) ----------
+    mod = _read(SESSION_JS)
     assert js.count('location.hash = "#/profile";') == 3
-    assert js.count("new WebSocket") == 1
-    assert js.count("${proto}://${location.host}/ws") == 1
+    assert mod.count("new WebSocket") == 1
+    assert mod.count("${proto}://${location.host}/ws") == 1
     # #304: refreshTaskPresentationHosts adds a third getElementById("scene-view")
     # lookup (the scene-result host patch) — the scene-view element census
     # moves 3 → 4 and the getElementById census 2 → 3; the intent (one
@@ -232,10 +243,13 @@ def test_autonomous_ui_gate_pins():
     assert js.count("scene-view") == 4
     assert js.count('document.getElementById("scene-view")') == 3
     assert js.count('"Открыть Scene"') == 1
-    assert js.count("pollEventsFeed") == 2
+    assert mod.count("pollEventsFeed") == 2
     assert js.count("innerHTML") == 0
 
     # ---------- syntax gate (m121/m146 subprocess pattern) ----------
+    assert subprocess.run(
+        ["node", "--check", "backend/app/web/session-controller.js"],
+        capture_output=True, text=True, check=False).returncode == 0
     result = subprocess.run(
         ["node", "--check", "backend/app/web/app.js"],
         capture_output=True,

@@ -28,6 +28,8 @@ import subprocess
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 APP_JS = os.path.join(ROOT, "backend/app/web/app.js")
+# R4 (#502): the live-event transport lives in the session module.
+SESSION_JS = os.path.join(ROOT, "backend/app/web/session-controller.js")
 APP_CSS = os.path.join(ROOT, "backend/app/web/style.css")
 
 
@@ -130,9 +132,10 @@ def test_lane_b_css_pins():
 def test_lane_b_invariants():
     """m121/m146/m147 invariant counts survive this lane untouched."""
     js = _read(APP_JS)
+    mod = _read(SESSION_JS)
     assert js.count('location.hash = "#/profile";') == 3
-    assert js.count("${proto}://${location.host}/ws") == 1
-    assert js.count("new WebSocket") == 1
+    assert mod.count("${proto}://${location.host}/ws") == 1
+    assert mod.count("new WebSocket") == 1
     # #304: refreshTaskPresentationHosts adds a third getElementById("scene-view")
     # lookup (the scene-result host patch) — the scene-view element census
     # moves 3 → 4 and the getElementById census 2 → 3; the intent (one
@@ -140,7 +143,7 @@ def test_lane_b_invariants():
     assert js.count("scene-view") == 4
     assert js.count('document.getElementById("scene-view")') == 3
     assert js.count('"Открыть Scene"') == 1
-    assert js.count("pollEventsFeed") == 2
+    assert mod.count("pollEventsFeed") == 2
     assert js.count("innerHTML") == 0
     # 1 decl + 8 usages (#93 scene-act); #303: +1 — the scene-act catch
     # persistent line localizes refusals.

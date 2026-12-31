@@ -24,6 +24,10 @@ import subprocess
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 APP_JS = os.path.join(ROOT, "backend/app/web/app.js")
+# R4 (#502): the live-event transport (WS + REST events fetch, cursor,
+# dedupe) moved to the session-controller ES module; the moved literals are
+# re-anchored there with IDENTICAL counts/patterns.
+SESSION_JS = os.path.join(ROOT, "backend/app/web/session-controller.js")
 
 
 def _read(path):
@@ -34,31 +38,38 @@ def _read(path):
 def test_feed_dedup_pins():
     """Issue #139: WS/REST channel coordination — no duplicate feed rows."""
     js = _read(APP_JS)
+    mod = _read(SESSION_JS)
 
     # ---------- change (a): channel coordination in pollEvents ----------
+    # R4 (#502): the transport moved to session-controller.js — the entry
+    # keeps the callable pollEvents() adapter; the moved literals are pinned
+    # in the module with identical counts/order.
     early = "if (S.ws && S.ws.readyState === 1) return;"
-    assert js.count(early) == 1
+    assert mod.count(early) == 1
     assert "async function pollEvents() {" in js
+    assert "async function pollEvents() {" in mod
     # pollEvents delegates the events fetch; the gate lives in the delegated
     # fetch, ahead of the REST fetch it short-circuits.
-    assert js.count("await pollEventsFeed();") == 1
-    assert js.index("async function pollEvents() {") < js.index("await pollEventsFeed();")
-    assert js.index("async function pollEvents() {") < js.index(early)
-    assert js.index(early) < js.index("const data = await api(`/world/events?since=")
+    assert mod.count("await pollEventsFeed();") == 1
+    assert mod.index("async function pollEvents() {") < mod.index("await pollEventsFeed();")
+    assert mod.index("async function pollEvents() {") < mod.index(early)
+    assert mod.index(early) < mod.index("const data = await api(`/world/events?since=")
     # The documented fallback contract rides on a #139 comment marker, and the
     # A2 refresh is NOT skipped while WS is live (no frozen clock/weather):
     # the gate must live in the delegated fetch, AFTER the call site.
-    assert "#139: WS is the live channel while connected" in js
-    assert js.index("await pollEventsFeed();") < js.index(early)
+    assert "#139: WS is the live channel while connected" in mod
+    assert mod.index("await pollEventsFeed();") < mod.index(early)
 
     # ---------- change (b): id-dedup at both push sites ----------
-    # REST poll site and WS onmessage site each build the seen-set.
-    assert js.count("new Set(S.feed.map(e => e.id))") == 2
+    # REST poll site and WS onmessage site each build the seen-set (#502 D7:
+    # both feed the one shared batch-commit helper).
+    assert mod.count("new Set(S.feed.map(e => e.id))") == 2
 
     # ---------- regression guards (counts unchanged vs base) ----------
-    # m124: byte-exact WebSocket handshake line survives untouched.
+    # m124: byte-exact WebSocket handshake line survives untouched (moved to
+    # the session module).
     assert (
-        js.count("  const ws = new WebSocket(`${proto}://${location.host}/ws`);") == 1
+        mod.count("  const ws = new WebSocket(`${proto}://${location.host}/ws`);") == 1
     )
     # #132 console-quiet flags: api() 401 deauth marks the session probed-dead
     # (#311) so the reroute cannot resurrect it from a stale /auth/me 200.
@@ -73,6 +84,13 @@ def test_feed_dedup_pins():
     # ---------- syntax gate (m121 subprocess style) ----------
     result = subprocess.run(
         ["node", "--check", APP_JS],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    result = subprocess.run(
+        ["node", "--check", SESSION_JS],
         capture_output=True,
         text=True,
         check=False,
