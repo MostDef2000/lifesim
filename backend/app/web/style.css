@@ -6389,6 +6389,27 @@ body.m3 main.creator-shell:has(> .creator-hero) .creator-hero {
    pollEvents failures (WS close is routine on navigation, never drives it).
    Warm-warn family on the dark panel bg; fixed top-center, below nothing —
    .toast sits bottom, so same z-index as .toast is safe. */
+/* #489: offer-crate denied/abort actions reuse the offer button family;
+   scoped to the offer card so no other surface changes. */
+.offer-card .offer-pier-btn,
+.offer-card .offer-abort-btn {
+  background: transparent;
+  color: var(--text, inherit);
+  border: 1px solid var(--line, currentColor);
+  border-radius: 6px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.offer-card .offer-pier-btn:disabled,
+.offer-card .offer-abort-btn:disabled,
+.offer-card .offer-accept-btn:disabled,
+.offer-card .offer-decline-btn:disabled {
+  /* Round-2 UI: disabled stays legible (label + reason readable). */
+  opacity: 0.8;
+  color: var(--text, inherit);
+  border-color: currentColor;
+  cursor: not-allowed;
+}
 /* #479 PR-4F: 3D mode lifts the toast above the bottom nav pill only; the
    global toast keeps its original bottom offset outside the 3D screens. */
 body.world3d-active .toast,

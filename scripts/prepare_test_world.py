@@ -426,6 +426,8 @@ def _summarize(settings, world_id: str) -> dict:
         SCHEDULE_BOUNDARY_HOURS,
         _anna_identity_ok,
         _is_offer_crate,
+        crate_day_of,
+        crate_metadata,
         find_offer_anna,
         find_offer_crate,
     )
@@ -541,7 +543,16 @@ def _summarize(settings, world_id: str) -> dict:
                 )
                 if _is_offer_crate(obj)
             ]
-            crate_count = len(crates)
+            # #489 D1: one crate per voyage day — historical day crates
+            # legitimately accumulate; coherence counts only the live
+            # crate for the prepared day (an unversioned legacy marker
+            # still counts as today's cargo until adopted/stamped).
+            prepared_day = game_ts // 1440 if game_ts >= 0 else -1
+            crate_count = sum(
+                1 for obj in crates
+                if crate_day_of(obj) == prepared_day
+                or "version" not in crate_metadata(obj)
+            )
             crate_ok = bool(
                 find_offer_crate(session, world_id, ids["pier"]) is not None
                 and crate_count == 1

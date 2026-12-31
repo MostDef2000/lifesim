@@ -599,6 +599,21 @@ def _t_weather(ev, p, names) -> str:
     return f"{text}: {', '.join(parts)}" if parts else text
 
 
+def _t_object_crate_changed(ev, p, names) -> str:
+    # #489: public crate-voyage projection only (no private offer data).
+    kind = p.get("kind")
+    phase = p.get("phase")
+    if kind == "resident_completed" or phase == "roof":
+        return "Ящик на причале разгрузили сами"
+    if kind == "pickup" or phase == "carrying":
+        return "Ящик несут с причала"
+    if kind == "released":
+        return "Ящик снова на палубе причала"
+    if kind == "reserved":
+        return "Ящик на причале зарезервирован"
+    return "Ящик на причале"
+
+
 def _t_object_burning(ev, p, names) -> str:
     obj = label(OBJECT_TYPE, p.get("object_type")) or "имущество"
     return f"Пожар: горит {obj}"
@@ -738,6 +753,7 @@ TEMPLATES = {
     "TRAVEL_EXTERNAL_DEPARTED": _t_travel_departed,
     "TRAVEL_EXTERNAL_RETURNED": _t_travel_returned,
     "WEATHER_CHANGED": _t_weather,
+    "OBJECT_CRATE_CHANGED": _t_object_crate_changed,
     "OBJECT_BURNING": _t_object_burning,
     "OBJECT_BURNED": _t_object_burned,
     "OBJECT_DESTROYED": _t_object_destroyed,

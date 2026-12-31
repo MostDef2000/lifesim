@@ -152,6 +152,8 @@ CASES = [
     ("WEATHER_CHANGED", None, None,
      {"temperature": 15.4, "wind": 3.2, "precipitation": True},
      "Погода изменилась"),
+    ("OBJECT_CRATE_CHANGED", None, None,
+     {"kind": "pickup", "phase": "carrying"}, "Ящик несут"),
     ("OBJECT_BURNING", None, None, {"object_type": "shed"}, "Пожар"),
     ("OBJECT_BURNED", None, None, {"object_type": "shed"}, "Сгорело"),
     ("OBJECT_DESTROYED", None, None, {"object_type": "shed"}, "Разрушено"),
@@ -176,7 +178,7 @@ def test_table_covers_all_46_event_types():
     """The parametrized table is the coverage proof: it must name every
     EventType value exactly once (46) — a dropped/renamed row fails here."""
     values = {e.value for e in EventType}
-    assert len(values) == 48
+    assert len(values) == 49
     assert {c[0] for c in CASES} == values
     assert len(CASES) == len({c[0] for c in CASES}), "no duplicate rows"
 

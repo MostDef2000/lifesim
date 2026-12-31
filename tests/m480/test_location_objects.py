@@ -56,10 +56,21 @@ def test_location_object_projection_visibility_and_shape(vm_env, projection):
         assert response.status_code == 200, response.text
         rows = response.json()
         assert [row["id"] for row in rows] == expected
-        assert all(set(row) == {
+        # #489 D11 re-anchor: a live voyage-crate row additionally carries
+        # the public offer_crate projection; every other row keeps the
+        # exact six-key shape.
+        base_keys = {
             "id", "location_id", "object_type", "name", "visual_instance_id",
             "appearance_version",
-        } for row in rows)
+        }
+        for row in rows:
+            assert set(row) in (base_keys, base_keys | {"offer_crate"})
+            if "offer_crate" in row:
+                assert row["offer_crate"]["object_id"] == row["id"]
+                assert set(row["offer_crate"]) == {
+                    "object_id", "visual_instance_id", "day", "version",
+                    "phase", "placement", "holder_id", "deadline", "state",
+                }
         assert rows[1]["name"] == "Shelf bread"
         if client is owner:
             assert rows[-1] == {

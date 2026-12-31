@@ -515,7 +515,7 @@ def test_rollback_atomicity_no_partial_persistence(tmp_path, monkeypatch):
 def test_enum_46_and_membership():
     """The catalog grows 45→46: CREATIVE_WORK_COMPLETED is appended after
     RELATIONSHIP_FORMED, values stay unique."""
-    assert len(EventType) == 48
+    assert len(EventType) == 49
     values = [e.value for e in EventType]
     assert "RELATIONSHIP_FORMED" in values
     assert "CREATIVE_WORK_COMPLETED" in values
@@ -526,7 +526,7 @@ def test_enum_46_and_membership():
     assert "CREATIVE_WORK_COMPLETED" in members
     assert "RELATIONSHIP_FORMED" in members
     assert "PARTNERSHIP_DECLARED" in members
-    assert len(members) == len(set(members)) == 48
+    assert len(members) == len(set(members)) == 49
 
 
 def test_schema_version_still_0150(tmp_path):
