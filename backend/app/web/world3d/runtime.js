@@ -190,8 +190,13 @@ export function mount(host, options = {}) {
     const entries = incoming instanceof Map ? [...incoming.entries()] : Object.entries(incoming);
     for (const [id, list] of entries) {
       if (!Array.isArray(list)) continue;
+      // #489 D11: the transfer-crate voyage (day/version/phase/holder)
+      // joins the signature so a phase change always re-reconciles the
+      // one stable mesh (deck -> carrier -> roof).
       const signature = list.map((o) =>
-        `${o.id}:${o.visual_instance_id ?? ""}:${o.appearance_version ?? 1}`).join("|");
+        `${o.id}:${o.visual_instance_id ?? ""}:${o.appearance_version ?? 1}`
+        + `:${o.offer_crate?.day ?? ""}:${o.offer_crate?.version ?? ""}`
+        + `:${o.offer_crate?.phase ?? ""}:${o.offer_crate?.holder_id ?? ""}`).join("|");
       const prev = objectCache.get(String(id));
       if (prev && prev.signature === signature) continue;
       objectCache.set(String(id), { signature, list });
@@ -202,6 +207,63 @@ export function mount(host, options = {}) {
     const ids = new Set(locations.map((l) => String(l.id)));
     for (const id of [...objectCache.keys()]) {
       if (!ids.has(id)) objectCache.delete(id);
+    }
+  }
+
+  /* #489 D11: ONE stable crate mesh moves deck -> actual carrier anchor
+     -> roof anchor. The registry keeps the crate at its pier frontage
+     slot; runtime post-processes ops only (R5 lifecycle untouched):
+     carrying attaches to the holder entity (hero pose when the holder is
+     self; roster lag keeps the deck slot but the confirmed carrying
+     status still forces an update), roof settles at the location anchor.
+     A phase change with no registry op synthesizes one update op. */
+  const lastCratePlacement = new Map(); // visual_instance_id -> phase
+  function adjustCrateOps(ops, entities, hero) {
+    const crates = new Map();
+    for (const { list } of objectCache.values()) {
+      for (const o of list || []) {
+        if (o && o.offer_crate && o.visual_instance_id) {
+          crates.set(String(o.visual_instance_id), o.offer_crate);
+        }
+      }
+    }
+    if (!crates.size) return;
+    const byKey = new Map((entities || []).map((e) => [e.key, e]));
+    const opKeys = new Set(ops.map((op) => op.key));
+    for (const [visual, crate] of crates) {
+      const key = `object:${visual}`;
+      const entity = byKey.get(key);
+      if (!entity) continue;
+      let x = entity.data.x, z = entity.data.z;
+      if (crate.phase === "carrying") {
+        const holderKey = `character:${crate.holder_id}`;
+        const holder = crate.holder_id != null
+          && hero && String(hero.id) === String(crate.holder_id)
+          ? { data: { x: hero.x, z: hero.z } }
+          : byKey.get(holderKey);
+        // Round-3/4: beside the carrier, clear of the avatar silhouette
+        // (0.3 offset hid the crate inside the hero box in captures).
+        if (holder) { x = holder.data.x + 0.55; z = holder.data.z + 0.45; }
+      } else if (crate.phase === "roof") {
+        // Round-3: distinct under-roof anchor — behind the location
+        // anchor toward the building frontage (-Z), never the deck slot.
+        if (Number.isFinite(entity.data.anchorX)) x = entity.data.anchorX;
+        if (Number.isFinite(entity.data.anchorZ)) z = entity.data.anchorZ - 1.2;
+      }
+      const moved = x !== entity.data.x || z !== entity.data.z;
+      const phaseChanged = lastCratePlacement.get(visual) !== crate.phase;
+      lastCratePlacement.set(visual, crate.phase);
+      if (!moved && !phaseChanged) continue;
+      const placed = moved
+        ? { ...entity, data: { ...entity.data, x, z } } : entity;
+      const existing = ops.find((op) => op.key === key && op.op !== "remove");
+      if (existing) {
+        if (moved) existing.entity = placed;
+      } else if (opKeys.has(key)) {
+        continue;
+      } else {
+        ops.push({ op: "update", key, entity: placed });
+      }
     }
   }
 
@@ -268,7 +330,7 @@ export function mount(host, options = {}) {
       ? { id: self.id, name: self.name || "", x: pose.x, z: pose.z,
           locationId: pose.locId, moving: pose.moving }
       : null;
-    const { ops } = registry.reconcile({
+    const { ops, entities } = registry.reconcile({
       locations: list,
       objectsByLocation: new Map([...objectCache].map(([id, { list }]) => [id, list])),
       hero,
@@ -276,6 +338,7 @@ export function mount(host, options = {}) {
       // the occupant roster (absent → registry despawns the entity).
       creatures: Array.isArray(creatures) ? creatures : [],
     });
+    adjustCrateOps(ops, entities, hero);
     stage.applyEntityOps(ops, { locations: list });
     stage.applyHero(self, pose);
     // Generic event envelope only (feed already deduped by id); markers reuse
@@ -384,14 +447,29 @@ export function mount(host, options = {}) {
      app to close its DOM POI card and clear any transient route-fix state.
      Priority is modal > card > scene in input.js; the modal help dialog is
      handled before this is reached. */
-  function cancelContext() {
+  function cancelContext(source) {
     if (disposed) return;
+    // #489 D9: preserve the input source instead of merging RMB/Esc into
+    // one generic mutation. RMB on the executor's own active transfer
+    // routes to the explicit abort intent (same as the card button);
+    // Esc and other contexts keep the historical dismissal precedence.
+    const src = source === "rmb" ? "rmb" : "esc";
+    if (src === "rmb") {
+      const activeHelp = (lastOwnTasks?.active || [])
+        .find((t) => t && t.task_type === "HELP_UNLOAD");
+      if (activeHelp) {
+        options.onOfferAbort?.({
+          taskId: activeHelp.task_id ?? activeHelp.id,
+        });
+        return;
+      }
+    }
     // #479 PR-4E: Escape / RMB cancels the route fix first, then the chip;
     // only when no route preview was consumed does the 4C cancel run.
     if (routeController?.cancel()) return;
     if (stage.isCardOpen()) stage.hideEntityCard();
     stage.setSelectionKey(null);
-    options.onCancelContext?.();
+    options.onCancelContext?.(src);
   }
 
   /* R5 (#503): resolved pick for a client point. Rejects nonfinite/outside

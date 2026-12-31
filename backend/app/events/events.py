@@ -68,6 +68,12 @@ class EventType(Enum):
     RELATIONSHIP_FORMED = "RELATIONSHIP_FORMED"
     # #465 (044-P1): creativity pilot — keepsake crafted at the workshop.
     CREATIVE_WORK_COMPLETED = "CREATIVE_WORK_COMPLETED"
+    # #489: offer-crate voyage transitions (provision/reserve/pickup/release/
+    # resident completion). Appended AFTER the 182/195/465 tail so legacy
+    # enum ordinal pins stay intact; the catalog count moves 48 → 49.
+    # Player delivery is NOT emitted here — it rides the enriched
+    # TASK_COMPLETED of the HELP_UNLOAD task (D10/D11).
+    OBJECT_CRATE_CHANGED = "OBJECT_CRATE_CHANGED"
 
 def log_event(
     session: Session,

@@ -315,10 +315,21 @@ def offer_anna_character_id(world_id: str) -> str:
     return f"{OFFER_ANNA_PREFIX}{sanitize_world_id_token(world_id)}"
 
 
-def offer_crate_visual_instance_id(world_id: str, pier_location_id: int) -> str:
+def offer_crate_visual_instance_id(world_id: str, pier_location_id: int,
+                                   day: int | None = None) -> str:
+    """#489 D1: crate identity is keyed per voyage (world, pier, day).
+
+    The legacy two-argument form (and day 0, the first voyage) keeps the
+    original UUID byte-for-byte; later voyages get a day-qualified uuid5 so
+    each day's cargo is a distinct, stable row."""
+    if day is None or int(day) == 0:
+        return str(uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            f"{world_id}:offer-crate:{int(pier_location_id)}",
+        ))
     return str(uuid.uuid5(
         uuid.NAMESPACE_URL,
-        f"{world_id}:offer-crate:{int(pier_location_id)}",
+        f"{world_id}:offer-crate:{int(pier_location_id)}:{int(day)}",
     ))
 
 
@@ -338,6 +349,215 @@ def _is_offer_crate(obj) -> bool:
         OFFER_CRATE_METADATA_KEY) is True
 
 
+# #489 D1/D2: one crate per voyage (world, pier, game_day). The 18:00 claim
+# deadline is day*1440+1080 — the same cutoff #488 exposes as
+# ANNA_HELP_CUTOFF_MINUTE below; keep the two in step.
+CRATE_DEADLINE_MINUTE = 1080
+CRATE_PHASES = ("deck", "carrying", "roof")
+
+
+def crate_metadata(obj) -> dict:
+    return dict(_offer_metadata(getattr(obj, "object_metadata", None)))
+
+
+def crate_day_of(obj):
+    day = crate_metadata(obj).get("day")
+    return int(day) if isinstance(day, int) and not isinstance(day, bool) else None
+
+
+def crate_version_of(obj) -> int:
+    version = crate_metadata(obj).get("version")
+    if isinstance(version, int) and not isinstance(version, bool) and version >= 1:
+        return int(version)
+    return 1
+
+
+def crate_phase_of(obj) -> str:
+    phase = crate_metadata(obj).get("phase")
+    return phase if phase in CRATE_PHASES else "deck"
+
+
+def crate_deadline_of(obj) -> int:
+    meta = crate_metadata(obj)
+    deadline = meta.get("deadline")
+    if isinstance(deadline, int) and not isinstance(deadline, bool):
+        return int(deadline)
+    day = crate_day_of(obj) or 0
+    return int(day) * 1440 + CRATE_DEADLINE_MINUTE
+
+
+def crate_state_of(obj) -> str:
+    """Derived voyage state (D2): placement/holder derive from phase +
+    reservation linkage, never from independent flags."""
+    phase = crate_phase_of(obj)
+    if phase == "roof":
+        return "delivered"
+    if phase == "carrying":
+        return "carrying"
+    return "reserved" if crate_metadata(obj).get("offer_id") is not None else "available"
+
+
+def crate_projection(obj) -> dict | None:
+    """#489 D11 public projection: no private offer data, no raw metadata."""
+    if obj is None or not _is_offer_crate(obj):
+        return None
+    meta = crate_metadata(obj)
+    phase = crate_phase_of(obj)
+    return {
+        "object_id": int(obj.id),
+        "visual_instance_id": obj.visual_instance_id,
+        "day": crate_day_of(obj) or 0,
+        "version": crate_version_of(obj),
+        "phase": phase,
+        "placement": phase,
+        "holder_id": meta.get("executor_id") if phase == "carrying" else None,
+        "deadline": crate_deadline_of(obj),
+        "state": crate_state_of(obj),
+    }
+
+
+def _crate_stamp(obj, day: int, phase: str = "deck") -> bool:
+    """Fill missing voyage fields on a legacy/unversioned crate (one-time
+    adoption, D2). Never resets a delivered (roof) crate to available."""
+    meta = crate_metadata(obj)
+    changed = False
+    if "day" not in meta:
+        meta["day"] = int(day)
+        changed = True
+    if "version" not in meta:
+        meta["version"] = 1
+        changed = True
+    if "phase" not in meta:
+        meta["phase"] = phase if phase in CRATE_PHASES else "deck"
+        changed = True
+    if "deadline" not in meta:
+        meta["deadline"] = int(meta.get("day") or 0) * 1440 + CRATE_DEADLINE_MINUTE
+        changed = True
+    if changed:
+        import json as _json
+
+        obj.object_metadata = _json.dumps(meta, sort_keys=True)
+    return changed
+
+
+def _emit_crate_changed(session, world_id: str, now: int, crate,
+                        kind: str, before: dict | None,
+                        after: dict | None, actor_id=None) -> None:
+    """#489 D11: OBJECT_CRATE_CHANGED with immutable before/after public
+    projections. Player delivery never emits this (enriched TASK_COMPLETED
+    only, D10/D11)."""
+    from app.events.events import EventType, log_event
+
+    payload = {
+        "kind": kind,
+        "object_id": int(crate.id),
+        "visual_instance_id": crate.visual_instance_id,
+        "location_id": int(crate.location_id),
+        "day": (after or before or {}).get("day", 0),
+        "version": (after or {}).get("version"),
+        "phase": (after or {}).get("phase"),
+        "placement": (after or {}).get("placement"),
+        "holder_id": (after or {}).get("holder_id"),
+        "deadline": (after or {}).get("deadline"),
+        "before": before,
+        "after": after,
+    }
+    log_event(
+        session, world_id, int(now), EventType.OBJECT_CRATE_CHANGED,
+        actor_id=actor_id, location_id=int(crate.location_id),
+        payload=payload,
+    )
+
+
+def _crate_transition(session, world_id: str, crate, now: int, kind: str,
+                      actor_id=None, *, emit: bool = True,
+                      **meta_updates) -> dict:
+    """Apply one voyage transition: bump version, preserve unrelated
+    metadata, optionally emit OBJECT_CRATE_CHANGED. ``None`` removes a key."""
+    import json as _json
+
+    before = crate_projection(crate)
+    meta = crate_metadata(crate)
+    for key, value in meta_updates.items():
+        if value is None:
+            meta.pop(key, None)
+        else:
+            meta[key] = value
+    meta["version"] = crate_version_of(crate) + 1
+    crate.object_metadata = _json.dumps(meta, sort_keys=True)
+    session.add(crate)
+    session.flush()
+    after = crate_projection(crate)
+    if emit:
+        _emit_crate_changed(session, world_id, now, crate, kind,
+                            before, after, actor_id=actor_id)
+    return after
+
+
+def _resident_deliver_crate(session, world_id: str, crate, now: int,
+                            resident_id=None) -> bool:
+    """Deadline resolution (D8): cargo goes to the roof under a resident
+    executor; outstanding offered invitations expire without awarding any
+    player completion. Idempotent — a roof crate is never re-delivered."""
+    from app.db.models import NpcOffer
+
+    if crate is None or crate_phase_of(crate) == "roof":
+        return False
+    if resident_id is None:
+        resident_id = offer_anna_character_id(world_id)
+    day = crate_day_of(crate) or 0
+    for offer in (
+        session.query(NpcOffer)
+        .filter_by(world_id=world_id, crate_id=crate.id, game_day=day,
+                   state="offered")
+        .all()
+    ):
+        offer.state = "expired"
+        offer.updated_at = int(now)
+        session.add(offer)
+    session.flush()
+    _crate_transition(
+        session, world_id, crate, now, "resident_completed",
+        actor_id=resident_id, phase="roof", executor_id=resident_id,
+        offer_id=None, task_id=None,
+    )
+    return True
+
+
+def _release_crate_for_offer(session, offer, now: int) -> None:
+    """#489 D8: cancel/failure releases the reservation back to the deck
+    (new version) — unless the claim deadline has passed, in which case the
+    cargo resolves resident instead of reopening. Only the matching
+    reservation is cleared; terminal provenance survives delivery."""
+    from app.db.models import WorldObject
+
+    if offer is None or getattr(offer, "crate_id", None) is None:
+        return
+    # populate_existing (round-3 consistency): phase/meta below decide
+    # release vs resident resolution; never decide on a stale cache row.
+    crate = (
+        session.query(WorldObject)
+        .populate_existing()
+        .filter_by(id=offer.crate_id)
+        .first()
+    )
+    if crate is None or not _is_offer_crate(crate):
+        return
+    meta = crate_metadata(crate)
+    if meta.get("offer_id") != offer.id:
+        return
+    if crate_phase_of(crate) == "roof":
+        return
+    if int(now) >= crate_deadline_of(crate):
+        _resident_deliver_crate(session, offer.world_id, crate, now)
+        return
+    _crate_transition(
+        session, offer.world_id, crate, now, "released",
+        actor_id=offer.player_character_id, phase="deck",
+        offer_id=None, task_id=None, executor_id=None,
+    )
+
+
 def find_offer_pier(session, world_id: str):
     from app.db.models import Location
 
@@ -349,15 +569,14 @@ def find_offer_pier(session, world_id: str):
     )
 
 
-def find_offer_crate(session, world_id: str, pier_location_id=None):
+def find_offer_crate_for_day(session, world_id: str, pier_location_id: int,
+                             day: int):
+    """#489 D1/D2: the live crate for one voyage day. Historical voyages are
+    filtered out (never returned as today's cargo); a single unversioned
+    legacy marker is adoptable until stamped."""
     from app.db.models import WorldObject
 
-    if pier_location_id is None:
-        pier = find_offer_pier(session, world_id)
-        if pier is None:
-            return None
-        pier_location_id = pier.id
-    expected = offer_crate_visual_instance_id(world_id, pier_location_id)
+    expected = offer_crate_visual_instance_id(world_id, pier_location_id, day)
     row = (
         session.query(WorldObject)
         .filter_by(world_id=world_id, visual_instance_id=expected)
@@ -365,16 +584,31 @@ def find_offer_crate(session, world_id: str, pier_location_id=None):
     )
     if row is not None:
         return row
-    rows = (
+    unversioned = None
+    for candidate in (
         session.query(WorldObject)
         .filter_by(world_id=world_id, location_id=pier_location_id)
         .order_by(WorldObject.id)
         .all()
-    )
-    for candidate in rows:
-        if _is_offer_crate(candidate):
+    ):
+        if not _is_offer_crate(candidate):
+            continue
+        meta = crate_metadata(candidate)
+        if meta.get("day") == int(day):
             return candidate
-    return None
+        if "version" not in meta and unversioned is None:
+            unversioned = candidate
+    return unversioned
+
+
+def find_offer_crate(session, world_id: str, pier_location_id=None):
+    if pier_location_id is None:
+        pier = find_offer_pier(session, world_id)
+        if pier is None:
+            return None
+        pier_location_id = pier.id
+    day = _creature_timestamp(session, world_id) // 1440
+    return find_offer_crate_for_day(session, world_id, pier_location_id, day)
 
 
 def find_offer_anna(session, world_id: str):
@@ -477,69 +711,85 @@ def ensure_offer_facts(session, world, timestamp: int | None = None):
             body_temperature=36.6, stress=0.0,
         ))
 
-    crate_visual = offer_crate_visual_instance_id(world_id, pier.id)
-    crate = (
-        session.query(WorldObject)
-        .filter_by(world_id=world_id, visual_instance_id=crate_visual)
-        .first()
-    )
+    # #489 D1/D2/D3: one crate per voyage day. Day 0 keeps the legacy
+    # identity; later days are day-qualified. A single unversioned legacy
+    # marker is adopted (stamped) once under the caller's writer; a
+    # versioned crate from an earlier voyage is history, never reused, and
+    # a delivered crate is never reset to available.
+    import json as _json
+
+    from app.db.models import NpcOffer
+
+    day = int(ts) // 1440
+    crate_visual = offer_crate_visual_instance_id(world_id, pier.id, day)
+    crate = find_offer_crate_for_day(session, world_id, pier.id, day)
+    if crate is not None and "version" not in crate_metadata(crate):
+        # One-time legacy adoption (D2): the adopted voyage day is the
+        # latest linked offer's day when history exists, else today. A
+        # linked completed offer means the cargo already reached the roof.
+        linked_days = [
+            int(row[0]) for row in session.query(NpcOffer.game_day)
+            .filter_by(world_id=world_id, crate_id=crate.id).all()
+        ]
+        adopt_day = max(linked_days) if linked_days else day
+        delivered = (
+            session.query(NpcOffer.id)
+            .filter_by(world_id=world_id, crate_id=crate.id,
+                       state="completed")
+            .first()
+            is not None
+        )
+        _crate_stamp(crate, adopt_day,
+                     phase="roof" if delivered else "deck")
+        if not crate.visual_instance_id:
+            crate.visual_instance_id = offer_crate_visual_instance_id(
+                world_id, pier.id, adopt_day)
+        session.add(crate)
+        session.flush()
+        if adopt_day != day:
+            # Adopted crate is a historical voyage; today gets fresh cargo.
+            crate = None
     if crate is not None:
         if not _crate_identity_ok(crate, world_id, pier.id):
             raise RuntimeError(
                 f"offer crate identity collision for world {world_id}")
+        if _crate_stamp(crate, day):
+            session.add(crate)
+            session.flush()
     else:
-        existing = None
-        for row in (
-            session.query(WorldObject)
-            .filter_by(world_id=world_id, location_id=pier.id)
-            .order_by(WorldObject.id)
-            .all()
-        ):
-            if _is_offer_crate(row):
-                existing = row
-                break
-        if existing is not None:
-            if existing.world_id == world_id and existing.location_id == pier.id:
-                if not existing.visual_instance_id:
-                    existing.visual_instance_id = crate_visual
-                    session.add(existing)
-                    session.flush()
-                crate = existing
-            else:
-                raise RuntimeError(
-                    f"offer crate metadata collision for world {world_id}")
-        else:
-            candidate = WorldObject(
-                world_id=world_id,
-                object_type="crate",
-                subtype="offer",
-                owner_character_id=None,
-                owner_organization_id=None,
-                location_id=pier.id,
-                condition=100,
-                quantity=1,
-                object_metadata='{"offer_crate": true}',
-                visual_instance_id=crate_visual,
-                appearance_version=1,
-            )
-            try:
-                with session.begin_nested():
-                    session.add(candidate)
-                    session.flush()
-                crate = candidate
-            except IntegrityError as exc:
-                if candidate in session:
-                    session.expunge(candidate)
-                crate = (
-                    session.query(WorldObject)
-                    .filter_by(
-                        world_id=world_id, visual_instance_id=crate_visual)
-                    .first()
-                )
-                if crate is None or not _crate_identity_ok(
-                    crate, world_id, pier.id
-                ):
-                    raise exc
+        candidate = WorldObject(
+            world_id=world_id,
+            object_type="crate",
+            subtype="offer",
+            owner_character_id=None,
+            owner_organization_id=None,
+            location_id=pier.id,
+            condition=100,
+            quantity=1,
+            object_metadata=_json.dumps({
+                "offer_crate": True,
+                "day": day,
+                "deadline": day * 1440 + CRATE_DEADLINE_MINUTE,
+                "version": 1,
+                "phase": "deck",
+            }, sort_keys=True),
+            visual_instance_id=crate_visual,
+            appearance_version=1,
+        )
+        try:
+            with session.begin_nested():
+                session.add(candidate)
+                session.flush()
+            crate = candidate
+        except IntegrityError as exc:
+            if candidate in session:
+                session.expunge(candidate)
+            crate = find_offer_crate_for_day(
+                session, world_id, pier.id, day)
+            if crate is None or not _crate_identity_ok(
+                crate, world_id, pier.id
+            ):
+                raise exc
     return anna, crate
 
 
@@ -554,11 +804,137 @@ def ensure_offer_facts_locked(session, world, timestamp: int | None = None):
         return ensure_offer_facts(session, world, timestamp)
 
 
-def run_offers_phase(session, world_id: str, timestamp: int, settings=None):
-    """Engine offers phase: ensure fixtures + persist offered expiries and
-    reconcile accepted offers whose task already ended failed/cancelled."""
+def _repair_offer_links(session, world_id: str, now: int,
+                        settings=None) -> None:
+    """#489 D8: repair invalid/dead/missing accepted-offer links BEFORE the
+    living-player provisioning guard (also on restart). Terminal tasks
+    settle their offer and release the crate; a dead/missing executor's
+    planned or active work is cancelled and settled the same way. A missing
+    crate row is left to activation/completion validation (existing #480
+    failure path)."""
     from app.db.models import Character, CharacterTask, NpcOffer
 
+    for row in (
+        session.query(NpcOffer)
+        .filter(
+            NpcOffer.world_id == world_id,
+            NpcOffer.state == "accepted",
+        )
+        .all()
+    ):
+        task = session.get(CharacterTask, row.task_id) if row.task_id else None
+        executor = session.get(Character, row.player_character_id)
+        if task is not None and task.status == "failed":
+            row.state = "failed"
+            row.updated_at = now
+            session.add(row)
+            session.flush()
+            _release_crate_for_offer(session, row, now)
+            continue
+        if task is not None and task.status == "cancelled":
+            row.state = "cancelled"
+            row.updated_at = now
+            session.add(row)
+            session.flush()
+            _release_crate_for_offer(session, row, now)
+            continue
+        if task is None:
+            row.state = "failed"
+            row.updated_at = now
+            session.add(row)
+            session.flush()
+            _release_crate_for_offer(session, row, now)
+            continue
+        if executor is None or not executor.alive:
+            # Reuse the registered lifecycle writers (m399 inventory):
+            # planned via _cancel_planned_task, active via
+            # interrupt_active_task when an executor row + settings exist.
+            # Otherwise the active task is left to completion validation,
+            # which fails it once the offer below is settled.
+            if task.status == "planned":
+                from app.actions.lifecycle import _cancel_planned_task
+
+                _cancel_planned_task(task, "executor_unavailable", now)
+                session.add(task)
+            elif (
+                task.status == "active"
+                and executor is not None
+                and settings is not None
+            ):
+                from app.actions.lifecycle import interrupt_active_task
+
+                interrupt_active_task(
+                    session, executor, task, now, settings,
+                    reason="executor_unavailable",
+                )
+            row.state = "cancelled"
+            row.updated_at = now
+            session.add(row)
+            session.flush()
+            _release_crate_for_offer(session, row, now)
+
+
+def _process_crate_deadlines(session, world_id: str, now: int) -> None:
+    """#489 D8: deadline resident completion + stranded-reservation grace.
+
+    - deck/available at/after the 18:00 claim deadline (or any prior-day
+      cargo left on deck): resident delivers, invitations expire.
+    - deck/reserved but never activated: grace = deadline + one HELP
+      duration, then the planned task is cancelled and the cargo resolves
+      resident instead of reopening.
+    - carrying: never stolen here — catch-up completes the task at its
+      ends_at in the character phase (bulk ticks included)."""
+    from app.db.models import CharacterTask, NpcOffer, WorldObject
+
+    pier = find_offer_pier(session, world_id)
+    if pier is None:
+        return
+    for crate in (
+        session.query(WorldObject)
+        .filter_by(world_id=world_id, location_id=pier.id)
+        .order_by(WorldObject.id)
+        .all()
+    ):
+        if not _is_offer_crate(crate):
+            continue
+        phase = crate_phase_of(crate)
+        if phase == "roof" or phase == "carrying":
+            continue
+        meta = crate_metadata(crate)
+        deadline = crate_deadline_of(crate)
+        if int(now) < deadline:
+            continue
+        if meta.get("offer_id") is None:
+            _resident_deliver_crate(session, world_id, crate, now)
+            continue
+        # Reserved but unstarted: stranded grace of one HELP duration.
+        if int(now) < deadline + 30:
+            continue
+        offer = session.get(NpcOffer, meta.get("offer_id"))
+        task_id = meta.get("task_id")
+        task = session.get(CharacterTask, task_id) if task_id else None
+        if task is not None and task.status == "planned":
+            # Registered lifecycle writer (m399 inventory), not a direct
+            # assignment here.
+            from app.actions.lifecycle import _cancel_planned_task
+
+            _cancel_planned_task(task, "stranded_reservation", now)
+            session.add(task)
+        if offer is not None and offer.state == "accepted":
+            offer.state = "cancelled"
+            offer.updated_at = int(now)
+            session.add(offer)
+        session.flush()
+        _resident_deliver_crate(session, world_id, crate, now)
+
+
+def run_offers_phase(session, world_id: str, timestamp: int, settings=None):
+    """Engine offers phase: repair links, ensure fixtures, process crate
+    deadlines, persist offered expiries."""
+    from app.db.models import Character, NpcOffer
+
+    now = int(timestamp)
+    _repair_offer_links(session, world_id, now, settings)
     # Headless simulations have no user-owned living character: offers are a
     # player feature and must not alter their character/object invariants.
     has_player = (
@@ -574,7 +950,7 @@ def run_offers_phase(session, world_id: str, timestamp: int, settings=None):
     if not has_player:
         return
     ensure_offer_facts(session, world_id, timestamp=timestamp)
-    now = int(timestamp)
+    _process_crate_deadlines(session, world_id, now)
     changed = False
     for row in (
         session.query(NpcOffer)
@@ -589,28 +965,6 @@ def run_offers_phase(session, world_id: str, timestamp: int, settings=None):
         row.updated_at = now
         session.add(row)
         changed = True
-    for row in (
-        session.query(NpcOffer)
-        .filter(
-            NpcOffer.world_id == world_id,
-            NpcOffer.state == "accepted",
-            NpcOffer.task_id.isnot(None),
-        )
-        .all()
-    ):
-        task = session.get(CharacterTask, row.task_id)
-        if task is None:
-            continue
-        if task.status == "failed":
-            row.state = "failed"
-            row.updated_at = now
-            session.add(row)
-            changed = True
-        elif task.status == "cancelled":
-            row.state = "cancelled"
-            row.updated_at = now
-            session.add(row)
-            changed = True
     if changed:
         session.flush()
 

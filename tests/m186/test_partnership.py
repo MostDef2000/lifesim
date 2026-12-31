@@ -510,7 +510,7 @@ def test_idempotency_same_pair_cannot_declare_twice(world):
 # ---------- 5. EventType catalog pins ----------
 
 def test_event_type_count_46_and_membership():
-    assert len(EventType) == 48
+    assert len(EventType) == 49
     assert "PARTNERSHIP_DECLARED" in EventType.__members__
     # #61 v2 D2 neighbors stay.
     assert "ROLE_ACQUIRED" in EventType.__members__

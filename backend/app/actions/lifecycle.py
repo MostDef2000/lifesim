@@ -47,6 +47,11 @@ def settle_offer_for_task(session: Session, task: CharacterTask, state: str,
     offer.updated_at = int(game_timestamp)
     session.add(offer)
     session.flush()
+    # #489 D8: settling a linked offer releases its crate reservation
+    # (or resolves it resident past the claim deadline).
+    from app.simulation.engine import _release_crate_for_offer
+
+    _release_crate_for_offer(session, offer, int(game_timestamp))
     return offer
 
 
@@ -81,7 +86,14 @@ def _help_offer_valid_at(session: Session, character: Character,
         return False
     if offer.crate_id is None:
         return False
-    crate = session.get(WorldObject, offer.crate_id)
+    # populate_existing: phase/meta below decide activation/completion;
+    # a stale identity-map row must never false-fail valid work.
+    crate = (
+        session.query(WorldObject)
+        .populate_existing()
+        .filter_by(id=offer.crate_id)
+        .first()
+    )
     pier = find_offer_pier(session, character.world_id)
     if (
         crate is None
@@ -91,6 +103,95 @@ def _help_offer_valid_at(session: Session, character: Character,
         or not _is_offer_crate(crate)
     ):
         return False
+    # #489 D8: phase recheck. Planned (activation) requires the crate
+    # reserved on deck by this offer; active (completion) requires it
+    # carrying by this executor. Unversioned legacy crates (pre-#489
+    # in-flight work) skip the phase check — the CAS transitions stamp
+    # them on first use.
+    from app.simulation.engine import crate_metadata, crate_phase_of
+
+    meta = crate_metadata(crate)
+    if "version" in meta:
+        phase = crate_phase_of(crate)
+        if task.status == TASK_STATUS_PLANNED:
+            if phase != "deck" or meta.get("offer_id") != offer.id:
+                return False
+        elif task.status == "active":
+            if (
+                phase != "carrying"
+                or meta.get("offer_id") != offer.id
+                or meta.get("executor_id") != character.id
+            ):
+                return False
+    return True
+
+
+def _crate_pickup(session: Session, world_id: str, character: Character,
+                  task: CharacterTask, params: Dict[str, Any],
+                  now: int) -> bool:
+    """#489 D8: actual activation picks the crate up (deck -> carrying,
+    holder = executor) via a conditional update on the exact object row.
+    Returns False when the reservation no longer matches."""
+    from app.db.models import NpcOffer, WorldObject
+    from app.simulation.engine import (
+        _emit_crate_changed,
+        crate_metadata,
+        crate_projection,
+        crate_version_of,
+        find_offer_pier,
+    )
+
+    offer_id = params.get("offer_id")
+    if not isinstance(offer_id, int) or isinstance(offer_id, bool):
+        return False
+    offer = session.get(NpcOffer, offer_id)
+    if offer is None or offer.crate_id is None:
+        return False
+    # populate_existing: old_raw feeds the pickup CAS below.
+    crate = (
+        session.query(WorldObject)
+        .populate_existing()
+        .filter_by(id=offer.crate_id)
+        .first()
+    )
+    pier = find_offer_pier(session, world_id)
+    if crate is None or pier is None:
+        return False
+    before = crate_projection(crate)
+    old_raw = crate.object_metadata
+    new_meta = crate_metadata(crate)
+    new_meta.update({
+        "phase": "carrying",
+        "offer_id": offer.id,
+        "task_id": task.id,
+        "executor_id": character.id,
+    })
+    if "day" not in new_meta:
+        new_meta["day"] = int(now) // 1440
+    if "deadline" not in new_meta:
+        new_meta["deadline"] = new_meta["day"] * 1440 + 1080
+    new_meta["version"] = crate_version_of(crate) + 1
+    rows = (
+        session.query(WorldObject)
+        .filter(
+            WorldObject.id == crate.id,
+            WorldObject.world_id == world_id,
+            WorldObject.location_id == pier.id,
+            WorldObject.owner_character_id.is_(None),
+            WorldObject.object_metadata == old_raw,
+        )
+        .update(
+            {"object_metadata": json.dumps(new_meta, sort_keys=True)},
+            synchronize_session=False,
+        )
+    )
+    if int(rows or 0) != 1:
+        return False
+    session.flush()
+    session.expire(crate)
+    after = crate_projection(crate)
+    _emit_crate_changed(session, world_id, now, crate, "pickup",
+                        before, after, actor_id=character.id)
     return True
 
 
@@ -547,6 +648,21 @@ def activate(
         # duration_minutes from config
         duration = getattr(settings.actions, next_task.task_type).duration_minutes
 
+    # #489 D8: HELP activation rechecks the reservation and picks the
+    # crate up (deck -> carrying) before the task goes active. A lost CAS
+    # cancels the planned task and settles its offer (crate release is a
+    # no-op when another reservation holds the cargo).
+    if next_task.task_type == HELP_UNLOAD_TASK_TYPE:
+        if not _crate_pickup(
+            session, character.world_id, character, next_task, params,
+            timestamp
+        ):
+            _cancel_planned_task(next_task, "offer_unavailable", timestamp)
+            settle_offer_for_task(
+                session, next_task, "cancelled", timestamp
+            )
+            return None
+
     next_task.status = "active"
     next_task.started_at = timestamp
     next_task.ends_at = timestamp + duration
@@ -573,6 +689,9 @@ def complete_task(
     # #480 PR-8a: duplicate terminal calls are no-ops before any side effect.
     if getattr(task, "status", None) in ("completed", "failed", "cancelled"):
         return
+
+    # #489 D10: enriched HELP completion payload (filled by the HELP branch).
+    help_event_extra: Dict[str, Any] = {}
 
     if task_type == "SLEEP":
         # Restore already handled gradually in progress_tick
@@ -1238,14 +1357,103 @@ def complete_task(
                 "цель недоступна",
             )
             return
-        result = session.query(NpcOffer).filter_by(
-            id=offer.id, state="accepted", task_id=task.id,
-            player_character_id=character.id, world_id=world_id,
-        ).update(
-            {"state": "completed", "updated_at": game_timestamp},
-            synchronize_session=False,
+        # #489 D8/D10: crate (carrying -> roof) and offer
+        # (accepted -> completed) CAS together. A failed second CAS
+        # reverts the crate CAS by exact-metadata restore; reread then
+        # decides — a completed winner is never failed, anything else
+        # fails this task. (No savepoint: releasing an outermost SQLite
+        # savepoint without a preceding BEGIN would commit prematurely.)
+        from app.db.models import WorldObject as _WorldObject
+        from app.simulation.engine import (
+            crate_metadata,
+            crate_version_of,
         )
-        if int(result or 0) != 1:
+
+        # populate_existing: a stale identity-map row would feed a wrong
+        # old_raw into the CAS and false-fail a valid completion.
+        crate_row = (
+            session.query(_WorldObject)
+            .populate_existing()
+            .filter_by(id=offer.crate_id)
+            .first()
+            if offer.crate_id is not None else None
+        )
+        claim_lost = False
+        crate_old_raw = None
+        crate_new_raw = None
+        if crate_row is not None:
+            crate_old_raw = crate_row.object_metadata
+            new_meta = crate_metadata(crate_row)
+            new_meta.update({
+                "phase": "roof",
+                "offer_id": offer.id,
+                "task_id": task.id,
+                "executor_id": character.id,
+            })
+            if "day" not in new_meta:
+                new_meta["day"] = int(game_timestamp) // 1440
+            if "deadline" not in new_meta:
+                new_meta["deadline"] = new_meta["day"] * 1440 + 1080
+            new_meta["version"] = crate_version_of(crate_row) + 1
+            crate_new_raw = json.dumps(new_meta, sort_keys=True)
+            crate_rows = (
+                session.query(_WorldObject)
+                .filter(
+                    _WorldObject.id == crate_row.id,
+                    _WorldObject.world_id == world_id,
+                    _WorldObject.location_id == crate_row.location_id,
+                    _WorldObject.owner_character_id.is_(None),
+                    _WorldObject.object_metadata == crate_old_raw,
+                )
+                .update(
+                    {"object_metadata": crate_new_raw},
+                    synchronize_session=False,
+                )
+            )
+            if int(crate_rows or 0) != 1:
+                claim_lost = True
+            else:
+                help_event_extra = {
+                    "pier_id": int(crate_row.location_id),
+                    "location_id": int(crate_row.location_id),
+                    "object_id": int(crate_row.id),
+                    "day": int(new_meta.get("day") or 0),
+                    "version": int(new_meta["version"]),
+                    "placement": "roof",
+                    "executor_id": character.id,
+                    "offer_id": offer.id,
+                }
+        if not claim_lost:
+            result = session.query(NpcOffer).filter_by(
+                id=offer.id, state="accepted", task_id=task.id,
+                player_character_id=character.id, world_id=world_id,
+            ).update(
+                {"state": "completed", "updated_at": game_timestamp},
+                synchronize_session=False,
+            )
+            if int(result or 0) != 1:
+                claim_lost = True
+                if crate_row is not None and crate_new_raw is not None:
+                    session.query(_WorldObject).filter(
+                        _WorldObject.id == crate_row.id,
+                        _WorldObject.object_metadata == crate_new_raw,
+                    ).update(
+                        {"object_metadata": crate_old_raw},
+                        synchronize_session=False,
+                    )
+                    session.flush()
+        if claim_lost:
+            help_event_extra = {}
+            fresh = (
+                session.query(NpcOffer)
+                .populate_existing()
+                .filter_by(id=offer.id)
+                .first()
+            )
+            if fresh is not None and fresh.state == "completed":
+                # The winner already completed this work; never fail it
+                # and never emit a second outcome.
+                return
             fail_task(
                 session, world_id, character, task, game_timestamp,
                 "цель недоступна",
@@ -1265,13 +1473,33 @@ def complete_task(
     settle_wish_for_task(
         session, task, WISH_STATUS_COMPLETED, game_timestamp
     )
-    log_event(
+    completed_event_id = log_event(
         session, world_id, game_timestamp, EventType.TASK_COMPLETED,
         actor_id=character.id,
-        payload={"task_type": task_type, "task_id": task.id}
+        payload={"task_type": task_type, "task_id": task.id,
+                 **help_event_extra}
     )
     session.flush()
     if task_type == HELP_UNLOAD_TASK_TYPE:
+        # #489 D10: capture the outcome event id into the terminal crate
+        # (provenance kept after the holder clears; no extra version bump).
+        crate_object_id = help_event_extra.get("object_id")
+        if crate_object_id is not None:
+            from app.db.models import WorldObject as _WorldObject2
+            from app.simulation.engine import crate_metadata as _cm
+
+            crate_row = (
+                session.query(_WorldObject2)
+                .populate_existing()
+                .filter_by(id=crate_object_id)
+                .first()
+            )
+            if crate_row is not None:
+                meta = _cm(crate_row)
+                meta["outcome_event_id"] = int(completed_event_id)
+                crate_row.object_metadata = json.dumps(meta, sort_keys=True)
+                session.add(crate_row)
+                session.flush()
         _reserve_offer_observation(
             session, world_id, character, task, game_timestamp, settings)
 

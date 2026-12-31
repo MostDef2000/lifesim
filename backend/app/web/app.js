@@ -363,11 +363,18 @@ function world3dInvalidateFromEvents(cache, feed) {
       cache.pending.clear();
       continue;
     }
-    if (typeof ev.event_type !== "string" || !ev.event_type.startsWith("OBJECT_")) continue;
+    // #489 round-3: player delivery rides the enriched HELP TASK_COMPLETED
+    // (no OBJECT_CRATE_CHANGED by design) — it must invalidate the pier
+    // objects cache too, or the mesh never moves to the roof anchor.
+    const isHelpCompletion = ev.event_type === "TASK_COMPLETED"
+      && ev.payload && ev.payload.task_type === "HELP_UNLOAD";
+    if (typeof ev.event_type !== "string"
+      || (!ev.event_type.startsWith("OBJECT_") && !isHelpCompletion)) continue;
     const payload = ev.payload && typeof ev.payload === "object" ? ev.payload : {};
     const targets = new Set();
     if (ev.location_id != null) targets.add(String(ev.location_id));
     if (payload.location_id != null) targets.add(String(payload.location_id));
+    if (payload.pier_id != null) targets.add(String(payload.pier_id));
     const objectId = payload.object_id != null ? payload.object_id : ev.target_id;
     if (objectId != null) {
       for (const [locId, list] of cache.byLocation) {
@@ -549,8 +556,31 @@ async function mountWorld3d(host) {
       onMoveLocation(id) {
         world3dMoveToLocation(id);
       },
-      onCancelContext() {
+      onCancelContext(source) {
+        // #489 D9: the runtime preserves the input source; RMB on the
+        // executor's own transfer is routed to onOfferAbort there, so the
+        // generic cancel only runs for Esc / non-transfer contexts.
+        void source;
         world3dCancelContext();
+      },
+      onOfferAbort(info) {
+        // #489 D9: RMB on the active HELP transfer invokes the same
+        // explicit abort intent as the visible card button.
+        if (!current() || !S.character || !info) return;
+        const taskId = info.taskId;
+        const known = [...(chatOffers || []), ...(placeOffers || [])]
+          .find((o) => o && o.state === "accepted" && o.task_id === taskId);
+        const abort = (offer) => {
+          if (offer) offerSubmit(offer, "cancel", null);
+        };
+        if (known) { abort(known); return; }
+        fetchOffersList(S.character.id).then((rows) => {
+          if (!current()) return;
+          chatOffers = rows;
+          placeOffers = rows;
+          abort(rows.find((o) => o && o.state === "accepted"
+            && o.task_id === taskId));
+        }).catch(() => {});
       },
       onRouteIntent(intent) {
         const type = intent?.type;
@@ -852,6 +882,16 @@ function offerTitleText(offer) {
 function offerBodyText(offer) {
   if (!offer) return "";
   if (offer.state === "offered") {
+    // #489 D11: denied states project the actual crate reason (absent
+    // crate_reason ≡ plain available v1, option (a)). Help transfers only:
+    // the evening fish gift never depends on the crate voyage.
+    if (offer.kind === "help_unload" && offer.crate_reason === "CRATE_TAKEN") {
+      return "Ящик уже несут";
+    }
+    if (offer.kind === "help_unload"
+      && offer.crate_reason === "CRATE_DELIVERED") {
+      return "Ящик уже под крышей";
+    }
     return offer.kind === "evening_fish"
       ? "В благодарность за помощь — рыба к ужину."
       : "Помочь разгрузить ящик на причале.";
@@ -944,10 +984,22 @@ async function offerSubmit(offer, action, onChange) {
   try {
     const body = {};
     if (presenceAuthorityLive()) body.expected_epoch = presenceClient.epoch;
+    // #489 D5/D9: send the optimistic crate version / abort task binding
+    // only when the authoritative DTO carried them.
+    if (action === "accept" && offer.crate_version != null) {
+      body.expected_crate_version = offer.crate_version;
+    }
+    if (action === "cancel" && offer.task_id != null) {
+      body.expected_task_id = offer.task_id;
+    }
     const path = `/characters/${S.character.id}/offers/${offer.id}/${action}`;
-    const command = action === "accept" ? "offer-accept" : "offer-decline";
+    const command = action === "accept" ? "offer-accept"
+      : action === "cancel" ? "offer-cancel" : "offer-decline";
     const result = await api(path, { command, method: "POST", body });
-    if (action === "accept" && result && result.task_id != null) {
+    // #489 D11: a replayed completed task never spawns an optimistic
+    // planned task.
+    if (action === "accept" && result && result.task_id != null
+      && result.state !== "completed") {
       const token = beginActionSubmission();
       if (token) {
         acceptTask({
@@ -965,6 +1017,18 @@ async function offerSubmit(offer, action, onChange) {
     const detail = String((e && e.data && e.data.detail) || (e && e.detail) || "");
     if (e && e.status === 409 && /BUSY/.test(detail)) {
       toast("Персонаж уже занят другим действием", true);
+    } else if (e && e.status === 409 && /CRATE_TAKEN/.test(detail)) {
+      toast("Ящик уже несут", true);
+      if (typeof onChange === "function") onChange(null);
+    } else if (e && e.status === 409 && /CRATE_DELIVERED/.test(detail)) {
+      toast("Ящик уже под крышей", true);
+      if (typeof onChange === "function") onChange(null);
+    } else if (e && e.status === 409 && /CRATE_STALE/.test(detail)) {
+      toast("Ящик уже изменился — обновите предложение", true);
+      if (typeof onChange === "function") onChange(null);
+    } else if (e && e.status === 409 && /TASK_DUE/.test(detail)) {
+      toast("Разгрузка уже завершается", true);
+      if (typeof onChange === "function") onChange(null);
     } else if (e && e.status === 409 && /OFFER_EXPIRED/.test(detail)) {
       toast("Предложение уже истекло", true);
       if (typeof onChange === "function") onChange(null);
@@ -990,6 +1054,12 @@ function offerCardNode(offer, opts = {}) {
   if (offer.state === "offered") {
     const acceptLabel = offer.kind === "evening_fish"
       ? "Принять рыбу" : "Помочь";
+    // #489 D11: a taken/delivered crate disables accept; retry is possible
+    // only after a fresh authoritative read (onChange refetch). Help
+    // transfers only — the evening fish accept stays enabled.
+    const denied = offer.kind === "help_unload"
+      && (offer.crate_reason === "CRATE_TAKEN"
+        || offer.crate_reason === "CRATE_DELIVERED");
     const acceptBtn = el("button", {
       type: "button", class: "offer-accept-btn world3d-offer-btn",
       onclick: async () => {
@@ -999,6 +1069,7 @@ function offerCardNode(offer, opts = {}) {
         acceptBtn.disabled = false;
       },
     }, acceptLabel);
+    if (denied) acceptBtn.disabled = true;
     const declineBtn = el("button", {
       type: "button", class: "offer-decline-btn world3d-offer-btn",
       onclick: async () => {
@@ -1008,7 +1079,39 @@ function offerCardNode(offer, opts = {}) {
         declineBtn.disabled = false;
       },
     }, "Отклонить");
-    box.append(el("div", { class: "offer-card-actions" }, acceptBtn, declineBtn));
+    // Round-2 UI: a delivered crate closes the invitation read-only —
+    // no active Помочь/Отклонить (D6: closed invitations award nothing).
+    const deliveredClosed = offer.kind === "help_unload"
+      && offer.crate_reason === "CRATE_DELIVERED";
+    const actions = deliveredClosed ? [] : [acceptBtn, declineBtn];
+    if (offer.kind === "help_unload" && offer.crate_reason === "CRATE_TAKEN") {
+      actions.push(el("button", {
+        type: "button", class: "offer-pier-btn world3d-offer-btn",
+        onclick: () => {
+          const pier = (S.mapLocations || [])
+            .find((l) => l && l.type === "pier");
+          if (pier) selectPoi(pier);
+          else if (typeof opts.onChange === "function") opts.onChange(null);
+        },
+      }, "Посмотреть на причале"));
+    }
+    if (actions.length) {
+      box.append(el("div", { class: "offer-card-actions" }, ...actions));
+    }
+  } else if (offer.state === "accepted" && offer.kind === "help_unload"
+    && offer.task_id != null) {
+    // #489 D9: explicit abort of the accepted transfer (same intent the
+    // 3D RMB path routes to).
+    const abortBtn = el("button", {
+      type: "button", class: "offer-abort-btn world3d-offer-btn",
+      onclick: async () => {
+        if (abortBtn.disabled) return;
+        abortBtn.disabled = true;
+        await offerSubmit(offer, "cancel", opts.onChange);
+        abortBtn.disabled = false;
+      },
+    }, "Прекратить разгрузку");
+    box.append(el("div", { class: "offer-card-actions" }, abortBtn));
   } else if (offer.state === "completed" && offer.kind === "help_unload") {
     box.append(offerFrameNode(offer));
   }
@@ -9062,11 +9165,77 @@ async function refreshSnapshot(flight, guardedRead) {
     syncWorld3d();
 }
 
+/* #489 D11: crate-voyage invalidation. OBJECT_CRATE_CHANGED (and the
+   enriched HELP TASK_COMPLETED) invalidate pier + pending offer views in
+   BOTH transports; older (day, version) projections are rejected so a
+   late/duplicate batch can never regress the card or the 3D mesh. */
+const crateSeqSeen = new Map();
+
+function crateEventIsFresh(e) {
+  const p = (e && e.payload) || {};
+  const key = String(p.object_id ?? e.location_id ?? "");
+  const day = Number(p.day ?? 0);
+  const ver = Number(p.version ?? 0);
+  const prev = crateSeqSeen.get(key);
+  if (prev && (day < prev.day
+    || (day === prev.day && ver <= prev.version))) return false;
+  crateSeqSeen.set(key, { day, version: ver });
+  return true;
+}
+
+async function reloadOffersAndRepaint() {
+  if (!S.character) return;
+  const charId = S.character.id;
+  try {
+    const rows = await fetchOffersList(charId);
+    if (!S.character || S.character.id !== charId) return;
+    chatOffers = rows;
+    placeOffers = rows;
+  } catch (e) { /* keep the last authoritative snapshot */ }
+  repaintChatOfferHost();
+}
+
+function repaintChatOfferHost() {
+  const host = document.getElementById("chat-offer-host");
+  if (!host || !host.isConnected) return;
+  const npcId = S.chatNpcId;
+  const card = pickOfferForCard(chatOffers, npcId);
+  const expired = expiredHelpOffer(chatOffers, npcId);
+  const rows = [];
+  if (card) {
+    rows.push(offerCardNode(card, {
+      onChange: async () => { await reloadOffersAndRepaint(); },
+    }));
+  }
+  if (expired && (!card || card.id !== expired.id)) {
+    rows.push(el("div", {
+      class: "offer-card offer-expired",
+      "data-offer-state": "expired",
+    }, "Разгрузили сами"));
+  }
+  host.replaceChildren(...rows);
+}
+
+async function invalidateCrateViews(fresh) {
+  const events = Array.isArray(fresh) ? fresh : [];
+  const crateEvents = events.filter((e) => e.event_type === "OBJECT_CRATE_CHANGED"
+    && crateEventIsFresh(e));
+  const helpDone = events.some((e) => e.event_type === "TASK_COMPLETED"
+    && e.payload && e.payload.task_type === "HELP_UNLOAD");
+  if (!crateEvents.length && !helpDone) return;
+  if (!S.character) return;
+  await reloadOffersAndRepaint();
+  await refreshTasksAfterOffer();
+  const m = location.hash.match(/^#\/location\/(\d+)/);
+  if (m) viewLocation(Number(m[1]));
+}
+
 // #502 D1/D10: the app-level reactions to a committed feed batch. The
 // transport owns cursor/replay/dedupe/commit; this callback owns the task
 // recheck triggers and the #177/#262/#82 live gate (REST and WS branches
 // keep their historical shapes byte-for-byte; m176/m179/m262/m147 pins).
 function onCommittedEvents(fresh, source) {
+  invalidateCrateViews(fresh);
   if (source === "rest") {
       // #304: completion/failure events are RECHECK TRIGGERS only (at
       // committed publication) — the payloads carry no task_id; the tracked

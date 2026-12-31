@@ -4297,8 +4297,18 @@ def create_app(
                     return name.strip()
             return label(OBJECT_TYPE, obj.object_type) or obj.object_type
 
-        return [
-            {
+        # #489 D11: live voyage cargo only — historical voyages are
+        # filtered from live object lists; the current crate carries its
+        # public projection (phase/version/holder) for DOM + 3D clients.
+        from app.simulation.engine import crate_projection
+
+        current_day = _world_now(session) // 1440
+        result = []
+        for obj in rows:
+            projection = crate_projection(obj)
+            if projection is not None and projection["day"] < current_day:
+                continue
+            row = {
                 "id": int(obj.id),
                 "location_id": int(obj.location_id),
                 "object_type": obj.object_type,
@@ -4306,8 +4316,10 @@ def create_app(
                 "visual_instance_id": obj.visual_instance_id,
                 "appearance_version": int(obj.appearance_version or 1),
             }
-            for obj in rows
-        ]
+            if projection is not None:
+                row["offer_crate"] = projection
+            result.append(row)
+        return result
 
     @app.get("/places/{loc_id}/purchase-preview")
     def place_purchase_preview(
@@ -5339,8 +5351,20 @@ def create_app(
     class OfferCommandIn(BaseModel):
         expected_epoch: int | None = None
         idempotency_key: str | None = None
+        # #489 D5: optional optimistic-concurrency input for help accept.
+        # Omitted authorizes only the initial crate version (1); when
+        # supplied it joins both intent hashes.
+        expected_crate_version: int | None = None
+        # #489 D9: explicit abort binds the expected linked task id.
+        expected_task_id: int | None = None
 
     def _offer_dto(session: Session, offer, now: int) -> dict:
+        from app.db.models import WorldObject as _WorldObject
+        from app.simulation.engine import (
+            crate_metadata,
+            crate_projection,
+        )
+
         npc = session.get(Character, offer.npc_character_id)
         npc_name = (
             f"{npc.first_name} {npc.last_name}".strip() if npc else ""
@@ -5348,7 +5372,7 @@ def create_app(
         state = offer.state
         if state == "offered" and now >= int(offer.expires_game_ts):
             state = "expired"
-        return {
+        dto = {
             "id": offer.id,
             "kind": offer.kind,
             "state": state,
@@ -5360,6 +5384,51 @@ def create_app(
             "observation_id": offer.observation_id,
             "game_day": offer.game_day,
         }
+        # #489 D11 + orchestrator option (a): crate availability keys are
+        # present ONLY when the linked voyage is not plain-available-v1
+        # for this offer. Absent keys ≡ available at initial version 1
+        # (the D5 omission rule); the m486 exact-key DTO pin stays intact.
+        if offer.crate_id is not None:
+            crate = (
+                session.query(_WorldObject)
+                .populate_existing()
+                .filter_by(id=offer.crate_id)
+                .first()
+            )
+            projection = crate_projection(crate) if crate is not None else None
+            plain_available_v1 = (
+                state == "offered"
+                and projection is not None
+                and projection["state"] == "available"
+                and projection["version"] == 1
+            )
+            if not plain_available_v1:
+                dto["crate_id"] = offer.crate_id
+                dto["crate_available"] = False
+                dto["crate_reason"] = None
+                dto["outcome_event_id"] = None
+                if projection is not None:
+                    dto.update({
+                        "crate_version": projection["version"],
+                        "crate_phase": projection["phase"],
+                        "crate_placement": projection["placement"],
+                        "crate_holder_id": projection["holder_id"],
+                        "crate_day": projection["day"],
+                        "crate_deadline": projection["deadline"],
+                        "crate_state": projection["state"],
+                        "outcome_event_id": crate_metadata(crate).get(
+                            "outcome_event_id"),
+                    })
+                    if state == "offered":
+                        if projection["state"] == "delivered":
+                            dto["crate_reason"] = "CRATE_DELIVERED"
+                        elif projection["state"] in ("reserved", "carrying"):
+                            dto["crate_reason"] = "CRATE_TAKEN"
+                        else:
+                            dto["crate_available"] = True
+                    elif state == "expired":
+                        dto["crate_reason"] = "OFFER_EXPIRED"
+        return dto
 
     def _persist_expired_offers(session: Session, world_id: str, now: int,
                                 player_id: str | None = None) -> None:
@@ -5419,6 +5488,38 @@ def create_app(
         if pier is None:
             return None
         crate = find_offer_crate(session, wid, pier.id)
+        if crate is None:
+            # #489 D3: a qualifying dialogue POST provisions today's cargo
+            # when the clock advanced without a tick (a historical voyage
+            # crate proves rollover) — but never repairs a same-day crate
+            # that was deleted (no historical marker, or today's offers
+            # already reference the missing cargo).
+            from app.db.models import WorldObject as _WorldObject
+            from app.simulation.engine import (
+                crate_day_of,
+                ensure_offer_facts,
+            )
+
+            today = int(now) // 1440
+            has_today_offer = (
+                session.query(NpcOffer.id)
+                .filter_by(world_id=wid, game_day=today)
+                .first()
+                is not None
+            )
+            has_historical_crate = any(
+                _is_offer_crate(row)
+                and crate_day_of(row) is not None
+                and crate_day_of(row) < today
+                for row in session.query(_WorldObject)
+                .filter_by(world_id=wid, location_id=pier.id)
+                .order_by(_WorldObject.id)
+                .all()
+            )
+            if has_historical_crate and not has_today_offer:
+                ensure_offer_facts(session, wid, timestamp=now)
+                session.flush()
+                crate = find_offer_crate(session, wid, pier.id)
         if (
             crate is None
             or crate.location_id != pier.id
@@ -5504,7 +5605,11 @@ def create_app(
     def _execute_offer_command(session: Session, current: Character, oid: int,
                                action: str, settings,
                                *, authority_epoch=None,
-                               session_generation=None, now_utc=None):
+                               session_generation=None, now_utc=None,
+                               expected_crate_version=None,
+                               expected_task_id=None):
+        import json as _json
+
         from app.actions.lifecycle import enqueue_task
         from app.db.models import (
             Character as _Character,
@@ -5512,14 +5617,51 @@ def create_app(
         from app.db.models import (
             CharacterTask,
             NpcOffer,
+            WorldObject,
         )
         from app.inventory import create_object
         from app.simulation.engine import (
+            _emit_crate_changed,
             _is_offer_crate,
+            crate_metadata,
+            crate_phase_of,
+            crate_projection,
+            crate_version_of,
             find_offer_crate,
             find_offer_pier,
             offer_anna_character_id,
         )
+
+        def _accept_body(offer_row, crate_row=None):
+            body = {
+                "offer_id": offer_row.id,
+                "task_id": offer_row.task_id,
+                "state": offer_row.state,
+            }
+            if crate_row is not None:
+                projection = crate_projection(crate_row)
+                if projection is not None:
+                    body.update({
+                        "crate_id": projection["object_id"],
+                        "crate_version": projection["version"],
+                        "crate_phase": projection["phase"],
+                        "crate_placement": projection["placement"],
+                        "crate_day": projection["day"],
+                        "crate_deadline": projection["deadline"],
+                    })
+            return body
+
+        def _crate_of(offer_row):
+            # populate_existing: replay bodies and denial classification
+            # must project the committed crate row, never a stale cache.
+            if offer_row.crate_id is None:
+                return None
+            return (
+                session.query(WorldObject)
+                .populate_existing()
+                .filter_by(id=offer_row.crate_id)
+                .first()
+            )
 
         now = _world_now(session)
         _persist_expired_offers(session, current.world_id, now, current.id)
@@ -5533,6 +5675,11 @@ def create_app(
         )
         if offer is None:
             raise HTTPException(status_code=404, detail="offer not found")
+        # #489 D4: same-owner replay precedes gameplay freshness checks.
+        if action == "accept" and offer.state == "accepted":
+            return 200, _accept_body(offer, _crate_of(offer))
+        if action == "accept" and offer.state == "completed":
+            return 200, _accept_body(offer, _crate_of(offer))
         if offer.state == "offered" and now >= int(offer.expires_game_ts):
             offer.state = "expired"
             offer.updated_at = now
@@ -5550,24 +5697,64 @@ def create_app(
                 return 200, {"offer_id": offer.id, "state": "declined"}
             if offer.state == "expired":
                 return 409, {"detail": "OFFER_EXPIRED"}
-            raise HTTPException(status_code=409, detail="OFFER_UNAVAILABLE")
+            return 409, {"detail": "OFFER_UNAVAILABLE"}
+        if action == "cancel":
+            # #489 D9: explicit abort bound to the expected task id.
+            if offer.state != "accepted":
+                return 409, {"detail": "OFFER_UNAVAILABLE"}
+            if (
+                expected_task_id is not None
+                and int(expected_task_id) != offer.task_id
+            ):
+                return 409, {"detail": "OFFER_UNAVAILABLE"}
+            from app.actions.lifecycle import (
+                _cancel_planned_task,
+                interrupt_active_task,
+                settle_offer_for_task,
+            )
+
+            task = (
+                session.get(CharacterTask, offer.task_id)
+                if offer.task_id is not None else None
+            )
+            if task is None:
+                offer.state = "cancelled"
+                offer.updated_at = now
+                session.add(offer)
+                session.flush()
+                from app.simulation.engine import _release_crate_for_offer
+
+                _release_crate_for_offer(session, offer, now)
+                return 200, {"offer_id": offer.id, "state": "cancelled",
+                             "task_id": offer.task_id}
+            if task.status == "planned":
+                _cancel_planned_task(task, "offer_cancelled", now)
+                settle_offer_for_task(session, task, "cancelled", now)
+                return 200, {"offer_id": offer.id, "state": "cancelled",
+                             "task_id": task.id}
+            if task.status == "active":
+                if task.ends_at is not None and int(task.ends_at) <= now:
+                    return 409, {"detail": "TASK_DUE"}
+                interrupt_active_task(
+                    session, current, task, now, settings,
+                    reason="offer_cancelled",
+                )
+                return 200, {"offer_id": offer.id, "state": "cancelled",
+                             "task_id": task.id}
+            if task.status == "failed":
+                settle_offer_for_task(session, task, "failed", now)
+                return 200, {"offer_id": offer.id, "state": "failed",
+                             "task_id": task.id}
+            if task.status == "cancelled":
+                settle_offer_for_task(session, task, "cancelled", now)
+                return 200, {"offer_id": offer.id, "state": "cancelled",
+                             "task_id": task.id}
+            return 409, {"detail": "OFFER_UNAVAILABLE"}
         # accept
-        if offer.state == "accepted":
-            return 200, {
-                "offer_id": offer.id,
-                "task_id": offer.task_id,
-                "state": "accepted",
-            }
-        if offer.state == "completed":
-            return 200, {
-                "offer_id": offer.id,
-                "task_id": offer.task_id,
-                "state": "completed",
-            }
         if offer.state == "expired":
             return 409, {"detail": "OFFER_EXPIRED"}
         if offer.state != "offered":
-            raise HTTPException(status_code=409, detail="OFFER_UNAVAILABLE")
+            return 409, {"detail": "OFFER_UNAVAILABLE"}
         # revalidate identity/location/facts under the lock
         npc = session.get(_Character, offer.npc_character_id)
         if (
@@ -5577,13 +5764,22 @@ def create_app(
             or npc.id != offer_anna_character_id(current.world_id)
             or current.location_id != npc.location_id
         ):
-            raise HTTPException(status_code=409, detail="OFFER_UNAVAILABLE")
+            return 409, {"detail": "OFFER_UNAVAILABLE"}
         if offer.kind == "help_unload":
             pier = find_offer_pier(session, current.world_id)
             crate = (
                 find_offer_crate(session, current.world_id, pier.id)
                 if pier is not None else None
             )
+            if crate is not None:
+                # populate_existing (round-3 consistency): the phase/meta
+                # classification below must read the committed row.
+                crate = (
+                    session.query(WorldObject)
+                    .populate_existing()
+                    .filter_by(id=crate.id)
+                    .first()
+                )
             if (
                 pier is None
                 or crate is None
@@ -5593,7 +5789,50 @@ def create_app(
                 or crate.location_id != pier.id
                 or not _is_offer_crate(crate)
             ):
-                raise HTTPException(status_code=409, detail="OFFER_UNAVAILABLE")
+                return 409, {"detail": "OFFER_UNAVAILABLE"}
+
+            def _classify_denial():
+                """#489 D6 precedence, classified from fresh rows."""
+                fresh_offer = (
+                    session.query(NpcOffer)
+                    .populate_existing()
+                    .filter_by(id=offer.id)
+                    .first()
+                )
+                if fresh_offer is not None and fresh_offer.state == "accepted":
+                    return 200, _accept_body(fresh_offer, _crate_of(fresh_offer))
+                if fresh_offer is not None and fresh_offer.state == "completed":
+                    return 200, _accept_body(fresh_offer, _crate_of(fresh_offer))
+                if now >= int(offer.expires_game_ts):
+                    return 409, {"detail": "OFFER_EXPIRED"}
+                fresh_crate = _crate_of(offer)
+                if fresh_crate is not None:
+                    phase = crate_phase_of(fresh_crate)
+                    if phase == "roof":
+                        return 409, {"detail": "CRATE_DELIVERED"}
+                    meta = crate_metadata(fresh_crate)
+                    if phase == "carrying" or meta.get("offer_id") is not None:
+                        return 409, {"detail": "CRATE_TAKEN"}
+                    if expected_crate_version is not None:
+                        if int(expected_crate_version) != crate_version_of(fresh_crate):
+                            return 409, {"detail": "CRATE_STALE"}
+                    elif crate_version_of(fresh_crate) != 1:
+                        return 409, {"detail": "CRATE_STALE"}
+                return 409, {"detail": "OFFER_UNAVAILABLE"}
+
+            # #489 D6/D5: pre-claim classification (deadline already handled
+            # above; taken/delivered/stale before any write).
+            phase_now = crate_phase_of(crate)
+            if phase_now == "roof":
+                return 409, {"detail": "CRATE_DELIVERED"}
+            meta_now = crate_metadata(crate)
+            if phase_now == "carrying" or meta_now.get("offer_id") is not None:
+                return 409, {"detail": "CRATE_TAKEN"}
+            if expected_crate_version is not None:
+                if int(expected_crate_version) != crate_version_of(crate):
+                    return 409, {"detail": "CRATE_STALE"}
+            elif crate_version_of(crate) != 1:
+                return 409, {"detail": "CRATE_STALE"}
             busy = (
                 session.query(CharacterTask.id)
                 .filter_by(character_id=current.id, status="active")
@@ -5601,27 +5840,101 @@ def create_app(
                 is not None
             )
             if busy:
-                raise HTTPException(status_code=409, detail="BUSY")
-            task = enqueue_task(
-                session, current.world_id, current, "HELP_UNLOAD", "player",
-                {"offer_id": offer.id, "crate_id": offer.crate_id},
-                now, settings,
-                authority_epoch=authority_epoch,
-                session_generation=session_generation,
-                now_utc=now_utc,
+                return 409, {"detail": "BUSY"}
+
+            class _ClaimLost(Exception):
+                pass
+
+            class _BusyLost(Exception):
+                pass
+
+            # populate_existing: old_raw feeds the reservation CAS below;
+            # never CAS against a stale identity-map row.
+            crate = (
+                session.query(WorldObject)
+                .populate_existing()
+                .filter_by(id=crate.id)
+                .first()
             )
-            if task is None:
-                raise HTTPException(status_code=409, detail="BUSY")
-            offer.task_id = task.id
-            offer.state = "accepted"
-            offer.updated_at = now
-            session.add(offer)
-            session.flush()
-            return 201, {
-                "offer_id": offer.id,
-                "task_id": task.id,
-                "state": "accepted",
-            }
+            before_proj = crate_projection(crate)
+            old_raw = crate.object_metadata
+            try:
+                with session.begin_nested():
+                    task = enqueue_task(
+                        session, current.world_id, current, "HELP_UNLOAD",
+                        "player",
+                        {"offer_id": offer.id, "crate_id": offer.crate_id},
+                        now, settings,
+                        authority_epoch=authority_epoch,
+                        session_generation=session_generation,
+                        now_utc=now_utc,
+                    )
+                    if task is None:
+                        raise _BusyLost
+                    new_meta = crate_metadata(crate)
+                    new_meta.update({
+                        "phase": "deck",
+                        "offer_id": offer.id,
+                        "task_id": task.id,
+                        "executor_id": current.id,
+                    })
+                    if "day" not in new_meta:
+                        new_meta["day"] = int(now) // 1440
+                    if "deadline" not in new_meta:
+                        new_meta["deadline"] = new_meta["day"] * 1440 + 1080
+                    new_meta["version"] = crate_version_of(crate) + 1
+                    crate_rows = (
+                        session.query(WorldObject)
+                        .filter(
+                            WorldObject.id == crate.id,
+                            WorldObject.world_id == current.world_id,
+                            WorldObject.visual_instance_id == crate.visual_instance_id,
+                            WorldObject.location_id == pier.id,
+                            WorldObject.owner_character_id.is_(None),
+                            WorldObject.object_metadata == old_raw,
+                        )
+                        .update(
+                            {"object_metadata": _json.dumps(
+                                new_meta, sort_keys=True)},
+                            synchronize_session=False,
+                        )
+                    )
+                    if int(crate_rows or 0) != 1:
+                        raise _ClaimLost
+                    offer_rows = (
+                        session.query(NpcOffer)
+                        .filter_by(
+                            id=offer.id, state="offered",
+                            world_id=current.world_id,
+                            player_character_id=current.id,
+                        )
+                        .update(
+                            {"state": "accepted", "task_id": task.id,
+                             "updated_at": now},
+                            synchronize_session=False,
+                        )
+                    )
+                    if int(offer_rows or 0) != 1:
+                        raise _ClaimLost
+                    session.flush()
+                    session.expire(crate)
+                    _emit_crate_changed(
+                        session, current.world_id, now, crate, "reserved",
+                        before_proj, crate_projection(crate),
+                        actor_id=current.id,
+                    )
+            except _BusyLost:
+                return 409, {"detail": "BUSY"}
+            except _ClaimLost:
+                return _classify_denial()
+            fresh_offer = (
+                session.query(NpcOffer)
+                .populate_existing()
+                .filter_by(id=offer.id)
+                .first()
+            )
+            session.expire(crate)
+            return 201, _accept_body(fresh_offer, crate)
         if offer.kind == "evening_fish":
             updated = session.query(NpcOffer).filter_by(
                 id=offer.id, state="offered",
@@ -5644,7 +5957,7 @@ def create_app(
                         "task_id": fresh.task_id,
                         "state": "completed",
                     }
-                raise HTTPException(status_code=409, detail="OFFER_UNAVAILABLE")
+                return 409, {"detail": "OFFER_UNAVAILABLE"}
             fish = create_object(
                 session, current.world_id, "fish",
                 current.location_id, 1,
@@ -5666,11 +5979,20 @@ def create_app(
                 "task_id": fresh.task_id,
                 "state": "completed",
             }
-        raise HTTPException(status_code=409, detail="OFFER_UNAVAILABLE")
+        return 409, {"detail": "OFFER_UNAVAILABLE"}
 
     def _offer_command_route(request: Request, session: Session, user: User,
                              cid: str, oid: int, action: str, body):
         payload = body.model_dump() if body is not None else {}
+        # #489 D5: absent expected_* fields stay out of both intent hashes
+        # (legacy receipts keep their original digest).
+        for _field in ("expected_crate_version", "expected_task_id"):
+            if payload.get(_field) is None:
+                payload.pop(_field, None)
+        expected_crate_version = (
+            body.expected_crate_version if body is not None else None)
+        expected_task_id = (
+            body.expected_task_id if body is not None else None)
         key = _command_key(request, payload)
         if key is None:
             raise HTTPException(status_code=422, detail="idempotency_key_required")
@@ -5719,6 +6041,11 @@ def create_app(
                     "offer_id": int(oid),
                     "action": action,
                 }
+                if expected_crate_version is not None:
+                    receipt_payload["expected_crate_version"] = (
+                        int(expected_crate_version))
+                if expected_task_id is not None:
+                    receipt_payload["expected_task_id"] = int(expected_task_id)
                 try:
                     receipt = _lease.get_receipt(
                         session, character_id=char_id, owner_id=user_id,
@@ -5744,6 +6071,8 @@ def create_app(
                         authority_epoch=expected_epoch,
                         session_generation=session_generation,
                         now_utc=authority_now,
+                        expected_crate_version=expected_crate_version,
+                        expected_task_id=expected_task_id,
                     )
                     if 200 <= int(status) < 300:
                         try:
@@ -5760,6 +6089,15 @@ def create_app(
                                 status_code=exc.status, detail=exc.code)
                 if 200 <= int(status) < 300:
                     _record_locked(request, session, scope, status, result)
+                elif int(status) == 409 and scope["key"]:
+                    # #489 D7: bounded gameplay denials persist via the
+                    # common receipt (canonical in ON mode; the lease
+                    # receipt stays success-only).
+                    command_receipts.record_receipt(
+                        session, **scope,
+                        route=request.scope["route"].path,
+                        http_status=int(status), content=result,
+                    )
             session.commit()
             return JSONResponse(status_code=status, content=result)
         user_id, generation = user.id, user.session_generation
@@ -5779,8 +6117,13 @@ def create_app(
                 session.rollback()
                 return JSONResponse(status_code=replayed[0], content=replayed[1])
             status, result = _execute_offer_command(
-                session, live_char, int(oid), action, settings)
-            if 200 <= int(status) < 300:
+                session, live_char, int(oid), action, settings,
+                expected_crate_version=expected_crate_version,
+                expected_task_id=expected_task_id,
+            )
+            # #489 D7: persist exact 201/200 and bounded gameplay 409
+            # outcomes before commit (never by throwing inside the writer).
+            if 200 <= int(status) < 300 or int(status) == 409:
                 command_receipts.record_receipt(
                     session, character_id=cid, owner_id=user_id,
                     world_id=live_char.world_id, key=key, payload_hash=digest,
@@ -5806,6 +6149,16 @@ def create_app(
     ):
         return _offer_command_route(
             request, session, user, cid, oid, "decline", body)
+
+    @app.post("/characters/{cid}/offers/{oid}/cancel")
+    def cancel_offer(
+        cid: str, oid: int, request: Request,
+        body: OfferCommandIn | None = None,
+        user: User = Depends(current_user), session: Session = Depends(db),
+    ):
+        # #489 D9: explicit abort of the accepted help transfer.
+        return _offer_command_route(
+            request, session, user, cid, oid, "cancel", body)
 
     # Expose dependency accessors for sub-routers added in later chunks
     app.state.settings = settings
