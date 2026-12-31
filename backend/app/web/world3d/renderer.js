@@ -26,7 +26,8 @@ const keyKind = (key) => {
 };
 
 export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelContext,
-  onFailure, onBackgroundClick, onLensRequest, isLensOpen, onEntityAction, onPicked }) {
+  onFailure, onBackgroundClick, onLensRequest, isLensOpen, onEntityAction, onPicked,
+  onLensSelection, onLensCancel }) {
   let renderer, canvas, post;
   let disposedStage = false;
   let frameRevision = 0;
@@ -69,10 +70,14 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
   land.setAttribute("color", new T.Float32BufferAttribute(colors, 3));
   land.computeVertexNormals();
   const groundMaterial = new T.MeshStandardMaterial({ vertexColors: true, flatShading: true });
-  scene.add(new T.Mesh(land, groundMaterial));
+  const landMesh = new T.Mesh(land, groundMaterial);
+  // #491: lens surface tags (kind/part only — no entity identity here).
+  landMesh.userData.lensSurface = { surfaceKind: "terrain", surfacePart: "terrain" };
+  scene.add(landMesh);
   const ocean = new T.Mesh(new T.PlaneGeometry(800, 800).rotateX(-Math.PI / 2),
     new T.MeshStandardMaterial({ color: 0x436a74, roughness: 0.85 }));
   ocean.position.y = -0.02;
+  ocean.userData.lensSurface = { surfaceKind: "water", surfacePart: "water" };
   scene.add(ocean);
 
   /* #490 D1: snapshot-driven environment cosmetics. Lighting/fog/wet
@@ -404,6 +409,11 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
       },
       onCanvasMiss: () => onBackgroundClick?.(),
       cancelContext: () => onCancelContext?.(),
+      // #491: lens-mode gesture bridge (input owns consumption; the
+      // runtime captures pixels + hit in one rendered frame).
+      lensGuard: () => ({ cameraVersion: getCameraContract()?.version ?? null, frameRevision }),
+      lensSelection: (start, end) => onLensSelection?.(start, end),
+      lensCancel: (source) => onLensCancel?.(source),
     },
   });
 
@@ -496,6 +506,8 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
         const roof = new T.Mesh(roofGeo, materials.roof);
         roof.scale.set(form.width * 1.15, roofH, form.depth * 1.15);
         roof.position.y = baseY + form.height;
+        body.userData.lensSurface = { surfaceKind: "structure", surfacePart: "house", locationId: form.locationId };
+        roof.userData.lensSurface = { surfaceKind: "structure", surfacePart: "roof", locationId: form.locationId };
         group.add(body, roof);
         // #490 D1: warm emissive windows on the frontage (+Z) wall.
         for (const wx of [-form.width * 0.22, form.width * 0.22]) {
@@ -514,6 +526,7 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
         const bottom = baseY + 0.04;
         const deck = box(clusters, materials.dock, form.x + form.length / 2,
           bottom + 0.13, form.z, form.length, 0.26, form.width);
+        deck.userData.lensSurface = { surfaceKind: "deck", surfacePart: "deck", locationId: form.locationId };
         const pilings = [];
         const water = ocean.position.y;
         const edge = form.shore - form.x;
@@ -523,8 +536,10 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
         const thickness = 0.24;
         for (const dx of [edge + 0.45, Math.max(form.length / 2, edge + 0.9), form.length - 0.4]) {
           for (const side of [-1, 1]) {
-            pilings.push(box(clusters, materials.piling, form.x + dx,
-              (bottom + water) / 2, form.z + side * lateral, thickness, bottom - water, thickness));
+            const pilingMesh = box(clusters, materials.piling, form.x + dx,
+              (bottom + water) / 2, form.z + side * lateral, thickness, bottom - water, thickness);
+            pilingMesh.userData.lensSurface = { surfaceKind: "piling", surfacePart: "piling", locationId: form.locationId };
+            pilings.push(pilingMesh);
           }
         }
         pierDecks.push({ locationId: form.locationId, deck, pilings, shore: form.shore,
@@ -578,6 +593,7 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
       } else {
         const group = box(clusters, materials.wood, form.x, baseY + form.height / 2,
           form.z, form.width, form.height, form.depth);
+        group.userData.lensSurface = { surfaceKind: "structure", surfacePart: "cluster", locationId: form.locationId };
         clusterBoxes.push({ group, top: meshTop(group) });
       }
     }
@@ -846,10 +862,14 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
       return paw;
     });
     const meshes = [body, head, earL, earR, tail, ...paws];
-    for (const part of meshes) {
+    // #491: front paws carry the paw_key detail (D5); other parts name
+    // themselves for creature_part envelopes.
+    const lensParts = ["body", "head", "ear", "ear", "tail", "paw_key", "paw_key", "paw", "paw"];
+    meshes.forEach((part, index) => {
       part.userData.entityKey = key;
+      part.userData.lensPart = lensParts[index] || "body";
       group.add(part);
-    }
+    });
     return {
       group, meshes, mesh: body,
       dispose() { group.removeFromParent(); },
@@ -1505,8 +1525,10 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     if (anchor) return makeHit({ entityId: anchor.key, point: anchor.position, origin: ray.ray.origin });
     const [meshHit] = ray.intersectObjects(entityMeshes(), false);
     if (meshHit?.object.userData.entityKey) {
-      return makeHit({ entityId: meshHit.object.userData.entityKey,
+      const hit = makeHit({ entityId: meshHit.object.userData.entityKey,
         point: meshHit.point, depth: meshHit.distance });
+      if (hit && meshHit.object.userData.lensPart) hit.surfacePart = meshHit.object.userData.lensPart;
+      return hit;
     }
     // Projected location pins are DOM overlays, not raycastable meshes.
     const localX = (point.x - rect.left) * width / rect.width;
@@ -1582,6 +1604,123 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
         left: rect.left, top: rect.top, width: rect.width, height: rect.height,
         right: rect.right, bottom: rect.bottom,
       },
+    };
+  }
+
+  /* #491: surface raycast for lens selections that miss every entity.
+     Walks tagged meshes (terrain/water/deck/piling/structure); a ray that
+     hits nothing is sky at a far point along the ray. */
+  function hitSurface(point, rect) {
+    const ndc = ndcFromClient(point, rect);
+    if (!ndc || Math.abs(ndc.x) > 1 || Math.abs(ndc.y) > 1) return null;
+    ray.setFromCamera(ndc, camera);
+    const hits = ray.intersectObjects([landMesh, ocean, clusters, houses], true);
+    for (const hit of hits) {
+      let node = hit.object;
+      while (node && !node.userData?.lensSurface) node = node.parent;
+      if (node) {
+        const tag = node.userData.lensSurface;
+        return {
+          entityId: null,
+          point: [hit.point.x, hit.point.y, hit.point.z],
+          depth: hit.distance,
+          surfaceKind: tag.surfaceKind,
+          surfacePart: tag.surfacePart,
+          locationId: tag.locationId ?? null,
+        };
+      }
+    }
+    const far = ray.ray.origin.clone().add(ray.ray.direction.clone().multiplyScalar(120));
+    return {
+      entityId: null,
+      point: [far.x, far.y, far.z],
+      depth: 120,
+      surfaceKind: "sky",
+      surfacePart: "sky",
+      locationId: null,
+    };
+  }
+
+  /* #491 D1: sibling of pickPoint (pick shape/null semantics unchanged).
+     Resolves hit + pixels in ONE rendered frame: renders once, raycasts,
+     then copies only the crop from the backing store (real backing/CSS
+     ratios). Point = 20% crop; drag = rect. No continuous readback. */
+  function captureLensSelection(start, end) {
+    if (disposedStage || !canvas || !post) return null;
+    const sx = Number(start?.x), sy = Number(start?.y);
+    const ex = Number(end?.x ?? start?.x), ey = Number(end?.y ?? start?.y);
+    if (![sx, sy, ex, ey].every(Number.isFinite)) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (!(rect.width > 0) || !(rect.height > 0)) return null;
+    const cx = (sx + ex) / 2, cy = (sy + ey) / 2;
+    if (cx < rect.left || cx > rect.right || cy < rect.top || cy > rect.bottom) return null;
+    const top = host.ownerDocument.elementFromPoint?.(cx, cy);
+    if (!top) return null;
+    const label = top.closest?.("[data-anchor]");
+    const labelHit = Boolean(label && host.contains(label)
+      && anchorsByKey.has(label.dataset.anchor));
+    const objectLabel = top.closest?.(".world3d-object-focus");
+    const objectHit = Boolean(objectLabel && host.contains(objectLabel));
+    if (top !== canvas && !labelHit && !objectHit) return null;
+    render();
+    if (disposedStage || !canvas) return null;
+    const hit = hitEntity({ x: cx, y: cy }, rect) || hitSurface({ x: cx, y: cy }, rect);
+    if (!hit) return null;
+    const moved = Math.hypot(ex - sx, ey - sy) >= 5;
+    let cropX, cropY, cropW, cropH;
+    if (!moved) {
+      cropW = rect.width * 0.2;
+      cropH = rect.height * 0.2;
+      cropX = clamp(cx - cropW / 2, rect.left, Math.max(rect.left, rect.right - cropW));
+      cropY = clamp(cy - cropH / 2, rect.top, Math.max(rect.top, rect.bottom - cropH));
+    } else {
+      cropX = clamp(Math.min(sx, ex), rect.left, rect.right);
+      cropY = clamp(Math.min(sy, ey), rect.top, rect.bottom);
+      cropW = clamp(Math.abs(ex - sx), 0, rect.right - cropX);
+      cropH = clamp(Math.abs(ey - sy), 0, rect.bottom - cropY);
+    }
+    if (!(cropW > 0) || !(cropH > 0)) return null;
+    const bx = canvas.width / rect.width;
+    const by = canvas.height / rect.height;
+    const copyW = Math.max(1, Math.round(cropW * bx));
+    const copyH = Math.max(1, Math.round(cropH * by));
+    const copy = host.ownerDocument.createElement("canvas");
+    copy.width = copyW;
+    copy.height = copyH;
+    const ctx = copy.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(canvas,
+      (cropX - rect.left) * bx, (cropY - rect.top) * by, cropW * bx, cropH * by,
+      0, 0, copyW, copyH);
+    let cropDataUrl = null;
+    try { cropDataUrl = copy.toDataURL("image/png"); } catch { return null; }
+    if (!cropDataUrl || cropDataUrl.length < 80) return null;
+    const contract = getCameraContract();
+    if (!contract) return null;
+    const to10000 = (v, span) => Math.round(clamp(v / span, 0, 1) * 1000) * 10;
+    const rx = to10000(cropX - rect.left, rect.width);
+    const ry = to10000(cropY - rect.top, rect.height);
+    const rw = Math.max(10, to10000(cropW, rect.width));
+    const rh = Math.max(10, to10000(cropH, rect.height));
+    return {
+      hit,
+      cropDataUrl,
+      crop: { width: copyW, height: copyH },
+      moved,
+      rect: moved
+        ? { kind: "rect", x: rx, y: ry, w: rw, h: rh }
+        : { kind: "point", x: to10000(cx - rect.left, rect.width), y: to10000(cy - rect.top, rect.height), w: 2000, h: 2000 },
+      camera: {
+        position: contract.position, target: contract.target,
+        fov: camera.fov, yaw: contract.yaw, pitch: contract.pitch,
+        distance: contract.distance,
+      },
+      viewport: { w: rect.width, h: rect.height },
+      viewportBounds: {
+        left: rect.left, top: rect.top, width: rect.width, height: rect.height,
+        right: rect.right, bottom: rect.bottom,
+      },
+      frameRevision,
     };
   }
 
@@ -1990,6 +2129,9 @@ export function createRenderer(host, { onSelectEntity, onMoveLocation, onCancelC
     get renderer() { return renderer; },
     getCamera: getCameraContract,
     pickPoint,
+    captureLensSelection,
+    cancelLensGesture: () => input.cancelLensDrag?.(),
+    lensDragging: () => Boolean(input.isLensDragging?.()),
     memory: () => ({
       geometries: renderer?.info?.memory?.geometries ?? 0,
       textures: renderer?.info?.memory?.textures ?? 0,

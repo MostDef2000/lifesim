@@ -4837,6 +4837,7 @@ body.m3 :is(.m3-lens-image, .m3-lens-fragment) {
   border-radius: 8px;
   background-repeat: no-repeat;
 }
+body.m3 .m3-lens-fragment.is-dimmed { opacity: 0.68; }
 body.m3.m3-lens :is(.map-card, .map-card .anchor, img[data-lens-asset], .m3-lens-image) {
   cursor: crosshair;
   touch-action: none;
@@ -6389,6 +6390,14 @@ body.m3 main.creator-shell:has(> .creator-hero) .creator-hero {
   white-space: nowrap;
   border: 0;
 }
+.world3d-lens-rect {
+  position: absolute;
+  z-index: 4;
+  border: 2px solid var(--m3-gold);
+  background: rgba(255, 201, 114, 0.12);
+  pointer-events: none;
+}
+.world3d-active.m3-lens .world3d-canvas { cursor: crosshair; }
 /* #175: connection banner — persistent offline signal driven by consecutive
    pollEvents failures (WS close is routine on navigation, never drives it).
    Warm-warn family on the dark panel bg; fixed top-center, below nothing —

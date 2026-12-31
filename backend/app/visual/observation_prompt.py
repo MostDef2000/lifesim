@@ -113,7 +113,25 @@ def _target_phrase(target: dict) -> str:
         loc_type = target.get("type") or "location"
         loc_name = target.get("name") or ""
         return f"{loc_type} {loc_name}".strip()
+    if kind == "creature":
+        name = target.get("name") or "a creature"
+        phrase = str(name)
+        if target.get("role") == "exila" or target.get("creature_kind") == "exila":
+            phrase += ", a cat concierge"
+        part = target.get("surface_part")
+        if part == "paw_key":
+            phrase += ", with a key by its front paws"
+        elif part:
+            phrase += f", focusing on its {part}"
+        return phrase
     if kind == "region":
+        surface = target.get("surface_kind")
+        if surface == "terrain":
+            return "the terrain of the place"
+        if surface == "water":
+            return "the water"
+        if surface == "sky":
+            return "the sky"
         region_id = target.get("id")
         return f"a region of the scene ({region_id})" if region_id else "a region of the scene"
     return "an unspecified subject"
@@ -170,6 +188,8 @@ def _action_phrase(target: dict, action: str | None) -> str:
     kind = target.get("kind") if isinstance(target, dict) else None
     if kind == "character":
         return "standing naturally in idle pose"
+    if kind == "creature":
+        return "sitting naturally in idle pose"
     if kind == "world_object":
         return "resting in place"
     return "quiet ambient moment"

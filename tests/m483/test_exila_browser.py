@@ -211,7 +211,7 @@ def test_exila_desktop_welcome_place_lens_and_3d(chromium):
     assert interact_call["action"] == "pet"
     obs_body = page.js("""window.__calls.find(([m, p]) => m === 'POST' &&
         p === '/visual/observations')[2]""")
-    assert obs_body["target"] == {"kind": "location", "id": "1"}, obs_body
+    assert obs_body["target"] == {"kind": "creature", "id": "exila_1"}, obs_body
     assert page.js("!!document.querySelector('.m3-lens-card')")
     assert page.js("""Object.keys(localStorage)
         .some(k => k.startsWith('vl1.command.v1:'))"""), "command registry entry"

@@ -18,12 +18,14 @@ from app.db.models import (
     VisualObservation,
     VisualObservationRender,
     WorldClock,
+    WorldCreature,
     WorldObject,
 )
 from app.visual.observation_snapshot import (
     CONTRACT,
     TARGET_KINDS,
     build_character_projection,
+    build_creature_projection,
     build_environment_state,
     build_location_projection,
     build_object_projection,
@@ -598,11 +600,16 @@ def _find_stale_reason(
     )
     kind = obs.target_kind
     observer = session.get(Character, obs.observer_character_id)
+    _vis = snapshot.get("visibility") if isinstance(
+        snapshot.get("visibility"), dict) else {}
+    tier = _vis.get("tier")
+    distant_tier = tier in ("exterior", "background")
 
     # 1. target_missing
     obj_row = None
     char_row = None
     loc_row = None
+    creature_row = None
     if kind == "world_object":
         obj_id = _as_int_id(obs.target_id)
         obj_row = session.get(WorldObject, obj_id) if obj_id is not None else None
@@ -621,12 +628,24 @@ def _find_stale_reason(
         loc_row = session.get(Location, loc_id) if loc_id is not None else None
         if loc_row is None or loc_row.world_id != obs.world_id:
             return "target_missing"
+    elif kind == "creature":
+        creature_row = (
+            session.get(WorldCreature, obs.target_id) if obs.target_id else None
+        )
+        if (
+            creature_row is None
+            or creature_row.world_id != obs.world_id
+            or creature_row.location_id is None
+            or creature_row.state == "boat_away"
+        ):
+            return "target_missing"
 
-    # 2. observer_moved
+    # 2. observer_moved (distant tiers are framed from elsewhere by design)
     if observer is None or observer.world_id != obs.world_id:
         return "observer_moved"
     if (
-        stored_location_id is not None
+        not distant_tier
+        and stored_location_id is not None
         and int(observer.location_id) != stored_location_id
     ):
         return "observer_moved"
@@ -647,6 +666,12 @@ def _find_stale_reason(
         if (
             stored_location_id is not None
             and char_row.location_id != stored_location_id
+        ):
+            return "target_moved"
+    elif kind == "creature":
+        if (
+            stored_location_id is not None
+            and creature_row.location_id != stored_location_id
         ):
             return "target_moved"
 
@@ -672,7 +697,7 @@ def _find_stale_reason(
         expected_cmp.pop("instance_id", None)
         if canonical_json(current_cmp) != canonical_json(expected_cmp):
             return "appearance_changed"
-    elif kind == "location":
+    elif kind == "location" and target.get("kind") == "location":
         current_projection = build_location_projection(loc_row)
         expected = {
             "id": target.get("id"),
@@ -681,6 +706,12 @@ def _find_stale_reason(
         }
         if canonical_json(current_projection) != canonical_json(expected):
             return "appearance_changed"
+    elif kind == "creature":
+        current_projection = build_creature_projection(
+            creature_row, target.get("surface_part"))
+        for field in ("name", "creature_kind", "state"):
+            if current_projection.get(field) != target.get(field):
+                return "appearance_changed"
 
     # 5. historical_parent
     if obs.parent_observation_id is not None:
@@ -704,6 +735,8 @@ def _find_stale_reason(
     current_scene = build_scene_state(session, observer, current_location)
     if canonical_json(current_environment) != canonical_json(environment):
         return "scene_changed"
+    if distant_tier:
+        return None  # exterior/background snapshots carry no scene by design
     if canonical_json(current_scene) != canonical_json(
         snapshot.get("scene") or {}
     ):

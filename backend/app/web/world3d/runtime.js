@@ -35,7 +35,15 @@ export function mount(host, options = {}) {
     // canvas itself.
     onLensRequest: (frame, point) => options.onLensRequest?.(
       frame, entityHookPayload(stage.entityData(frame.hit?.entityId)), point,
-      makePick(point?.x, point?.y)),
+      makePick(point?.x, point?.y),
+      geometryForHit(frame.hit?.point, frame.hit?.entityId)),
+    // #491: canvas lens selections arrive fully captured (hit + crop in
+    // one rendered frame); the runtime only enriches anchor geometry.
+    onLensSelection: (start, end) => {
+      const selection = captureLensSelection(start, end);
+      if (selection) options.onLensSelection?.(selection);
+    },
+    onLensCancel: (source) => options.onLensCancel?.(source),
     onPicked: (key, x, y) => {
       const pick = makePick(x, y);
       if (pick) options.onPick?.(pick);
@@ -546,10 +554,78 @@ export function mount(host, options = {}) {
     };
   }
 
+  /* #491 D2: anchor-relative geometry. The anchor is the entity's own
+     location anchor (or the nearest location anchor for surface/sky
+     hits); the offset is hit world point minus (ax, 0, az). No island-
+     world coords and no raw local mesh coords ever leave the client. */
+  function nearestLocationId(point) {
+    if (!point) return null;
+    const px = Number(point[0]), pz = Number(point[2]);
+    if (!Number.isFinite(px) || !Number.isFinite(pz)) return null;
+    let best = null, bestD = Infinity;
+    for (const loc of lastLocations || []) {
+      const pos = layoutPosition(loc);
+      if (!pos) continue;
+      const d = Math.hypot(pos.x - px, pos.z - pz);
+      if (d < bestD) { bestD = d; best = loc.id; }
+    }
+    return best;
+  }
+
+  function geometryForHit(point, entityId) {
+    const data = entityId ? stage.entityData(entityId) : null;
+    let locationId = data?.locationId ?? (data?.kind === "location" ? data.id : null);
+    if (locationId === null || locationId === undefined) locationId = nearestLocationId(point);
+    const loc = locationId !== null && locationId !== undefined
+      ? (lastLocations || []).find((l) => String(l.id) === String(locationId)) : null;
+    const anchor = loc ? layoutPosition(loc) : null;
+    let anchorOffset = null;
+    if (anchor && Array.isArray(point)) {
+      anchorOffset = {
+        dx: Number(point[0]) - anchor.x,
+        dy: Number(point[1]),
+        dz: Number(point[2]) - anchor.z,
+      };
+    } else if (anchor) {
+      anchorOffset = { dx: 0, dy: 0, dz: 0 };
+    }
+    return {
+      parent_location_id: locationId !== null && locationId !== undefined ? Number(locationId) : null,
+      anchor_offset: anchorOffset,
+    };
+  }
+
+  /* #491 D1: capture one rendered frame (stage owns pixels + hit), then
+     enrich with entity/anchor/worldVersion in the same synchronous turn. */
+  function captureLensSelection(start, end) {
+    if (disposed) return null;
+    const raw = stage.captureLensSelection(start, end);
+    if (!raw) return null;
+    const hit = raw.hit;
+    const entity = hit?.entityId
+      ? entityHookPayload(stage.entityData(hit.entityId)) : null;
+    let locationId = hit?.locationId ?? entity?.locationId
+      ?? (entity?.kind === "location" ? entity.id : null);
+    if (locationId === null || locationId === undefined) {
+      locationId = nearestLocationId(hit?.point);
+    }
+    const geometry = geometryForHit(hit?.point, hit?.entityId);
+    return {
+      ...raw,
+      entity,
+      locationId: locationId !== null && locationId !== undefined ? Number(locationId) : null,
+      anchorOffset: geometry.anchor_offset,
+      worldVersion: snapshotSeq,
+    };
+  }
+
   const handle = {
     applySnapshot,
     setSnapshot,
     pick: (clientX, clientY) => makePick(clientX, clientY),
+    captureLensSelection: (start, end) => captureLensSelection(start, end),
+    lensDragging: () => (disposed ? false : stage.lensDragging()),
+    cancelLensDrag: () => { if (!disposed) stage.cancelLensGesture(); },
     getCamera: () => (disposed || !initialized ? null : stage.getCamera()),
     get memory() { return stage.memory(); },
     resize: (w, h) => resizeTo(w, h),
@@ -736,6 +812,7 @@ export function mount(host, options = {}) {
 
   function visibility() {
     if (doc.hidden) {
+      stage.cancelLensGesture?.();
       resetFrameTiming("hidden");
       anchorClock();
       if (raf !== null) win.cancelAnimationFrame(raf);
