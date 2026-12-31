@@ -703,6 +703,82 @@ function gameLoading(text) {
     text || "Загрузка…");
 }
 
+/* ---------- #488 demo entry: bounded entry states ----------
+   Explicit entry states: loading (slow hint after ~3s) → failed + retry
+   (bounded at ~15s) → ready. Optional reads ride a shorter bound and never
+   block entry indefinitely. The entry shell renders ONLY while #app has no
+   mounted screen (or an entry state), so real views are never clobbered. */
+const ENTRY_SLOW_MS = 3000;
+const ENTRY_TIMEOUT_MS = 15000;
+const OPTIONAL_READ_MS = 4000;
+const CREATE_POST_TIMEOUT_MS = 15000;
+
+function apiTimeoutRace(promise, timeoutMs) {
+  let timer = null;
+  promise.catch(() => {});
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error("timeout");
+      err.timedOut = true;
+      reject(err);
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeout]).then(
+    (value) => { clearTimeout(timer); return value; },
+    (err) => { clearTimeout(timer); throw err; },
+  );
+}
+
+function apiBounded(path, timeoutMs, opts = {}) {
+  return apiTimeoutRace(api(path, opts), timeoutMs);
+}
+
+function entryShellReplace(node) {
+  // The static <noscript> child of #app is not a mounted screen.
+  const kids = app.children ? Array.from(app.children) : [];
+  const real = kids.filter((child) => child && child.tagName !== "NOSCRIPT");
+  if (real.length && !(real.length === 1 && real[0].classList
+      && real[0].classList.contains("m3-entry-shell"))) {
+    return false;  // never clobber a mounted screen
+  }
+  app.replaceChildren(node);
+  return true;
+}
+
+function entryLoadingScreen() {
+  const status = el("p", { class: "m3-entry-status", role: "status" }, "Загрузка…");
+  const spinner = el("span", { class: "m3-entry-spinner", "aria-hidden": "true" });
+  const card = el("div", { class: "m3-entry-card m3-entry-loading" },
+    el("p", { class: "m3-entry-brand" }, "ВЛ1: Рейнеке"),
+    spinner, status);
+  const node = el("main", { class: "m3-entry-shell m3-entry-state" }, card);
+  if (!entryShellReplace(node)) return null;
+  setTimeout(() => {
+    if (!app.contains(node)) return;
+    card.append(el("p", { class: "m3-entry-slow", role: "status" },
+      "Долго ждём ответа сервера — ещё немного…"));
+  }, ENTRY_SLOW_MS);
+  return node;
+}
+
+function entryFailedScreen(message, retry) {
+  const retryBtn = el("button", {
+    class: "primary m3-entry-retry", type: "button",
+    onclick: () => {
+      if (retryBtn.disabled) return;
+      retryBtn.disabled = true;
+      retry();
+    },
+  }, "Повторить");
+  const node = el("main", { class: "m3-entry-shell m3-entry-state" },
+    el("div", { class: "m3-entry-card m3-entry-failed" },
+      el("p", { class: "m3-entry-brand" }, "ВЛ1: Рейнеке"),
+      el("p", { class: "m3-entry-status", role: "alert" }, message),
+      retryBtn));
+  app.replaceChildren(node);
+  return node;
+}
+
 /* #295: display dictionaries for internal codes that reach UI surfaces
    (task rows, profile/career job, taskRow source/object_type). Mirrors the
    backend canons: TASK_TYPE/OBJECT_TYPE — app/events/labels.py; job titles —
@@ -978,7 +1054,7 @@ async function api(path, opts = {}) {
   // flight's genuine 401 keeps the fail-closed deauth + reroute.
   const { worldBootstrap: bootstrapFlight, feedPoll: feedPollFlight,
     taskFlight: taskPollFlight, portraitFlight, weatherBootstrap, lensFlight,
-    commonTimeFlight, headers, ...fetchOpts } = opts;
+    commonTimeFlight, headers, timeoutMs, ...fetchOpts } = opts;
   // #269: /world GETs join the pending cold-entry bootstrap flight for the
   // SAME session context (one GET during a route handoff, S17/S18); with no
   // bootstrap in flight every caller still fetches fresh (existing loader
@@ -992,12 +1068,17 @@ async function api(path, opts = {}) {
       return worldGet.promise;
     }
   }
-  const res = await fetch(path, {
+  const requestOpts = {
     credentials: "same-origin",
     ...fetchOpts,
     headers: { ...(fetchOpts.body ? { "content-type": "application/json" } : {}), ...headers },
     body: fetchOpts.body ? JSON.stringify(fetchOpts.body) : undefined,
-  });
+  };
+  // #488: optional bounded wait — callers pass timeoutMs where a stalled
+  // request must not block an entry transition forever.
+  const res = timeoutMs > 0
+    ? await apiTimeoutRace(fetch(path, requestOpts), timeoutMs)
+    : await fetch(path, requestOpts);
   if (res.status === 401) {
     // #269: a STALE world-bootstrap GET is dropped BEFORE the global
     // fail-closed mutation — it must not deauthenticate the CURRENT session.
@@ -1135,16 +1216,48 @@ async function route() {
   // screens (no per-navigation stop/start churn).
   worldFeedController.onRoute();
   if (!S.user && !S.authProbed) {
-    try { S.user = await api("/auth/me"); }
-    catch (e) { S.user = null; S.authProbed = true; }
+    // #488: bounded boot probe + explicit entry failures. 401 = anonymous
+    // (landing, unchanged); a network/timeout failure = failed+retry state,
+    // never a silently anonymous landing.
+    if (entryAuthFailure) return entryAuthRetryScreen();
+    entryLoadingScreen();
+    try {
+      S.user = await apiBounded("/auth/me", ENTRY_TIMEOUT_MS);
+      entryAuthFailure = false;
+    } catch (e) {
+      S.user = null;
+      if (e && e.message === "unauthorized") {
+        S.authProbed = true;
+        entryAuthFailure = false;
+      } else {
+        entryAuthFailure = true;
+        if (!S.user) return entryAuthRetryScreen();
+      }
+    }
   }
   if (!S.user) return viewAuth();
   document.body.classList.remove("landing-mode");
   if (!S.character && !popupRosterLoaded) {
+    // #488: the roster read distinguishes 401 (deauth above) from a
+    // successful EMPTY roster (creator) and an unavailable roster
+    // (failed+retry — never creator; a hero may exist).
+    if (entryRosterFailure && entryRosterFailure === S.user) {
+      return entryRosterRetryScreen();
+    }
+    entryLoadingScreen();
     try {
-      const chars = await api(`/characters/by-user/${S.user.id}`);
+      const chars = await apiBounded(
+        `/characters/by-user/${S.user.id}`, ENTRY_TIMEOUT_MS);
+      if (!S.user) return viewAuth();
       S.character = chars && chars.length ? chars[0] : null;
-    } catch (e) { S.character = null; }
+      entryRosterFailure = null;
+    } catch (e) {
+      if (!S.user) return viewAuth();  // 401 → global fail-closed deauth
+      S.character = null;
+      entryRosterFailure = S.user;
+      resetGameUiContext();
+      return entryRosterRetryScreen();
+    }
     // #302: a freshly hydrated character is a new session context — UI
     // state captured under a previous user/character must not leak into it.
     resetGameUiContext();
@@ -1229,6 +1342,26 @@ const authErrorText = consumeAuthError();
 // must not issue a second /characters/by-user request at the rate-limit boundary.
 let popupRosterLoaded = false;
 
+/* #488 demo entry: boot probe outcomes, kept apart from "no hero":
+   - entryAuthFailure: the /auth/me probe failed for a reason other than 401
+     (network/timeout) — the entry shows failed+retry, never a fake landing;
+   - entryRosterFailure: the S.user whose roster read failed (non-401) — the
+     entry shows failed+retry, never the creator for a hero who may exist. */
+let entryAuthFailure = false;
+let entryRosterFailure = null;
+
+function entryAuthRetryScreen() {
+  return entryFailedScreen(
+    "Не удалось подключиться к серверу. Проверьте связь и повторите.",
+    () => { entryAuthFailure = false; route(); });
+}
+
+function entryRosterRetryScreen() {
+  return entryFailedScreen(
+    "Не удалось загрузить героя. Это сбой чтения, а не отсутствие персонажа — проверьте связь и повторите.",
+    () => { entryRosterFailure = null; route(); });
+}
+
 /* #342: the popup login completion. The message is a confirmation trigger —
    the opener verifies the session, pre-fetches the character, resets private
    drafts and enters the game in place (no reload, no duplicate requests). */
@@ -1255,6 +1388,11 @@ window.addEventListener("message", async (event) => {
         // Pre-fetch the character with the same bounded retry so route()
         // does not issue another request at the rate-limit boundary (Codex P2).
         S.character = null;
+        // #488: only a RESOLVED roster (200 with an array — possibly empty)
+        // marks the roster loaded; exhausted retries leave it unset so
+        // route() can distinguish unavailable from empty instead of opening
+        // the creator for a hero who may exist.
+        let rosterResolved = false;
         for (let c = 0; c < 3; c++) {
           const charController = new AbortController();
           const charTimeout = setTimeout(() => charController.abort(), 3000);
@@ -1265,13 +1403,14 @@ window.addEventListener("message", async (event) => {
             if (cr.ok) {
               const chars = await cr.json();
               S.character = chars && chars.length ? chars[0] : null;
+              rosterResolved = Array.isArray(chars);
               break;
             }
           } catch (e) { /* transient or aborted — retry */ }
           finally { clearTimeout(charTimeout); }
           await new Promise((resolve) => setTimeout(resolve, 200 * (c + 1)));
         }
-        popupRosterLoaded = true;
+        if (rosterResolved) popupRosterLoaded = true;
         // Per-session private state must not survive a different account (Codex P2).
         creatorResetDraft();
         appearanceResetDraft();
@@ -1296,6 +1435,7 @@ window.addEventListener("message", async (event) => {
 
 function viewAuth() {
   resetLens();
+  entryAuthFailure = false;  // #488: landing is the honest anonymous state
   location.hash = "#/login";
   document.body.classList.add("landing-mode");
 
@@ -2031,6 +2171,75 @@ function viewCreateCharacter() {
       resetGameUiContext();
       location.hash = "#/login";
     } }, "Вернуться ко входу");
+  /* #488: ambiguous create outcome (timeout / network / already-owns). The
+     POST is NEVER repeated automatically — the owner-only roster read
+     answers whether the hero exists: present -> the existing completion
+     path (GET detail -> finish or accepted card); roster unavailable ->
+     GET-only retry; confirmed empty -> explicit retry with the draft kept. */
+  function reconcileCreated(epoch, user) {
+    confirmBtn.disabled = true;  // the create POST stays locked forever here
+    err.textContent = "";
+    const status = el("p", { class: "creator-reconcile", role: "status" },
+      "Проверяем, создан ли герой…");
+    const line = el("p", { class: "err-text" });
+    const again = el("button", { type: "button", class: "primary creator-recheck",
+      onclick: () => {
+        if (again.disabled) return;
+        again.disabled = true;
+        checkRoster().finally(() => { again.disabled = false; });
+      } }, "Проверить снова");
+    again.hidden = true;
+    err.append(status, line, again);
+    async function checkRoster() {
+      line.textContent = "";
+      again.hidden = true;
+      let roster = null;
+      let expired = false;
+      try {
+        roster = await apiBounded(
+          `/characters/by-user/${user.id}`, ENTRY_TIMEOUT_MS);
+      } catch (e) {
+        roster = null;
+        // #488 review r2: a 401 is a dead session, not an unavailable
+        // roster — distinct copy, no GET-only retry affordance.
+        expired = !!(e && (e.status === 401 || e.message === "unauthorized"));
+      }
+      if (expired) {
+        // Session expired: the global 401 path already deauthenticated and
+        // routed to the landing (the session-expired outcome). If that
+        // reroute did not happen, state it explicitly — never the
+        // unavailable-retry affordance.
+        if (S.user !== user) return;
+        status.textContent = "";
+        line.textContent = "Сессия истекла — войдите снова, чтобы проверить героя.";
+        return;
+      }
+      if (epoch !== navEpoch || S.user !== user) return;
+      if (!Array.isArray(roster)) {
+        line.textContent = "Список героев сейчас недоступен. Это только проверка чтением — создание не повторяется.";
+        again.hidden = false;
+        return;
+      }
+      if (roster.length) {
+        status.textContent = "Герой уже создан — загружаем…";
+        const foundId = roster[0].id;
+        try {
+          const fresh = await api("/characters/" + foundId);
+          if (epoch !== navEpoch || S.user !== user) return;
+          finishCreated(fresh);
+        } catch (e2) {
+          if (epoch !== navEpoch || S.user !== user) return;
+          acceptedCard(foundId);
+        }
+        return;
+      }
+      status.textContent = "";
+      line.textContent = "Герой не создан. Черновик сохранён — отправьте форму ещё раз.";
+      confirmBtn.disabled = false;
+    }
+    return checkRoster();
+  }
+
   const confirmBtn = el("button", {
     class: "primary", type: "button", onclick: async () => {
       if (confirmBtn.disabled) return;  // no double-submit while in flight
@@ -2049,6 +2258,11 @@ function viewCreateCharacter() {
       confirmBtn.disabled = true;
       err.textContent = "";
       let created = false;  // #439: a created character keeps the confirm locked
+      let reconciling = false;  // #488: ambiguous outcome owns the lock
+      // #488: the owner/nav identity is captured BEFORE the POST so the
+      // reconcile read can never answer for a different session/user.
+      const epoch = navEpoch;
+      const user = S.user;
       try {
         // 020 P2: the structured appearance rides the confirm POST
         // (omitted entirely when every field is empty — the server treats
@@ -2065,7 +2279,8 @@ function viewCreateCharacter() {
            chosen (the helper returns one mode at most, null otherwise);
            with nothing chosen the field is omitted entirely. */
         const personality = creatorPersonalityPayload();
-        const r = await api("/characters", { method: "POST", body: {
+        const r = await api("/characters", { method: "POST",
+          timeoutMs: CREATE_POST_TIMEOUT_MS, body: {
           name: nameValue, sex: sex.value, age: Number(age.value),
           looks: looks.value.trim() || undefined,
           biography: biography.value.trim() || undefined,
@@ -2087,8 +2302,6 @@ function viewCreateCharacter() {
         /* #439: the follow-up read is a SEPARATE step. A failure here means
            the character EXISTS but the read failed: the accepted card offers
            a GET-only retry and never resubmits this POST. */
-        const epoch = navEpoch;
-        const user = S.user;
         try {
           const fresh = await api("/characters/" + r.id);
           if (epoch !== navEpoch || S.user !== user) return;
@@ -2097,8 +2310,24 @@ function viewCreateCharacter() {
           if (epoch !== navEpoch || S.user !== user) return;
           acceptedCard(r.id);
         }
-      } catch (e) { err.textContent = creatorCreateErrorText(e); }
-      finally { if (!created) confirmBtn.disabled = false; }
+      } catch (e) {
+        if (S.user !== user) return;  // deauth / session change raced the POST
+        const detail = String((e && e.detail) || (e && e.message) || "").toLowerCase();
+        // #488: a timeout, a network failure, a 5xx (the server may have
+        // committed before failing) or "already owns" leaves the creation
+        // outcome ambiguous — reconcile by reading the roster (GET-only).
+        const ambiguous = (e && e.timedOut)
+          || (e && e.status == null)
+          || (e && e.status >= 500)
+          || (e && e.status === 409 && detail.includes("already owns"));
+        if (ambiguous) {
+          reconciling = true;
+          await reconcileCreated(epoch, user);
+        } else {
+          err.textContent = creatorCreateErrorText(e);
+        }
+      }
+      finally { if (!created && !reconciling) confirmBtn.disabled = false; }
     },
   }, "Появиться на острове");
 
@@ -3940,7 +4169,9 @@ function hydrateWorldClock() {
   const flight = { user, charId };
   worldGet = flight;
   worldFailure = null;  // a new attempt supersedes the unavailable mark
-  const request = api("/world", { worldBootstrap: flight });
+  // #488: the shared bootstrap flight is bounded — a stalled /world read
+  // fails the flight honestly (honest «н/д» mark) instead of hanging forever.
+  const request = apiBounded("/world", ENTRY_TIMEOUT_MS, { worldBootstrap: flight });
   // The joinable promise exposes the body ONLY while this flight still owns
   // the slot AND the session context is unchanged (S21/S22): a stale
   // completion resolves to null — each consumer drops null at its own
@@ -4115,11 +4346,18 @@ function exilaWelcomeNode() {
     `Эксила сейчас: ${loc && loc.name ? loc.name : "на острове"}.`);
 }
 
+/* #488: explicit reopen («Познакомиться с Эксилой»). The one-time gate stays
+   for the first visit; a reopened card is built regardless of the stored
+   flag, and dismissing it persists the one-time mark exactly as before. */
+let welcomeReopened = false;
+
 function welcomeCard() {
-  if (S.welcomeDismissed) return null;
-  let seen = false;
-  try { seen = window.localStorage.getItem("vl1.welcome.done") === "1"; } catch (e) { seen = true; }
-  if (seen) return null;
+  if (!welcomeReopened) {
+    if (S.welcomeDismissed) return null;
+    let seen = false;
+    try { seen = window.localStorage.getItem("vl1.welcome.done") === "1"; } catch (e) { seen = true; }
+    if (seen) return null;
+  }
   const node = el("section", { class: "panel welcome-card" },
     el("h2", {}, "Кошка-консьержка"),
     el("p", { class: "welcome-copy" },
@@ -4138,11 +4376,30 @@ function welcomeCard() {
         el("div", { class: "welcome-tip" }, "„Люди“ — кто тебя знает и как к тебе относится."),
         el("div", { class: "welcome-tip" }, "„Дела“ — работа и поручения: кормят и знакомят.")),
       el("p", { class: "welcome-close muted" }, "Если потеряешься — просто найди меня.")),
-    el("button", { type: "button", onclick: () => {
-      S.welcomeDismissed = true; // write-denied storage (private mode): stays dismissed until reload
-      try { window.localStorage.setItem("vl1.welcome.done", "1"); } catch (e) { /* best-effort persist */ }
-      node.remove();
-    } }, "Я освоился"));
+    el("div", { class: "welcome-actions" },
+      el("button", { type: "button", class: "welcome-done",
+        onclick: dismissWelcome }, "Я освоился"),
+      el("button", { type: "button", class: "welcome-skip",
+        onclick: dismissWelcome }, "Пропустить")));
+  function dismissWelcome() {
+    S.welcomeDismissed = true; // write-denied storage (private mode): stays dismissed until reload
+    welcomeReopened = false;
+    try { window.localStorage.setItem("vl1.welcome.done", "1"); } catch (e) { /* best-effort persist */ }
+    node.remove();
+  }
+  return node;
+}
+
+function reopenWelcomeCard() {
+  welcomeReopened = true;
+  const shell = document.querySelector(".world-shell");
+  if (!shell) return null;
+  const existing = shell.querySelector(".welcome-card");
+  if (existing) existing.remove();
+  const node = welcomeCard();
+  if (!node) return null;
+  if (shell.firstChild) shell.insertBefore(node, shell.firstChild);
+  else shell.append(node);
   return node;
 }
 
@@ -4163,6 +4420,14 @@ async function viewWorld() {
   holdWorld3dHost();
   const loading = el("div", { class: "muted" }, "Загрузка…");
   app.replaceChildren(topbar("#/world"), loading);
+  // #488: slow feedback — the loading state stays explicit; after ~3s the
+  // player learns that the world read is taking longer than usual.
+  setTimeout(() => {
+    if (!app.contains(loading)) return;
+    loading.append(el("p", { class: "m3-entry-slow", role: "status" },
+      el("span", { class: "m3-entry-spinner", "aria-hidden": "true" }),
+      " Долго ждём ответа мира — ещё немного…"));
+  }, ENTRY_SLOW_MS);
   // #269: session-context identity for the async continuation — a logout/
   // relogin or character change while the loads fly must not publish the
   // older world/character over the new session's state. World and weather
@@ -4175,21 +4440,28 @@ async function viewWorld() {
   const ctxCharId = S.character.id;
   const epoch = navEpoch;
   try {
-    const world = await api("/world");
+    // #488: required reads are bounded (failed+retry below instead of a dead
+    // «Загрузка…»); optional reads (weather/tasks/offers) ride a shorter
+    // bound and never block entry indefinitely.
+    const world = await apiBounded("/world", ENTRY_TIMEOUT_MS);
     // #269: null = the joined bootstrap lost ownership (stale, S22) — and
     // the context may have died while the load flew. Bail BEFORE the extra
     // awaits: no further requests, no catch-side retry/toast for a dead
     // context. Rechecked below before any shared write (S23).
     if (!world || S.user !== ctxUser || !S.character
       || S.character.id !== ctxCharId || epoch !== navEpoch) return;
-    let weather = null;
-    try { weather = await api("/weather"); } catch { weather = null; }
-    const me = await api(`/characters/${ctxCharId}`);
-    const locs = await api("/locations");
+    const weatherPromise = apiBounded("/weather", OPTIONAL_READ_MS).catch(() => null);
+    const me = await apiBounded(`/characters/${ctxCharId}`, ENTRY_TIMEOUT_MS);
+    const locs = await apiBounded("/locations", ENTRY_TIMEOUT_MS);
+    // #488: reject an unusable/empty location catalog BEFORE mounting the
+    // map — a blank fallback map is never shown for a broken catalog.
+    if (!entryCatalogUsable(locs)) throw new Error("каталог мест недоступен");
+    const weather = await weatherPromise;
 
-    // Fetch tasks if owner
+    // Fetch tasks + offers if owner (optional reads: bounded, own catch)
     let tasksData = null;
     let tasksReadToken = null;
+    let offers = null;
     if (me.is_owner) {
       // #304: the World load's tasks read is an authoritative adapter
       // refresher — token at START, the in-flight counter spans the await,
@@ -4197,13 +4469,22 @@ async function viewWorld() {
       // commits nothing).
       tasksReadToken = ++taskReadSequence;
       taskListReadsInFlight++;
+      // #488: offers ride the existing offers_enabled capability flag and
+      // the existing adapter — read-only, bounded, never materializes offers.
+      const offersPromise = me.offers_enabled === true
+        ? apiTimeoutRace(fetchOffersList(ctxCharId), OPTIONAL_READ_MS)
+          .catch(() => null)
+        : Promise.resolve(null);
       try {
-        tasksData = await api(`/characters/${ctxCharId}/tasks`);
+        tasksData = await apiBounded(
+          `/characters/${ctxCharId}/tasks`, OPTIONAL_READ_MS);
       } catch (e) {
         console.error("Tasks fetch failed", e);
       } finally {
         taskListReadsInFlight--;
       }
+      const offersRaw = await offersPromise;
+      offers = Array.isArray(offersRaw) ? offersRaw : null;
     }
     if (S.user !== ctxUser || !S.character || S.character.id !== ctxCharId
       || epoch !== navEpoch) return;
@@ -4250,7 +4531,7 @@ async function viewWorld() {
       S.mapFocusAnchor = S.character.location_id;
     }
     gameUiContext.viewLocationId = null;
-    renderWorld(locs, tasksData);
+    renderWorld(locs, tasksData, offers);
     maybeClaimReminders(me.reminders_enabled === true, ".world-shell");
     // #311: start (identity-reconciled, idempotent — NO transport restart on
     // returning to World) + attach the world view's feed listener. The World
@@ -6033,7 +6314,93 @@ function terrainReconcilePass() {
     .map((plan) => plan.key).join(",");
 }
 
-function renderWorld(locs, tasksData) {
+/* ---------- #488 demo entry: compact entry activities panel ----------
+   Non-blocking panel on the World screen, fed by world + locations + tasks +
+   offers. It never creates offers or tasks: every source is a read. */
+function entryCatalogUsable(locs) {
+  return Array.isArray(locs) && locs.length > 0
+    && locs.every((loc) => loc && typeof loc === "object" && loc.id != null);
+}
+
+function nodeInApp(node) {
+  try { return !!(app && app.contains && app.contains(node)); } catch (e) { return false; }
+}
+
+function entryActivitiesPanel(locs, tasksData, offers, ch) {
+  const safeLocs = Array.isArray(locs) ? locs : [];
+  const station = safeLocs.find((loc) => loc && loc.type === "station") || null;
+  const currentLoc = safeLocs.find(
+    (loc) => loc && ch && loc.id === ch.location_id) || null;
+  const rows = [];
+
+  // Next-event projection: the server's additive /world field computed from
+  // game time only (Anna 18:00 cutoff / Exila schedule boundary).
+  const next = S.world && S.world.next_event ? S.world.next_event : null;
+  if (next && next.label && typeof next.at_game_ts === "number") {
+    rows.push(el("p", { class: "m3-entry-next", id: "entry-next-event" },
+      `Дальше: ${next.label} · ${dayTime(next.at_game_ts)}`));
+  }
+
+  // Exila: absent/busy/away keeps the alternatives below; the map stays free.
+  const exila = exilaCreature();
+  if (!exila || exila.state === "boat_away") {
+    rows.push(el("p", { class: "m3-entry-exila" },
+      "Эксилы сейчас нет рядом — доступны станция, осмотр места и дела."));
+  } else {
+    const exilaLoc = exila.location_id != null
+      ? safeLocs.find((loc) => String(loc.id) === String(exila.location_id))
+      : null;
+    rows.push(el("p", { class: "m3-entry-exila" },
+      `Эксила сейчас: ${exilaLoc && exilaLoc.name ? exilaLoc.name : "на острове"}.`));
+  }
+
+  // Actions: the station route is always reachable; inspect only for a real
+  // inspectable target (the current location in the authoritative catalog);
+  // «Познакомиться с Эксилой» reopens the welcome card.
+  const actions = [];
+  if (station) {
+    actions.push(el("button", {
+      type: "button", class: "m3-entry-action m3-entry-station",
+      onclick: () => { location.hash = "#/location/" + station.id; },
+    }, "К станции"));
+  }
+  if (currentLoc) {
+    actions.push(el("button", {
+      type: "button", class: "m3-entry-action m3-entry-inspect",
+      onclick: () => { location.hash = "#/location/" + currentLoc.id; },
+    }, "Осмотреть место"));
+  }
+  actions.push(el("button", {
+    type: "button", class: "m3-entry-action m3-entry-reopen",
+    onclick: () => { reopenWelcomeCard(); },
+  }, "Познакомиться с Эксилой"));
+  rows.push(el("div", { class: "m3-entry-actions" }, actions));
+
+  // Tasks only when genuinely active/planned (never an invented placeholder).
+  const active = tasksData && Array.isArray(tasksData.active) ? tasksData.active : [];
+  const planned = tasksData && Array.isArray(tasksData.planned) ? tasksData.planned : [];
+  const task = active[0] || planned[0] || null;
+  if (task) {
+    rows.push(el("p", { class: "m3-entry-task" },
+      `${active.length ? "Сейчас" : "Запланировано"}: `
+      + `${codeLabel(TASK_TYPE_RU, task.task_type) || "дело"}`));
+  }
+  // Offers only when the owner' roster already HAS an offered item — the
+  // entry never creates offers (dialogue start is materialization only).
+  const offered = Array.isArray(offers)
+    ? offers.filter((o) => o && o.state === "offered") : [];
+  for (const offer of offered) {
+    rows.push(el("p", { class: "m3-entry-offer" }, offerTitleText(offer)));
+  }
+
+  return el("section", {
+    class: "panel m3-entry-activities", "aria-label": "Занятия на входе",
+  },
+    el("h2", { class: "m3-entry-title" }, "Занятия"),
+    ...rows);
+}
+
+function renderWorld(locs, tasksData, offers) {
   // #308: a cold World mount rebuilds #app from scratch — the tile layer and
   // every decoded object URL belong to the previous tree, so drop them before
   // any DOM work instead of leaking them into the new mount.
@@ -6186,6 +6553,9 @@ function renderWorld(locs, tasksData) {
       // Below-fold blocks (travel, actions, journal, portrait, scene) —
       // preserved under the map fold, restyled to the warm canon.
       el("section", { class: "world-below" },
+        // #488: compact entry activities panel (below the map, outside the
+        // HUD geometry so 3D card/label placement is unchanged).
+        entryActivitiesPanel(locs, tasksData, offers, ch),
         el("nav", { class: "panel world-card world-actions-card" },
           el("h2", {}, "Действия"),
           el("div", { class: "world-action-pills", "aria-label": "Действия персонажа" },

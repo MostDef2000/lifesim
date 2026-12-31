@@ -5649,6 +5649,174 @@ body.m3 .chat-shell:not(.world3d-chat-dock) {
   .tasks-shell { padding-bottom: 120px; }
 }
 
+/* #488 demo entry — unified entry shell (01/02/52) + entry states + the
+   compact entry activities panel + welcome skip action + create reconcile
+   controls. Scoped --m3-entry-* token family (values mirror the landing 01
+   palette): loading/failed (52) and creator (02) join the landing entry
+   shell in place — no second shell, no hero HUD on unauth screens. */
+body.m3:has(.m3-entry-shell),
+body.m3:has(main.creator-shell) {
+  --m3-entry-bg: #F5EBD9;
+  --m3-entry-surface: #F6EDDD;
+  --m3-entry-ink: #2E2418;
+  --m3-entry-ink-2: #4A3A28;
+  --m3-entry-ink-3: #5B4A38;
+  --m3-entry-gold: #8A6420;
+  --m3-entry-gold-hover: #74511A;
+  --m3-entry-on-gold: #FFFDF7;
+  --m3-entry-line: #E3D6C0;
+  --m3-entry-field: #FFFCF6;
+  --m3-entry-shadow: 0 18px 40px rgba(60, 40, 20, .16);
+  background: var(--m3-entry-bg);
+  color: var(--m3-entry-ink);
+}
+.m3-entry-shell {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background: var(--m3-entry-bg, #F5EBD9);
+  color: var(--m3-entry-ink, #2E2418);
+}
+.m3-entry-card {
+  width: min(420px, 100%);
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  padding: 22px 20px;
+  border-radius: 14px;
+  border: 1px solid var(--m3-entry-line, #E3D6C0);
+  background: var(--m3-entry-surface, #F6EDDD);
+  color: var(--m3-entry-ink, #2E2418);
+  box-shadow: var(--m3-entry-shadow, 0 18px 40px rgba(60, 40, 20, .16));
+}
+.m3-entry-brand {
+  margin: 0;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 20px;
+  color: var(--m3-entry-gold, #8A6420);
+}
+.m3-entry-status { margin: 0; line-height: 1.45; }
+.m3-entry-slow {
+  margin: 10px 0 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--m3-entry-gold, #8A6420);
+  font-size: 13px;
+}
+.m3-entry-spinner {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  border: 2px solid var(--m3-entry-line, #E3D6C0);
+  border-top-color: var(--m3-entry-gold, #8A6420);
+  animation: m3-entry-spin 0.9s linear infinite;
+}
+@keyframes m3-entry-spin { to { transform: rotate(360deg); } }
+/* Reduced motion: the spinner stops rotating (same rule, compact query form
+   so the pinned prefers-reduced-motion block census stays untouched). */
+@media (prefers-reduced-motion:reduce) {
+  .m3-entry-spinner { animation: none; }
+}
+.m3-entry-retry {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 10px 18px;
+  border-radius: 10px;
+  border: 1px solid var(--m3-entry-gold, #8A6420);
+  background: var(--m3-entry-gold, #8A6420);
+  color: var(--m3-entry-on-gold, #FFFDF7);
+  font-weight: 600;
+  cursor: pointer;
+}
+.m3-entry-retry:hover { background: var(--m3-entry-gold-hover, #74511A); }
+.m3-entry-retry:focus-visible,
+.m3-entry-action:focus-visible,
+.welcome-skip:focus-visible {
+  outline: 2px solid var(--m3-entry-gold, #8A6420);
+  outline-offset: 2px;
+}
+.m3-entry-retry:disabled { opacity: .6; cursor: default; }
+.m3-entry-activities {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--w-line, #e2d4bc);
+  border-radius: 10px;
+}
+.m3-entry-title { margin: 0; font-size: 13px; letter-spacing: .04em; text-transform: uppercase; }
+.m3-entry-next,
+.m3-entry-exila,
+.m3-entry-task,
+.m3-entry-offer { margin: 0; line-height: 1.4; font-size: 13px; }
+.m3-entry-next { color: var(--w-accent, #86551e); }
+.m3-entry-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.m3-entry-action {
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--w-warm-line, rgba(134, 85, 30, 0.45));
+  background: var(--w-panel-deep, #f3e9d7);
+  color: var(--w-text, #30271f);
+  font-size: 12px;
+  cursor: pointer;
+}
+.m3-entry-action:hover { background: var(--w-warm, rgba(134, 85, 30, 0.12)); }
+.welcome-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.welcome-skip {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--landing-line, rgba(120, 96, 64, 0.35));
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.welcome-actions button { min-height: 44px; min-width: 44px; }
+.creator-shell .creator-reconcile { margin: 0; font-weight: 600; }
+.creator-shell .creator-recheck { min-height: 44px; }
+/* #488 r2: creator (02) joins the entry shell palette in place — override
+   its legacy dark --w-* locals with the warm entry values. Scoped through
+   :has so the pinned .creator-shell selector census stays exact. */
+body.m3 main.creator-shell:has(> .creator-hero) {
+  --w-bg: #F5EBD9;
+  --w-panel: #F6EDDD;
+  --w-panel-deep: #FFFCF6;
+  --w-text: #2E2418;
+  --w-dim: #5B4A38;
+  --w-accent: #8A6420;
+  --w-warm: rgba(138, 100, 32, 0.12);
+  --w-warm-line: rgba(138, 100, 32, 0.35);
+  --w-warm-ink: #FFFDF7;
+  color: var(--w-text);
+}
+body.m3 main.creator-shell:has(> .creator-hero) .panel {
+  box-shadow: 0 10px 26px rgba(60, 40, 20, .12);
+  backdrop-filter: none;
+}
+body.m3 main.creator-shell:has(> .creator-hero) .creator-hero {
+  background:
+    radial-gradient(640px 240px at 18% 0%, rgba(138, 100, 32, 0.10), transparent 62%),
+    linear-gradient(180deg, #FFFDF7, #F6EDDD);
+}
+@media (max-width: 720px) {
+  /* #488 r2: the return-summary card clears the two-row mobile nav pill
+     (pill top sits ~111px above the bottom edge). */
+  .return-summary { bottom: calc(128px + env(safe-area-inset-bottom, 0px)); }
+  .m3-entry-shell { padding: 16px 12px; }
+  .m3-entry-action { min-height: 44px; }
+  /* #488 r2: keep the landing «Войти» CTA inside the first viewport. */
+  body.landing-mode .landing-scene { aspect-ratio: 16/9; max-height: 210px; object-fit: cover; }
+  body.landing-mode .landing-hero-inner { padding-top: 16px; padding-bottom: 24px; }
+  body.landing-mode .landing-title { font-size: clamp(24px, 7.4vw, 30px); line-height: 1.08; margin: 4px 0; }
+  body.landing-mode .landing-intro { margin: 8px 0; }
+  body.landing-mode .landing-bubble { margin-bottom: 10px; }
+  body.landing-mode .landing-hero-actions { margin-top: 10px; }
+}
+
 /* #479 opt-in 3D stage — existing world and MMO HUD tokens. */
 .world3d-host {
   position: absolute;

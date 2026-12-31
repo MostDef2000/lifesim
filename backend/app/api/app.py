@@ -285,6 +285,22 @@ def create_app(
         except Exception:
             logging.getLogger(__name__).exception(
                 "offer facts ensure failed at startup")
+        # #488 review r2: the entry route segment (garden/trail/station) has
+        # its OWN writer transaction AFTER the offer facts commit — a
+        # segment failure (e.g. an ambiguous garden collision) is logged
+        # visibly and rolls back only the segment; Anna/crate persist.
+        try:
+            from app.api import command_receipts as _segment_receipts
+            from app.simulation.engine import ensure_entry_segment
+
+            with session_factory() as _segment_session:
+                with _segment_receipts.writer_txn(_segment_session):
+                    ensure_entry_segment(
+                        _segment_session, settings.world.world_id)
+                    _segment_session.commit()
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "entry segment ensure failed at startup")
         tick_task = None
         if settings.world.live_tick_enabled:
             from app.api.ticker import start_tick_driver
@@ -1055,49 +1071,77 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc))
         settings_ = state["settings"]
         world_id = settings_.world.world_id
-        try:
-            character = create_player_character(
-                session, settings_, world_id, user,
-                name=body.name.strip(), sex=body.sex, age=body.age,
-                game_timestamp=0,
-                looks=looks or None, biography=biography or None,
-                personality=body.personality,
-            )
-        except ValueError as exc:
-            detail = str(exc)
-            status = 409 if ("taken" in detail or "already owns" in detail) else 422
-            raise HTTPException(status_code=status, detail=detail)
-        # 020 wave 4 (issue #316): the outfit mode persists ATOMICALLY with
-        # the character — set on the ORM row BEFORE the single commit below
-        # (the column default is "auto", so the absent-field value is
-        # byte-identical to today's row). The best-effort post-create PATCH
-        # in the web client stays for older payloads but is no longer the
-        # only write path.
-        character.outfit = body.outfit_mode
-        # 020 P2: canonical appearance persists in the SAME transaction as the
-        # character row — create_player_character only flushes, the commit
-        # below lands both (player.py owns the character insert; this
-        # companion write lives here). Provided-but-empty == absent: no row.
-        # 020 wave 4: custom_clothing rides the row as the RESERVED
-        # `_presentation` metadata key (server-composed ONLY — the public
-        # appearance input keeps rejecting that key via validate_appearance).
-        stored_appearance = appearance
-        if custom_clothing:
-            stored_appearance = {
-                **(appearance or {}),
-                PRESENTATION_KEY: {
-                    "version": 1, "custom_clothing": custom_clothing},
+        # #488: the owner/name/house checks and the insert are serialized in
+        # ONE BEGIN IMMEDIATE writer transaction — two concurrent creates for
+        # the same owner or name can no longer both pass the read checks.
+        # `current_user` opened a read transaction; roll back to a fresh
+        # session (lease.serialized precedent) and re-read the caller inside
+        # the lock. Rejected payloads roll back via writer_txn with zero
+        # writes; 201/409/422 contracts are unchanged.
+        from app.api import command_receipts as _create_receipts
+
+        user_id = user.id
+        session.rollback()
+        created_row = None
+        with _create_receipts.writer_txn(session):
+            locked_user = session.get(User, user_id)
+            if locked_user is None:
+                raise HTTPException(status_code=401, detail="user not found")
+            if locked_user.disabled:
+                raise HTTPException(status_code=403, detail="account disabled")
+            # #488: a new hero's clock comes from the authoritative world
+            # clock (read-only — the clock is never modified here).
+            game_timestamp = _create_receipts.world_game_timestamp(
+                session, world_id)
+            try:
+                character = create_player_character(
+                    session, settings_, world_id, locked_user,
+                    name=body.name.strip(), sex=body.sex, age=body.age,
+                    game_timestamp=game_timestamp,
+                    looks=looks or None, biography=biography or None,
+                    personality=body.personality,
+                )
+            except ValueError as exc:
+                detail = str(exc)
+                status = 409 if ("taken" in detail or "already owns" in detail) else 422
+                raise HTTPException(status_code=status, detail=detail)
+            # 020 wave 4 (issue #316): the outfit mode persists ATOMICALLY with
+            # the character — set on the ORM row BEFORE the single commit below
+            # (the column default is "auto", so the absent-field value is
+            # byte-identical to today's row). The best-effort post-create PATCH
+            # in the web client stays for older payloads but is no longer the
+            # only write path.
+            character.outfit = body.outfit_mode
+            # 020 P2: canonical appearance persists in the SAME transaction as the
+            # character row — create_player_character only flushes, the commit
+            # below lands both (player.py owns the character insert; this
+            # companion write lives here). Provided-but-empty == absent: no row.
+            # 020 wave 4: custom_clothing rides the row as the RESERVED
+            # `_presentation` metadata key (server-composed ONLY — the public
+            # appearance input keeps rejecting that key via validate_appearance).
+            stored_appearance = appearance
+            if custom_clothing:
+                stored_appearance = {
+                    **(appearance or {}),
+                    PRESENTATION_KEY: {
+                        "version": 1, "custom_clothing": custom_clothing},
+                }
+            if stored_appearance is not None or appearance_prompt or custom_clothing:
+                session.add(CharacterAppearance(
+                    character_id=character.id,
+                    appearance=stored_appearance,
+                    appearance_prompt=appearance_prompt or None,
+                ))
+            created_row = {
+                "id": character.id,
+                "name": f"{character.first_name} {character.last_name}".strip(),
+                "control_mode": character.control_mode,
+                "location_id": character.location_id,
+                "looks": character.looks,
+                "biography": character.biography,
             }
-        if stored_appearance is not None or appearance_prompt or custom_clothing:
-            session.add(CharacterAppearance(
-                character_id=character.id,
-                appearance=stored_appearance,
-                appearance_prompt=appearance_prompt or None,
-            ))
-        session.commit()
-        return {"id": character.id, "name": f"{character.first_name} {character.last_name}".strip(),
-                "control_mode": character.control_mode, "location_id": character.location_id,
-                "looks": character.looks, "biography": character.biography}
+            session.commit()
+        return created_row
 
     # ---------- Control modes (R4, §60-61) ----------
 
@@ -3763,6 +3807,7 @@ def create_app(
     @app.get("/world")
     def get_world(session: Session = Depends(db)):
         from app.db.models import Character, World, WorldClock
+        from app.simulation.engine import next_entry_event
 
         wid = state["settings"].world.world_id
         world = session.get(World, wid)
@@ -3793,6 +3838,10 @@ def create_app(
             # #477 PR-6: resident creature projection (additive top-level key;
             # GET /locations stays a bare array — m22 pins untouched).
             "creatures": creatures,
+            # #488: additive next-entry-event projection from game time only
+            # (Anna 18:00 cutoff / Exila schedule boundary, whichever is
+            # sooner); never derived from wall clock.
+            "next_event": next_entry_event(now_ts),
         }
 
     @app.get("/world/events")
