@@ -421,6 +421,76 @@ function fetchWorld3dObjects(session, cache) {
   }
 }
 
+/* #490 D2/D4: weather is staged WITH the world snapshot — a payload for
+   another day is rejected (never yesterday's rain on a new day), and the
+   poll retries a missing/mismatched current-day read. Disabled weather
+   ({enabled:false}, no day) passes through as honestly unavailable. */
+function weatherForDay(weather, world) {
+  if (!weather || typeof weather !== "object") return null;
+  if (!weather.enabled) return weather;
+  if (world && typeof weather.day === "number" && typeof world.day === "number"
+    && weather.day !== world.day) return null;
+  return weather;
+}
+
+function pierActivityOf(weather, world) {
+  const w = weatherForDay(weather, world || S.world);
+  const a = w && w.pier_activity;
+  return a && typeof a === "object" && a.character_id != null ? a : null;
+}
+
+function pierActivityLabel(activity) {
+  if (activity === "checking_moorings") return "проверяет швартовы";
+  if (activity === "sorting_under_cover") return "сортирует под навесом";
+  return activity ? String(activity) : "";
+}
+
+function pierActivityForCharacter(id) {
+  const a = pierActivityOf(S.weather, S.world);
+  return a && id != null && String(a.character_id) === String(id) ? a : null;
+}
+
+let lastPierActivityKey = null;
+
+/* #490 D3: patch activity surfaces IN PLACE on snapshot change — Place
+   roster rows, the entry panel line, the chat activity caption and lens
+   context staleness. No composer rebuild, no lens regeneration. */
+function patchPierActivitySurfaces() {
+  const act = pierActivityOf(S.weather, S.world);
+  const key = act ? `${act.character_id}|${act.activity}|${act.slot}|${act.day}` : "";
+  const entry = document.getElementById("entry-pier-activity");
+  if (entry) {
+    entry.textContent = act ? `Анна сейчас: ${pierActivityLabel(act.activity)}` : "";
+    entry.hidden = !act;
+  }
+  document.querySelectorAll("[data-activity-for]").forEach((node) => {
+    const mine = act && String(act.character_id) === String(node.dataset.activityFor);
+    node.textContent = mine ? pierActivityLabel(act.activity) : "";
+    node.hidden = !mine;
+  });
+  const chatCap = document.getElementById("chat-activity");
+  if (chatCap) {
+    const mine = pierActivityForCharacter(S.chatNpcId);
+    chatCap.textContent = mine ? pierActivityLabel(mine.activity) : "";
+    chatCap.hidden = !mine;
+  }
+  if (key !== lastPierActivityKey) {
+    let lensChanged = false;
+    for (const frame of lensState.stack || []) {
+      const ctx = frame && frame.activityContext;
+      if (!ctx) continue;
+      const now = act && String(act.character_id) === String(ctx.character_id) ? act : null;
+      const nowKey = now ? `${now.activity}|${now.slot}` : "";
+      if (nowKey !== `${ctx.activity}|${ctx.slot}` && !frame.activityStale) {
+        frame.activityStale = true;
+        lensChanged = true;
+      }
+    }
+    lastPierActivityKey = key;
+    if (lensChanged && lensState.open) renderLens();
+  }
+}
+
 function syncWorld3d() {
   const session = world3d;
   const runtime = session?.runtime;
@@ -428,11 +498,16 @@ function syncWorld3d() {
   const cache = world3dObjectCache();
   const feed = Array.isArray(S.feed) ? S.feed : [];
   world3dInvalidateFromEvents(cache, feed);
+  const acceptedWeather = weatherForDay(S.weather, S.world);
   runtime.setSnapshot({
     world: S.world, locations: S.mapLocations, self: S.character,
     ownTasks: S.character?.is_owner ? latestTaskSnapshot : null,
     objects: cache.byLocation, events: feed, creatures: worldCreatures(),
+    weather: acceptedWeather,
+    pierActivity: pierActivityOf(acceptedWeather, S.world),
+    timePhase: mapTimePhase(S.world && S.world.game_timestamp),
   });
+  patchPierActivitySurfaces();
   fetchWorld3dObjects(session, cache);
 }
 
@@ -3822,6 +3897,15 @@ function renderLens() {
     }
   }
   if (frame) {
+    // #490 D3: current work shown separately from the saved observation.
+    if (frame.activityContext) {
+      kids.push(el("p", { class: "m3-lens-activity", role: "status" },
+        `Сейчас: ${pierActivityLabel(frame.activityContext.activity)}`));
+      if (frame.activityStale) {
+        kids.push(el("p", { class: "m3-lens-stale m3-lens-activity-stale", role: "status" },
+          "Контекст изменился с момента снимка."));
+      }
+    }
     const dto = frame.dto;
     const ready = dto?.status === "ready" && dto.asset?.url;
     if (ready) {
@@ -3872,6 +3956,16 @@ function startLensObservation(target, label, area, view,
   if (parent) body.parent_observation_id = parent.dto.id;
   else if (assetId != null) body.source_asset_id = assetId;
   const frame = { body, label, mark, lesson: lesson === true };
+  // #490 D3: capture the target's CURRENT pier work separately from the
+  // saved observation; a later change marks the frame stale in place
+  // (patchPierActivitySurfaces) without regenerating or rewriting it.
+  const actCtx = pierActivityForCharacter(target && target.id);
+  if (actCtx) {
+    frame.activityContext = {
+      character_id: actCtx.character_id, activity: actCtx.activity,
+      slot: actCtx.slot, day: actCtx.day,
+    };
+  }
   const url = image?.currentSrc || image?.src;
   if (url && image.naturalWidth && image.naturalHeight) {
     const { kind, x, y, w, h } = previewArea;
@@ -4108,7 +4202,7 @@ function deferMmoWeather(chrome, active) {
     try {
       const weather = await api("/weather", { weatherBootstrap: read });
       if (!weather || !mmoWeatherCurrent(read) || S.weather != null) return;
-      S.weather = weather;
+      S.weather = weatherForDay(weather, S.world);
       updateMmoText("weather", weatherLabel());
       updateMmoText("shell-weather-mirror", inventoryWeatherText());
     } catch { /* Leave weather honestly unavailable; no repeated reads on re-render. */ }
@@ -4639,7 +4733,7 @@ async function viewWorld() {
     // already-newer snapshot; it still renders (with the newer shared world).
     if (!S.world || S.world.game_timestamp <= world.game_timestamp) {
       S.world = world;
-      S.weather = weather;
+      S.weather = weatherForDay(weather, world);
     }
     presenceReconcile();  // #399 PR4 A4: ON→OFF cutover stops presence here
     commonTimeColdEntry();
@@ -6486,6 +6580,12 @@ function entryActivitiesPanel(locs, tasksData, offers, ch) {
       `Дальше: ${next.label} · ${dayTime(next.at_game_ts)}`));
   }
 
+  // #490 D3: pier activity line — patched in place on snapshot change.
+  const pierAct = pierActivityOf(S.weather, S.world);
+  rows.push(el("p", { class: "m3-entry-activity", id: "entry-pier-activity",
+    hidden: !pierAct },
+    pierAct ? `Анна сейчас: ${pierActivityLabel(pierAct.activity)}` : ""));
+
   // Exila: absent/busy/away keeps the alternatives below; the map stays free.
   const exila = exilaCreature();
   if (!exila || exila.state === "boat_away") {
@@ -8156,6 +8256,7 @@ async function viewLocation(locId) {
   // same-context load must not republish its world/weather over an
   // already-newer snapshot; the screen still renders (with the newer
   // shared world).
+  weather = weatherForDay(weather, world);
   if (!S.world || S.world.game_timestamp <= world.game_timestamp) {
     S.world = world;
     S.weather = weather;
@@ -8198,6 +8299,15 @@ async function viewLocation(locId) {
 function placeDialogueNpcs(locId, occupants) {
   if (locId !== S.character.location_id) return [];
   return occupants.filter((o) => "npc" === o.kind);
+}
+
+/* #490 D3: activity span for a roster occupant — patched in place by
+   patchPierActivitySurfaces on snapshot change (data-activity-for). */
+function placeActivitySpan(o) {
+  const act = o ? pierActivityForCharacter(o.id) : null;
+  return el("span", { class: "muted place-activity",
+    "data-activity-for": String(o && o.id), hidden: !act },
+    act ? pierActivityLabel(act.activity) : "");
 }
 
 /* #478 PR-7b: player-card actions for a co-located OTHER player — local
@@ -8415,6 +8525,7 @@ function renderPlace(locId, place, locs, tasksData) {
     ...(npcs.length
       ? npcs.map((o) => el("div", { class: "place-nearby-row" },
           el("span", {}, o.name || "Без имени"),
+          placeActivitySpan(o),
           dialogueNpcs.includes(o)
             ? el("button", { class: "place-cta", type: "button",
               // #313: the visible «Поговорить» is ambiguous in the AT
@@ -8543,6 +8654,7 @@ function renderPlace(locId, place, locs, tasksData) {
             ...occupants.map((o) => el("div", { class: "place-roster-row" },
               el("span", {}, o.name || `#${o.id}`),
               el("span", { class: "muted" }, o.kind || ""),
+              placeActivitySpan(o),
               placePlayerActions(o, locId))))
         : el("p", { class: "muted" }, "Сейчас здесь никого нет."),
       ...placeExilaRosterRow(locId),
@@ -9030,11 +9142,18 @@ async function refreshSnapshot(flight, guardedRead) {
     if (!guardedRead() || !world || !S.character) return;
     const locs = await api("/locations", readOpts);
     if (!guardedRead()) return;  // #311: stale flight
-    if (previousDay !== world.day) {
+    // #490 D4: refetch on day rollover AND retry while current-day weather
+    // is missing/mismatched; a failed rollover clears yesterday's weather
+    // (never keeps yesterday's rain), the next tick retries the read.
+    const weatherStale = !S.weather
+      || (S.weather.enabled && S.weather.day !== world.day);
+    if (previousDay !== world.day || weatherStale) {
       try {
         const weather = await api("/weather", readOpts);
-        if (guardedRead()) S.weather = weather;
-      } catch { /* keep last readable weather */ }
+        if (guardedRead()) S.weather = weatherForDay(weather, world);
+      } catch {
+        if (guardedRead() && previousDay !== world.day) S.weather = null;
+      }
       if (!guardedRead()) return;
       updateMmoText("weather", weatherLabel());
       const weatherEl = document.getElementById("world-weather-mirror");
@@ -11441,6 +11560,12 @@ function chatPaintPresence(rt, state) {
   if (chatRuntime !== rt) return;  // a superseded render owns the DOM now
   const cap = document.getElementById("chat-presence");
   if (cap) cap.textContent = chatPresenceCaption(state);
+  const actCap = document.getElementById("chat-activity");
+  if (actCap) {
+    const mine = pierActivityForCharacter(rt.npcId);
+    actCap.textContent = mine ? pierActivityLabel(mine.activity) : "";
+    actCap.hidden = !mine;
+  }
   const btn = document.getElementById("chat-send");
   if (btn) btn.disabled = chatPresenceDisablesSend(state);
 }
@@ -12161,6 +12286,12 @@ function renderChat(session, locName) {
         // chatPaintPresence; the composer is never rebuilt for it.
         el("div", { id: "chat-presence", class: "muted" },
           chatPresenceCaption(rt.presence)),
+        // #490 D3: activity caption for the dialogue target — patched in
+        // place by chatPaintPresence/poll, composer never rebuilt.
+        el("div", { id: "chat-activity", class: "muted chat-activity",
+          hidden: !pierActivityForCharacter(S.chatNpcId) },
+          pierActivityForCharacter(S.chatNpcId)
+            ? pierActivityLabel(pierActivityForCharacter(S.chatNpcId).activity) : ""),
         // #302/#305: back to the Place the dialogue was opened from —
         // keyed off the dialogue origin captured by the «Поговорить»
         // handler (gameUiContext.chatSourceLocationId), NOT the generic

@@ -157,10 +157,35 @@ export function paintTexture(doc, kind = "plaster", size = 64) {
   if (!ctx || typeof ctx.fillRect !== "function") return null;
   const base = {
     plaster: "#e6d8b8", wood: "#6b4a32", stone: "#8d8f86",
-    ink: "#141b21", gold: "#ffc972", clay: "#9a6442",
+    ink: "#141b21", gold: "#ffc972", clay: "#9a6442", dock: "#d4aa70",
   }[kind] || "#e6d8b8";
   ctx.fillStyle = base;
   ctx.fillRect(0, 0, px, px);
+  // #490 D1: pier deck planks — deterministic transverse seams + grain.
+  if (kind === "dock") {
+    const planks = 6;
+    ctx.globalAlpha = 0.55;
+    ctx.strokeStyle = "#6b4a32";
+    ctx.lineWidth = Math.max(1, px / 64);
+    for (let i = 1; i < planks; i++) {
+      const y = (px * i) / planks;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(px, y);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 0.18;
+    const grain = seededRandom(490);
+    for (let i = 0; i < 14; i++) {
+      const y = grain() * px;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(px, y + (grain() - 0.5) * 4);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    return canvas;
+  }
   const rng = seededRandom(`${kind}:${px}`.split("").reduce((n, c) => n * 31 + c.charCodeAt(0), 7));
   ctx.strokeStyle = kind === "plaster" || kind === "stone" ? "#141b21" : "#e6d8b8";
   ctx.globalAlpha = 0.22;
@@ -193,6 +218,7 @@ export function createMaterialPalette(T, { document: doc = null } = {}) {
   const make = (color, extra = {}) => new T.MeshStandardMaterial({ color, ...extra });
   const plasterMap = texture("plaster");
   const woodMap = texture("wood");
+  const dockMap = texture("dock");
   const lit = (color, extra = {}) => make(color, { emissive: color, emissiveIntensity: 0.16, ...extra });
   const materials = {
     ground: make(PALETTE.leafDark),
@@ -202,7 +228,11 @@ export function createMaterialPalette(T, { document: doc = null } = {}) {
     wood: make(PALETTE.wood, woodMap ? { map: woodMap } : {}),
     woodDark: make(PALETTE.woodDark),
     piling: lit(PALETTE.piling),
-    dock: lit(PALETTE.dock),
+    dock: lit(PALETTE.dock, dockMap ? { map: dockMap } : {}),
+    // #490 D1: warm emissive windows + pier lantern (intensity driven by
+    // the accepted snapshot phase in the renderer).
+    window: make(0xffd9a0, { emissive: 0xffb45e, emissiveIntensity: 0.25 }),
+    lantern: make(0xffe2b0, { emissive: 0xffc06a, emissiveIntensity: 0.4 }),
     stone: make(PALETTE.stone),
     leaf: make(PALETTE.leaf),
     leafDark: make(PALETTE.leafDark),
@@ -215,7 +245,7 @@ export function createMaterialPalette(T, { document: doc = null } = {}) {
     crate: lit(0xb98752),
     object: lit(0xc0ad98),
   };
-  const textures = [plasterMap, woodMap].filter(Boolean);
+  const textures = [plasterMap, woodMap, dockMap].filter(Boolean);
   return {
     materials,
     textures,
