@@ -294,18 +294,24 @@ def test_contract_set_snapshot_pick_camera_resize(chromium):
     fresh = page.js(f"{PICK}({point[0]}, {point[1]})")
     assert fresh["point"][0] != 9999 and fresh["viewportBounds"]["width"] > 0
 
-    # worldVersion increments once per applied snapshot (setSnapshot + adapter).
-    version0 = fresh["worldVersion"]
-    snapshot = page.js("""(() => ({
-      world: window.__api['GET /world'].body,
-      locations: window.__api['GET /locations'].body,
-      self: window.__api['GET /characters/1'].body,
-    }))()""")
-    page.js(f"{DEBUG}.setSnapshot({json.dumps(snapshot)})")
-    assert page.js(f"{PICK}({point[0]}, {point[1]})")["worldVersion"] == version0 + 1
-    page.js(f"{DEBUG}.applySnapshot({json.dumps(snapshot['world'])}, "
-            f"{json.dumps(snapshot['locations'])}, {json.dumps(snapshot['self'])}, null)")
-    assert page.js(f"{PICK}({point[0]}, {point[1]})")["worldVersion"] == version0 + 2
+    # Sample both synchronous operations in one JS turn so background world
+    # polls and pending object fetches cannot contribute to their deltas.
+    version0, after_set, after_apply = page.js(f"""(() => {{
+      const runtime = {DEBUG};
+      const snapshot = {{
+        world: window.__api['GET /world'].body,
+        locations: window.__api['GET /locations'].body,
+        self: window.__api['GET /characters/1'].body,
+      }};
+      const version = () => runtime.pick({point[0]}, {point[1]}).worldVersion;
+      const before = version();
+      runtime.setSnapshot(snapshot);
+      const afterSet = version();
+      runtime.applySnapshot(snapshot.world, snapshot.locations, snapshot.self, null);
+      return [before, afterSet, version()];
+    }})()""")
+    assert after_set == version0 + 1
+    assert after_apply == version0 + 2
     _frames(page, 1)
 
     # Null cases: nonfinite, outside viewport, HUD-intercepted, suspended,
@@ -757,34 +763,44 @@ def test_hidden_time_never_replays_or_duplicates(chromium):
     hidden_frame = page.js(f"{DEBUG}.frameCount")
     page.js("new Promise(r => setTimeout(r, 1100))", await_promise=True)
     assert page.js(f"{DEBUG}.frameCount") == hidden_frame, "no frames while hidden"
-    # Resume and capture on the first resumed frame (queued behind the scene's
-    # render in the same frame) so the pose reflects the re-anchored snapshot.
-    resumed = page.js(f"""new Promise(resolve => {{
-      delete document.hidden;
-      document.dispatchEvent(new Event('visibilitychange'));
-      requestAnimationFrame(() => {{
-        const h = {hero};
-        resolve({{ x: h.x, z: h.z }});
+    # Render the first resumed frame at the visibility boundary, not after
+    # an arbitrary visible delay on a busy runner. Apply and read the later
+    # snapshot in that same callback: a poll can still publish time 1500,
+    # but not in between applying 1560 and measuring its effect.
+    resumed, progressed = page.js(f"""new Promise(resolve => {{
+      const runtime = {DEBUG};
+      const pose = () => {{
+        const {{ x, z }} = {hero};
+        return {{ x, z, frame: runtime.frameCount }};
+      }};
+      const requestFrame = window.requestAnimationFrame;
+      const resumeAt = performance.now();
+      window.requestAnimationFrame = render => requestFrame(() => {{
+        render(resumeAt);
+        const resumed = pose();
+        runtime.setSnapshot({{
+          world: {{ ...window.__api['GET /world'].body, game_timestamp: 1560 }},
+          locations: window.__api['GET /locations'].body,
+          self: window.__api['GET /characters/1'].body,
+          ownTasks: window.__api['GET /characters/1/tasks'].body,
+        }});
+        resolve([resumed, pose()]);
       }});
+      try {{
+        delete document.hidden;
+        document.dispatchEvent(new Event('visibilitychange'));
+      }} finally {{
+        window.requestAnimationFrame = requestFrame;
+      }}
     }})""", await_promise=True)
+    assert resumed["frame"] == hidden_frame + 1, "sample the first resumed scene frame"
     jump = math.hypot(resumed["x"] - before_hidden["x"], resumed["z"] - before_hidden["z"])
     assert len(page.js(ACTIONS)) == 1, "no duplicate MOVE"
-    # Genuine server progress is accepted: a newer snapshot timestamp advances.
-    snapshot = page.js("""(() => ({
-      world: { ...window.__api['GET /world'].body, game_timestamp: 1560 },
-      locations: window.__api['GET /locations'].body,
-      self: window.__api['GET /characters/1'].body,
-      ownTasks: window.__api['GET /characters/1/tasks'].body,
-    }))()""")
-    page.js(f"{DEBUG}.setSnapshot({json.dumps(snapshot)})")
-    _frames(page, 2)
-    progressed = page.js(f"(() => {{ const h = {hero}; return {{ x: h.x, z: h.z }}; }})()")
     advance = math.hypot(progressed["x"] - resumed["x"], progressed["z"] - resumed["z"])
-    assert advance > 0.5, "genuine snapshot progress must move the hero"
-    # Re-anchoring allows at most the post-resume visible elapsed; replaying
-    # the 1.1 s hidden wall time (110 game-min > the remaining 80-min path)
-    # would overshoot past the 1560 progress by far more than this advance.
+    # Replaying 1.1 s of hidden time (110 game-min) would finish the path
+    # before the 1560 update and make the hidden jump exceed this advance.
     assert jump < advance, ("hidden wall time must not be replayed as motion", jump, advance)
+    assert advance > 0.5, "genuine snapshot progress must move the hero"
     _no_script_errors(page)
 
 

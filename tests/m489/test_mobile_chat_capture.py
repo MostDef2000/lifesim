@@ -72,15 +72,24 @@ MEASURE = r"""(() => {
   const vw = innerWidth, vh = innerHeight;
   const input = rect('#chat-msg-input');
   const send = rect('#chat-send');
-  const hit = (r) => {
-    if (!r) return null;
-    const n = document.elementFromPoint(r.x + r.w / 2, r.y + r.h / 2);
+  const center = r => r ? [r.x + r.w / 2, r.y + r.h / 2] : null;
+  const hitAt = point => point ? document.elementFromPoint(...point) : null;
+  const hit = (n) => {
     if (!n) return null;
     return {tag: n.tagName, id: n.id, cls: (n.className || '').toString().slice(0, 60)};
   };
+  const inputCenter = center(input);
+  const inputHit = hitAt(inputCenter);
+  const summary = document.querySelector('#return-summary');
+  const bounds = summary?.getBoundingClientRect();
   return {
     vw, vh, hash: location.hash,
     summary: rect('#return-summary'),
+    summaryCoversInput: !!inputCenter && input.w > 0 && input.h > 0
+      && !!summary?.checkVisibility({opacityProperty: true, visibilityProperty: true})
+      && inputCenter[0] >= bounds.left && inputCenter[0] < bounds.right
+      && inputCenter[1] >= bounds.top && inputCenter[1] < bounds.bottom,
+    summaryHitsInput: !!inputHit && !!summary?.contains(inputHit),
     worldPill: rect('.world-pill'),
     worldPillVisible: visible('.world-pill'),
     worldPillLinks: document.querySelectorAll('.world-pill a').length,
@@ -93,8 +102,8 @@ MEASURE = r"""(() => {
       && input.x >= 0 && input.right <= vw,
     sendInViewport: !!send && send.h > 0 && send.top >= 0 && send.bottom <= vh
       && send.x >= 0 && send.right <= vw,
-    hitInput: hit(input),
-    hitSend: hit(send),
+    hitInput: hit(inputHit),
+    hitSend: hit(hitAt(center(send))),
     closeBtn: rect('.return-close'),
     kmiru: (() => {
       const a = [...document.querySelectorAll('#return-summary a')]
@@ -122,7 +131,7 @@ def test_mobile_chat_composer_reachable_and_summary_is_dismissible(tmp_path):
         page.wait_js(
             "document.readyState === 'complete' && !!document.querySelector('.world-shell')",
             timeout=20)
-        _wait(page, 1000)
+        page.wait_js("!!document.querySelector('#return-summary')?.checkVisibility()")
 
         # ---- world: the return-summary overlay clears the two-row nav pill ----
         world = page.js(MEASURE)
@@ -139,15 +148,17 @@ def test_mobile_chat_composer_reachable_and_summary_is_dismissible(tmp_path):
 
         # ---- chat with the summary still present ----
         page.js("location.hash = '#/chat'")
-        page.wait_js("!!document.querySelector('.chat-shell')", timeout=12)
-        _wait(page, 800)
+        # Wait on geometry, not the hit result: a stacking regression must
+        # fail the assertion even when the visible card overlaps the composer.
+        page.wait_js(f"({MEASURE}).summaryCoversInput", timeout=12)
         chat_sum = page.js(MEASURE)
         assert chat_sum["summary"] is not None, "summary persists across screens until dismissed"
         # composer is laid out; the dismissible overlay is on top while open
         assert chat_sum["input"] is not None and chat_sum["send"] is not None, chat_sum
         assert chat_sum["input"]["h"] > 0 and chat_sum["send"]["h"] > 0, chat_sum
-        assert chat_sum["hitInput"]["tag"] != "INPUT", (
-            "with the overlay open the card is top-most (by design z8 > z3)", chat_sum)
+        assert chat_sum["summaryCoversInput"], chat_sum
+        assert chat_sum["summaryHitsInput"], (
+            "with the overlay open the card is top-most at the composer center", chat_sum)
         # the card's close control is reachable from the chat screen
         assert chat_sum["closeBtn"]["top"] >= 0, chat_sum
         assert chat_sum["closeBtn"]["bottom"] <= chat_sum["vh"], chat_sum
