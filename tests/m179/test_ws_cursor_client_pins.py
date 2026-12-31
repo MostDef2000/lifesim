@@ -20,6 +20,7 @@ APP_JS = os.path.join(ROOT, "backend/app/web/app.js")
 WS_PY = os.path.join(ROOT, "backend/app/api/ws.py")
 
 JS = ""
+MOD = ""
 WS_PY_TEXT = ""
 
 HELPER_DEF = (
@@ -53,10 +54,17 @@ CONTROL_CHANGED_GATE_BLOCK = (
 )
 
 
+SESSION_JS = os.path.join(ROOT, "backend/app/web/session-controller.js")
+
+
 def setup_module(module):
-    global JS, WS_PY_TEXT
+    global JS, MOD, WS_PY_TEXT
     with open(APP_JS, "r", encoding="utf-8") as f:
         JS = f.read()
+    # R4 (#502): the WS transport moved to session-controller.js; moved
+    # literals are re-anchored there with identical counts/order.
+    with open(SESSION_JS, "r", encoding="utf-8") as f:
+        MOD = f.read()
     with open(WS_PY, "r", encoding="utf-8") as f:
         WS_PY_TEXT = f.read()
 
@@ -64,19 +72,20 @@ def setup_module(module):
 # ---------- the handshake helper ----------
 
 def test_send_ws_cursor_helper_pins():
+    # R4 (#502): sendWsCursor/connectWs moved to session-controller.js.
     # single definition, with the #179 rationale comment attached
-    assert JS.count("function sendWsCursor()") == 1
-    assert JS.count(HELPER_DEF) == 1
+    assert MOD.count("function sendWsCursor()") == 1
+    assert MOD.count(HELPER_DEF) == 1
     # the whole handshake is this one declared frame
-    assert JS.count('{ type: "cursor", id: S.cursor }') == 1
+    assert MOD.count('{ type: "cursor", id: S.cursor }') == 1
     # helper sits before its callers (immediately before connectWs)
-    helper = JS.index("function sendWsCursor() {")
-    connect_ws = JS.index("function connectWs() {")
+    helper = MOD.index("function sendWsCursor() {")
+    connect_ws = MOD.index("function connectWs() {")
     assert helper < connect_ws
     # guard shape: armed only after the first REST fetch, once per connection,
     # and only while the socket is actually open
-    assert JS.count("if (!S.feedFetched || S.wsCursorSent) return;") == 1
-    assert JS.count("if (!S.ws || S.ws.readyState !== 1) return;") == 1
+    assert MOD.count("if (!S.feedFetched || S.wsCursorSent) return;") == 1
+    assert MOD.count("if (!S.ws || S.ws.readyState !== 1) return;") == 1
 
 
 # ---------- exactly three call sites ----------
@@ -84,21 +93,21 @@ def test_send_ws_cursor_helper_pins():
 def test_handshake_call_sites():
     # one in ws.onopen, one at the end of the pollEventsFeed success path,
     # one in the #258 hello handler (fresh boot declares the tail-100 window)
-    assert JS.count("sendWsCursor();") == 3
-    assert JS.count(ONOPEN_LINE) == 1
+    assert MOD.count("sendWsCursor();") == 3
+    assert MOD.count(ONOPEN_LINE) == 1
     # the pollEventsFeed tail runs on EVERY successful fetch completion:
     # it sits after the #177 boot capture, at the end of the function body
     # (before connectWs), and the two statements are adjacent
-    poll_def = JS.index("async function pollEventsFeed() {")
-    capture = JS.index("if (S.bootCursor === Infinity) {")
-    feed_fetched = JS.index("S.feedFetched = true;")
-    connect_ws = JS.index("function connectWs() {")
+    poll_def = MOD.index("async function pollEventsFeed() {")
+    capture = MOD.index("if (S.bootCursor === Infinity) {")
+    feed_fetched = MOD.index("S.feedFetched = true;")
+    connect_ws = MOD.index("function connectWs() {")
     assert poll_def < capture < feed_fetched < connect_ws
     # #258: the hello handler also sets feedFetched (a second init source),
-    # so the whole-file census is 2 — but the pollEventsFeed adjacency
+    # so the module census is 2 — but the pollEventsFeed adjacency
     # (feedFetched immediately followed by sendWsCursor) stays unique.
-    assert JS.count("S.feedFetched = true;") == 2
-    assert JS.count("S.feedFetched = true;\n  sendWsCursor();") == 1
+    assert MOD.count("S.feedFetched = true;") == 2
+    assert MOD.count("S.feedFetched = true;\n  sendWsCursor();") == 1
 
 
 # ---------- state + once-per-connection re-arm ----------
@@ -115,31 +124,31 @@ def test_ws_cursor_state_and_rearm_pins():
     #   (b) ws.onclose — regular remote closes / reconnect churn;
     #   (c) #258 hello-deadline retire — a hello-less socket is detached
     #       (onclose nulled) before close, so the flag re-arms there too.
-    assert JS.count("S.wsCursorSent = false;") == 3
+    assert MOD.count("S.wsCursorSent = false;") == 3
     # (a) the controller teardown: inside the `if (S.ws)` branch, strictly
     # BETWEEN the #161 detach line and the close call (detach order itself
     # untouched). #311: stopFeed() was renamed worldFeedTeardown() (the
     # session-owned feed controller) — the WS-detach branch body is
     # byte-identical to the old stopFeed body.
-    sf_start = JS.index("function worldFeedTeardown() {")  # #311: was "function stopFeed() {"
-    sf_branch = JS.index("if (S.ws) {", sf_start)
-    sf_end = JS.index("\n  }\n", sf_branch)
-    stopfeed_body = JS[sf_branch:sf_end]
+    sf_start = MOD.index("function worldFeedTeardown() {")  # #311: was "function stopFeed() {"
+    sf_branch = MOD.index("if (S.ws) {", sf_start)
+    sf_end = MOD.index("\n  }\n", sf_branch)
+    stopfeed_body = MOD[sf_branch:sf_end]
     assert "S.wsCursorSent = false;" in stopfeed_body
-    detach = JS.index("w.onclose = null;", sf_branch)
-    rearm_sf = JS.index("S.wsCursorSent = false;", sf_branch)
-    close_call = JS.index("w.close()", sf_branch)
+    detach = MOD.index("w.onclose = null;", sf_branch)
+    rearm_sf = MOD.index("S.wsCursorSent = false;", sf_branch)
+    close_call = MOD.index("w.close()", sf_branch)
     assert detach < rearm_sf < close_call
     # (b) onclose: inside the onclose body (m175 slices this block for the
     # banner negatives — the added line touches none of those literals)...
-    oc_start = JS.index("ws.onclose = () => {")
-    oc_end = JS.index("\n  };", oc_start)
-    assert "S.wsCursorSent = false;" in JS[oc_start:oc_end]
+    oc_start = MOD.index("ws.onclose = () => {")
+    oc_end = MOD.index("\n  };", oc_start)
+    assert "S.wsCursorSent = false;" in MOD[oc_start:oc_end]
     # ...and precedes the reconnect scheduling inside onclose
     # (#311: the raw setTimeout(connectWs, ...) became the tracked,
     # token+navGen-checked armReconnect(delay) — same scheduling position).
-    rearm_oc = JS.index("S.wsCursorSent = false;", oc_start)
-    assert rearm_oc < JS.index("armReconnect(", oc_start)  # #311: was "setTimeout(connectWs"
+    rearm_oc = MOD.index("S.wsCursorSent = false;", oc_start)
+    assert rearm_oc < MOD.index("armReconnect(", oc_start)  # #311: was "setTimeout(connectWs"
 
 
 # ---------- server-side #179 pins (backend/app/api/ws.py) ----------
@@ -160,11 +169,18 @@ def test_178_defense_in_depth_literals_unchanged():
     # S.bootCursor = data.cursor; #262 splits the old own-arrival gate site
     # into liveOwnArrival + the own-actor completion clause; #311 adds the
     # worldFeedHasLive gate read + the teardown reset)
-    assert JS.count("bootCursor") == 10
-    assert JS.count("S.bootCursor") == 9
+    # #502: the census splits across app.js (init field + live-gate reads)
+    # and session-controller.js (transport writes/reads); exact per-file
+    # counts, same totals (10 / 9) as before the split.
+    assert JS.count("bootCursor") == 5
+    assert MOD.count("bootCursor") == 5
+    assert JS.count("bootCursor") + MOD.count("bootCursor") == 10
+    assert JS.count("S.bootCursor") == 4
+    assert MOD.count("S.bootCursor") == 5
+    assert JS.count("S.bootCursor") + MOD.count("S.bootCursor") == 9
     assert JS.count("bootCursor: Infinity") == 1
     # the CONTROL_CHANGED liveness gate keeps its exact bytes inside the
-    # #262 combined gate (m176 owns it)
+    # #262 combined gate (m176 owns it; the app-level gate stays in app.js)
     assert JS.count(CONTROL_CHANGED_GATE_BLOCK) == 1
     assert JS.count('e.event_type === "CONTROL_CHANGED"') == 1
     assert JS.count('location.hash === "#/world"') == 1

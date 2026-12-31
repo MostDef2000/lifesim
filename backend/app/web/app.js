@@ -5,6 +5,7 @@
 /* R2 (#500): entry -> session; entry -> views -> scene;
    entry/views/scene -> shared DOM helpers; helpers import nothing. */
 import { el } from "./dom.js";
+import { createSessionController } from "./session-controller.js";
 
 const app = document.getElementById("app");
 const toastEl = document.getElementById("toast");
@@ -19,7 +20,7 @@ const S = { user: null, character: null, world: null, ws: null, wsTries: 0,
   mapReducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
   mapFocusLocationId: null, mapLocations: [], travel: null, scene: null, sceneAct: null,
   sceneActDraft: null, pollBusy: false, invSellPrice: {},  // #256: typed sell price survives row re-renders
-  wsCursorSent: false, feedFetched: false,  // #179: WS cursor handshake state (see sendWsCursor)
+  wsCursorSent: false, feedFetched: false,  // #179: WS cursor handshake state (owned by session-controller.js)
   // #258: page-lifetime feed-init state — "pending" until the WS hello
   // (snapshot tail) or a completed REST events fill defines the start
   // position; NEVER reset by navigation/reconnect. helloDeadline holds the
@@ -596,6 +597,26 @@ function resetGameUiContext() {
   clearCanonicalPortrait();
   mmoWeatherRead = null;
   S.weather = null;
+  // #502 D6: identity replacement clears the previous world's private data —
+  // the world snapshot, the location catalog, the sell drafts and the shop
+  // confirmation (delete: the m173 pin counts the three S.shopConfirm
+  // assignments; an absent field compares != null as false everywhere).
+  S.world = null;
+  S.mapLocations = [];
+  S.mapFocusLocationId = null;
+  S.invSellPrice = {};
+  delete S.shopConfirm;
+  // #502 D6: private chat/offer caches and stale DOM refs die with the
+  // session (a new hero never inherits the previous dialogue's data).
+  S.chatNpcs = [];
+  S.chatNpcNames = {};
+  chatOffers = [];
+  invCache.items = [];
+  invCache.listed = {};
+  localChatDom.log = null;
+  localChatDom.status = null;
+  localChatDom.input = null;
+  localChatDom.sendBtn = null;
   // #308: session teardown drops the raster tile layer, every decoded object
   // URL and every in-flight tile request with the rest of the session state.
   disposeTerrain();
@@ -1042,6 +1063,26 @@ function hideConnBanner() {
   refreshMmoConnection();
 }
 
+/* Local JSON parse helper (the transport has its own copy in the session
+   module; this one serves the entry's command-receipt reads). */
+function parseJsonOrNull(raw) {
+  try { return JSON.parse(raw); } catch (e) { return null; }
+}
+
+/* #502 D6: ONE centralized fail-closed session teardown for every 401
+   (global api() and the multipart upload path). Nulls the hero, marks the
+   session probed-dead (#311: the reroute's boot probe must not resurrect
+   the user from a stale /auth/me 200), drops the previous world and runs
+   the destructive session reset. Durable command receipts live in the
+   world/user/hero-keyed localStorage namespace and are NOT touched here. */
+function sessionFailClosed() {
+  S.user = null;
+  S.character = null;  // #502 D6: the dead session's hero must not linger
+  S.authProbed = true;
+  S.world = null;  // the cached world belonged to the dead session
+  resetGameUiContext();  // #302: the dead session's UI state must not leak
+}
+
 async function api(path, opts = {}) {
   const { command, ...request } = opts;
   if (command) return sendCommand(command, path, request);
@@ -1098,10 +1139,7 @@ async function api(path, opts = {}) {
     const stale = (bootstrapFlight && (S.user !== bootstrapFlight.user
       || !S.character || S.character.id !== bootstrapFlight.charId
       || worldGet !== bootstrapFlight))
-      || (feedPollFlight && (S.user !== feedPollFlight.userRef
-        || !S.character || S.character.id !== feedPollFlight.charId
-        || worldFeedPollFlight !== feedPollFlight
-        || worldFeedNavGen !== feedPollFlight.navGen))
+      || (feedPollFlight && !(sessionController && sessionController.isCurrent(feedPollFlight)))
       || (taskPollFlight && (taskPollFlight.gen !== taskSessionGeneration
         || S.user !== taskPollFlight.userRef
         || !S.character || S.character.id !== taskPollFlight.charId))
@@ -1110,13 +1148,10 @@ async function api(path, opts = {}) {
       || (lensFlight && !lensFlightCurrent(lensFlight))
       || (commonTimeFlight && !commonTimeCurrent(commonTimeFlight));
     if (!stale) {
-      S.user = null;
-      // #311: fail-closed — a 401 just proved this session dead, so mark it
-      // probed: the deauth reroute's boot probe must not re-fetch /auth/me
-      // and resurrect the user from a stale-200 (a dead session stays dead).
-      S.authProbed = true;
-      S.world = null;  // the cached world belonged to the dead session
-      resetGameUiContext();  // #302: the dead session's UI state must not leak
+      // #502 D6: the ONE centralized fail-closed teardown (also used by the
+      // upload 401) — nulls the hero, marks the session probed, drops the
+      // previous world and tears the session UI down.
+      sessionFailClosed();
       if (path !== "/auth/me") route();
     }
     throw new Error("unauthorized");
@@ -1195,6 +1230,13 @@ function captureMapOrigin(placeMatch) {
 
 async function route() {
   navEpoch++;  // #302: every dispatch invalidates in-flight view loads
+  // #502 D5/D9: view departure is SYNCHRONOUS, before the async mount below.
+  // The local-chat channel stops its interval and invalidates in-flight reads
+  // (pure navigation keeps the draft; movement/reset clear it separately); a
+  // dangling dialogue typing timer stops with its view. The feed transport is
+  // retained (worldFeedController.onRoute() only detaches the view listener).
+  localChatClose();
+  stopChatTypingTimer();
   // #482 PR-7a review: diary route owns its mobile chrome state (cleared
   // here, applied only when the diary dispatch actually runs below).
   document.body?.classList?.remove("world3d-diary-active");
@@ -2814,7 +2856,7 @@ async function uploadReference(file) {
   const res = await fetch("/visual/references", {
     method: "POST", credentials: "same-origin", body: fd });
   if (res.status === 401) {
-    S.user = null;
+    sessionFailClosed();  // #502 D6: the upload 401 rides the SAME teardown
     route();
     throw new Error("unauthorized");
   }
@@ -8805,25 +8847,13 @@ function feedRow(ev) {
       : null);
 }
 
-/* ---------- #311: the session-owned world feed controller ----------
-   One owner of the live event transport (WS + REST poll) across every
-   screen. The controller exclusively owns the S feed/transport state
-   (declared in S above); its session metadata lives in the module-local
-   bindings below (same convention as navEpoch/gameUiContext). Views never
-   stop/start the transport: they start() the controller (identity-
-   reconciled, idempotent) and attachView() a listener that receives
-   committed event batches. */
-
-// #311: module-local controller metadata.
-let worldFeedRunning = false;
-let worldFeedToken = null;  // { userRef, charId, generation } — user OBJECT identity
-let worldFeedGeneration = 0;
-let worldFeedNavGen = 0;  // advanced by onRoute(); stale-timer/flight checks
-let worldFeedListeners = new Set();
-let worldFeedViewDisposer = null;
-let worldFeedReconnectTimer = null;
-let worldFeedPollFlight = null;  // { controller, userRef, charId, navGen }
-let worldFeedInitialPollDone = false;
+/* ---------- #311/#502: the session-owned world feed controller adapters ----------
+   R4 (#502): the transport — WS connect/hello/reconnect, the 5s REST poll,
+   cursor, boot replay gate, dedupe, poll flight — now lives in the static
+   ES module session-controller.js beside dom.js. app.js keeps the view
+   listeners, the app-level callbacks (refreshSnapshot / onCommittedEvents /
+   liveness / reconnect), the worldFeedController binding and the callable
+   pollEvents() adapter, so every caller and vm harness keeps its surface. */
 
 // #311: the live-event gate shared by the quiet-indicator listeners —
 // bootstrap replay (id at or below the replay gate) never surfaces as a
@@ -8832,157 +8862,6 @@ let worldFeedInitialPollDone = false;
 function worldFeedHasLive(fresh) {
   return fresh.some((ev) => ev.id > S.bootCursor);
 }
-
-// #311: a poll flight may commit only while it is still the current one —
-// the controller running, the same session token, the same navigation
-// generation, and still the registered flight (a teardown aborts + clears).
-function worldFeedFlightCurrent(flight) {
-  return worldFeedRunning && worldFeedToken
-    && worldFeedPollFlight === flight
-    && worldFeedToken.userRef === flight.userRef
-    && worldFeedToken.charId === flight.charId
-    && flight.navGen === worldFeedNavGen;
-}
-
-// #311: publish a committed batch to the listeners. One bad listener must
-// never break the feed — exceptions are isolated per listener.
-function worldFeedPublishAll(fresh) {
-  for (const listener of [...worldFeedListeners]) {
-    try { listener(fresh); } catch (e) { /* isolated: the feed outlives it */ }
-  }
-}
-
-function worldFeedSubscribe(listener) {
-  if (!worldFeedRunning || typeof listener !== "function") return () => {};
-  worldFeedListeners.add(listener);
-  return () => { worldFeedListeners.delete(listener); };
-}
-
-function worldFeedDetachView() {
-  if (worldFeedViewDisposer) { worldFeedViewDisposer(); worldFeedViewDisposer = null; }
-}
-
-function worldFeedAttachView(listener) {
-  worldFeedDetachView();
-  worldFeedViewDisposer = worldFeedSubscribe(listener);
-}
-
-// #311: the tracked, token-checked reconnect timer (replaces the untracked
-// setTimeout in ws.onclose). The callback re-checks the session token, the
-// controller GENERATION, and the navigation generation — a timer armed
-// before a teardown/restart cycle or a navigation must never open a socket
-// for a newer context.
-function armReconnect(delay) {
-  if (worldFeedReconnectTimer) clearTimeout(worldFeedReconnectTimer);
-  const armedNavGen = worldFeedNavGen;
-  const armedGeneration = worldFeedGeneration;
-  worldFeedReconnectTimer = setTimeout(() => {
-    worldFeedReconnectTimer = null;
-    if (!worldFeedRunning || !worldFeedToken) return;  // session torn down
-    if (armedGeneration !== worldFeedGeneration) return;  // #311: a teardown/restart cycle invalidated this timer
-    if (armedNavGen !== worldFeedNavGen) return;  // stale navigation — onRoute re-arms
-    if (S.ws) return;  // a socket already exists
-    connectWs();
-  }, delay);
-}
-
-// #311: identity-reconciled, idempotent start — running for the same
-// identity is a no-op (no second WS, no second interval, no poll re-arm);
-// a different identity tears down destructively and starts fresh.
-function worldFeedStart() {
-  if (!S.user) return;
-  const userRef = S.user;
-  const charId = S.character ? S.character.id : null;
-  if (worldFeedRunning && worldFeedToken
-    && worldFeedToken.userRef === userRef
-    && worldFeedToken.charId === charId) return;
-  if (worldFeedRunning) worldFeedTeardown();
-  worldFeedRunning = true;
-  worldFeedGeneration += 1;
-  worldFeedToken = { userRef, charId, generation: worldFeedGeneration };
-  connectWs();
-  if (!S.pollTimer) S.pollTimer = setInterval(pollEvents, 5000);  // #161: never stack a second poll loop
-}
-
-// #311: the ONE-TIME session bootstrap poll — fired by the WORLD view only.
-// A place/chat cold entry starts the transport (WS + interval) but must not
-// add the poll's /world refresh on top of its own load (m269 S10: a place
-// cold boot keeps its single /world fetch). Once per session — navigation
-// never re-arms it; a teardown (logout/401/character switch) re-arms it for
-// the next session.
-function worldFeedInitialPoll() {
-  if (worldFeedInitialPollDone) return;
-  worldFeedInitialPollDone = true;
-  pollEvents();
-}
-
-// #311: destructive teardown — invalidate the token and every listener,
-// close the WS, cancel the reconnect + hello-deadline timers, abort the
-// in-flight poll, reset the stream + liveness state (logout / 401 /
-// character switch / resetGameUiContext all land here).
-function worldFeedTeardown() {
-  worldFeedRunning = false;
-  worldFeedToken = null;
-  worldFeedListeners.clear();
-  worldFeedDetachView();
-  if (worldFeedReconnectTimer) { clearTimeout(worldFeedReconnectTimer); worldFeedReconnectTimer = null; }
-  if (worldFeedPollFlight) {
-    if (worldFeedPollFlight.controller) {
-      worldFeedPollFlight.controller.abort();  // a deferred poll must resolve into nothing
-    }
-    worldFeedPollFlight = null;
-  }
-  if (S.pollTimer) { clearInterval(S.pollTimer); S.pollTimer = null; }
-  if (S.helloDeadline) { clearTimeout(S.helloDeadline); S.helloDeadline = null; }  // #258: a stopped feed's hello deadline must never fire
-  if (S.ws) {
-    const w = S.ws;
-    S.ws = null;
-    w.onclose = null; w.onmessage = null; w.onopen = null;  // #161: detach BEFORE close — the old socket's async onclose must not stomp a newer socket's state
-    S.wsCursorSent = false;  // #179: the #161 detach means onclose never fires for this socket — re-arm the handshake flag here so the next connection re-declares its cursor
-    try { w.close(); } catch (e) { /* already closed */ }
-  }
-  S.feed = [];
-  S.cursor = 0;
-  S.feedInit = "pending";
-  S.feedFetched = false;
-  S.bootCursor = Infinity;  // #177: back to "no live events until proven"
-  S.wsTries = 0;
-  S.connLost = false;
-  S.pollFails = 0;
-  hideConnBanner();
-  worldFeedInitialPollDone = false;
-}
-
-// #311: navigation dispatch — detach the view subscription, reconcile the
-// identity (a session change tears down destructively), and keep the
-// transport running across screens. A pending reconnect timer is stale
-// after this dispatch (its callback is navGen-checked), so a fresh one is
-// armed while the socket is down and tries remain.
-function worldFeedOnRoute() {
-  worldFeedNavGen += 1;
-  worldFeedDetachView();
-  const userRef = S.user;
-  const charId = S.character ? S.character.id : null;
-  if (worldFeedRunning && worldFeedToken
-    && (worldFeedToken.userRef !== userRef || worldFeedToken.charId !== charId)) {
-    worldFeedTeardown();
-    return;
-  }
-  if (worldFeedRunning && !S.ws && S.wsTries >= 1 && S.wsTries <= 3) {
-    armReconnect(2000 * S.wsTries);  // clears the stale timer first
-  }
-}
-
-// #311: the controller — the single session-owned owner of the feed.
-const worldFeedController = {
-  start: worldFeedStart,
-  subscribe: worldFeedSubscribe,
-  stop: worldFeedTeardown,
-  teardown: worldFeedTeardown,
-  onRoute: worldFeedOnRoute,
-  attachView: worldFeedAttachView,
-  initialPoll: worldFeedInitialPoll,
-};
 
 // #311: the World view's feed listener — the feed box and the island
 // preview re-render on every committed batch (moved out of the transport
@@ -9013,52 +8892,18 @@ function chatFeedListener(fresh) {
   if (node) node.textContent = "В мире произошло…";
 }
 
-// #258: the 5s hello window — a fresh page session waits for the WS hello
-// (snapshot tail) before trusting the socket; if it never arrives, the
-// hello-less socket is retired FIRST and the REST fallback takes over for
-// the rest of the page session. The timer is socket-scoped: the callback
-// re-checks socket identity, so a stale timer can never close/clear a
-// replacement socket or resurrect a stopped feed.
-function armHelloDeadline(ws) {
-  if (S.feedInit !== "pending") return;  // init settled — no deadline needed
-  if (S.helloDeadline) clearTimeout(S.helloDeadline);
-  S.helloDeadline = setTimeout(() => {
-    S.helloDeadline = null;
-    if (S.feedInit !== "pending" || S.ws !== ws) return;  // stale timer or init settled elsewhere
-    // Retire the hello-less socket FIRST (detach before close, mirroring
-    // stopFeed — its async onclose must not fire or schedule a reconnect),
-    // then enable the REST fallback.
-    ws.onclose = null; ws.onmessage = null; ws.onopen = null;
-    if (S.ws === ws) S.ws = null;
-    S.wsCursorSent = false;  // detached socket: onclose will not re-arm — do it here (same as stopFeed)
-    try { ws.close(); } catch (e) { /* already closed */ }
-    S.feedInit = "rest";  // permanent for this page session
-  }, 5000);
-}
-
-async function pollEvents() {
-  if (S.pollBusy) return;  // #161: a view re-render must not double-fire the poll
-  S.pollBusy = true;
-  // #311: the poll flight — the token every post-await guard re-checks, so
-  // a tick deferred across a navigation or a session teardown commits
-  // nothing; the AbortController lets the teardown cancel the held request.
-  // The controller is defensive (same tolerance as the #312 scene flight):
-  // an environment without AbortController still gets a fully working poll
-  // — the token checks alone discard stale flights — and a constructor
-  // failure here must never wedge the busy flag (the creation sits BEFORE
-  // the try on purpose, so it cannot be mistaken for a poll failure).
-  let controller = null;
-  try { controller = new AbortController(); } catch (e) { controller = null; }
-  const flight = {
-    controller,
-    userRef: S.user,
-    charId: S.character ? S.character.id : null,
-    navGen: worldFeedNavGen,
-  };
-  worldFeedPollFlight = flight;
-  try {
-    await pollEventsFeed();
-    if (!worldFeedFlightCurrent(flight)) return;  // #311: stale flight — commit nothing
+// #502 D8: the authoritative poll refresh stays in the entry behind the
+// refreshSnapshot(flight, guardedRead) adapter — the exact guarded-read
+// ordering (9071-9164/9217) and monotonic timestamps preserved; no extra
+// clock interval. guardedRead() is the controller's currency check.
+async function refreshSnapshot(flight, guardedRead) {
+  // #502 D3: every controller-owned GET carries the private flight metadata
+  // (and the optional abort signal when the flight carries a controller), so
+  // a STALE read's 401 is exempt from the global fail-closed deauth while a
+  // CURRENT flight's genuine 401 keeps it (currency checked before deauth).
+  const readOpts = { feedPoll: flight };
+  if (flight.controller) readOpts.signal = flight.controller.signal;
+    if (!guardedRead()) return;  // #311: stale flight — commit nothing
 
     // #305: the chat presence hook — the revalidation token is captured
     // BEFORE this tick's authoritative reads (a monotonic sequence: a send
@@ -9070,24 +8915,24 @@ async function pollEvents() {
 
     // A2 Living Map: refresh authoritative read state, then rebuild presentation.
     const previousDay = S.world ? S.world.day : null;
-    const character = await api(`/characters/${S.character.id}`);
-    if (!worldFeedFlightCurrent(flight)) return;  // #311: stale flight
-    const world = await api("/world");
+    const character = await api(`/characters/${S.character.id}`, readOpts);
+    if (!guardedRead()) return;  // #311: stale flight
+    const world = await api("/world", readOpts);
     // #269: null = the joined bootstrap lost ownership (stale) — the tick is
     // stale: drop it silently BEFORE the extra awaits (no .day dereference,
     // no shared write, no poll-failure mark); a newer load owns the shared
     // state (S22). S.character re-checked: a dead context must not drive
     // the rest of the tick.
     // #311: the flight token joins the guard — a superseded tick drops here too.
-    if (!worldFeedFlightCurrent(flight) || !world || !S.character) return;
-    const locs = await api("/locations");
-    if (!worldFeedFlightCurrent(flight)) return;  // #311: stale flight
+    if (!guardedRead() || !world || !S.character) return;
+    const locs = await api("/locations", readOpts);
+    if (!guardedRead()) return;  // #311: stale flight
     if (previousDay !== world.day) {
       try {
-        const weather = await api("/weather");
-        if (worldFeedFlightCurrent(flight)) S.weather = weather;
+        const weather = await api("/weather", readOpts);
+        if (guardedRead()) S.weather = weather;
       } catch { /* keep last readable weather */ }
-      if (!worldFeedFlightCurrent(flight)) return;
+      if (!guardedRead()) return;
       updateMmoText("weather", weatherLabel());
       const weatherEl = document.getElementById("world-weather-mirror");
       if (weatherEl) weatherEl.textContent = worldWeatherChipText();
@@ -9154,13 +8999,13 @@ async function pollEvents() {
       taskListReadsInFlight++;
       let tasks;
       try {
-        tasks = await api(`/characters/${S.character.id}/tasks`);
+        tasks = await api(`/characters/${S.character.id}/tasks`, readOpts);
       } finally {
         taskListReadsInFlight--;
       }
       // #311: the missing flight guard — a tick superseded while the tasks
       // fetch flew must not write the marker/badge from its stale read.
-      if (!worldFeedFlightCurrent(flight)) return;
+      if (!guardedRead()) return;
       ingestTaskSnapshot(tasks, listToken);
       const active = tasks.active && tasks.active[0];
       
@@ -9215,68 +9060,14 @@ async function pollEvents() {
     }
 
     syncWorld3d();
-    // #175: a full refresh succeeded — the server is reachable again. Clear
-    // the failure streak; if the banner was up, drop it and say so once.
-    if (S.connLost) {
-      S.connLost = false;
-      hideConnBanner();
-      toast("Связь восстановлена");
-    }
-    S.pollFails = 0;
-  } catch (e) {
-    // #175: consecutive poll failures are the liveness oracle (WS closes are
-    // routine on navigation and never drive the banner) — the 2nd failure in
-    // a row surfaces the persistent connection banner. Errors stay otherwise
-    // unlogged (same quiet-catch semantics as before, now with a signal).
-    // #311: a stale/aborted flight is not a liveness signal — no failure mark.
-    if (!worldFeedFlightCurrent(flight)) return;
-    S.pollFails += 1;
-    if (S.pollFails >= 2 && !S.connLost) {
-      S.connLost = true;
-      ensureConnBanner();
-    }
-  } finally { S.pollBusy = false; }
 }
 
-// #139: WS is the live channel while connected; the REST events fetch is
-// the fallback for when the socket is down (resumes automatically next tick).
-// The A2 world-state refresh above keeps running on every tick either way —
-// only the events fetch is skipped while the socket is the live channel.
-async function pollEventsFeed() {
-  // #258: while the page session waits for the WS hello, suppress ONLY the
-  // events REST fetch — the world/map/task refresh in pollEvents keeps
-  // running every tick, and hello is never awaited here. The deadline in
-  // armHelloDeadline settles the init (hello -> "done", expiry -> "rest").
-  if (S.feedInit === "pending") return;
-  if (S.ws && S.ws.readyState === 1) return;
-  const requested = S.cursor;  // #258: snapshot the requested position — a WS batch may advance S.cursor while this fetch is in flight
-  // #311: the feed-owned GET rides the poll flight — the abort signal lets a
-  // teardown cancel the held request, and the feedPoll metadata (the flight
-  // OBJECT itself: userRef + charId + navGen) lets api() exempt a STALE
-  // flight's 401 from the global fail-closed deauth — stale by identity OR
-  // by currency (superseded tick / teardown / navigation). The signal rides
-  // only when the flight actually carries a controller (the defensive
-  // creation may yield null — token checks still apply).
-  const flight = worldFeedPollFlight;
-  const feedPollOpts = flight ? { feedPoll: flight } : {};
-  if (flight && flight.controller) feedPollOpts.signal = flight.controller.signal;
-  const data = await api(`/world/events?since=${requested}`, feedPollOpts);
-  // #311: a poll deferred across a navigation/session change commits nothing.
-  if (flight && !worldFeedFlightCurrent(flight)) return;
-  const events = Array.isArray(data) ? data : (data.events || []);
-  if (events.length) {
-    // #258: never lower a cursor the WS already advanced while we awaited.
-    S.cursor = Math.max(S.cursor, events[events.length - 1].id);
-    // #139: the REST cursor path can re-fetch on a missed ack — push and
-    // render only events not already buffered (dedup by id).
-    const seen = new Set(S.feed.map(e => e.id));
-    const fresh = events.filter((e) => !seen.has(e.id));
-    if (fresh.length) {
-      S.feed.push(...fresh);
-      // #311: the feed-box render + island preview moved OUT of the
-      // transport into the view listeners (worldFeedPublishAll) — the
-      // transport is view-agnostic now.
-      worldFeedPublishAll(fresh);
+// #502 D1/D10: the app-level reactions to a committed feed batch. The
+// transport owns cursor/replay/dedupe/commit; this callback owns the task
+// recheck triggers and the #177/#262/#82 live gate (REST and WS branches
+// keep their historical shapes byte-for-byte; m176/m179/m262/m147 pins).
+function onCommittedEvents(fresh, source) {
+  if (source === "rest") {
       // #304: completion/failure events are RECHECK TRIGGERS only (at
       // committed publication) — the payloads carry no task_id; the tracked
       // nonterminal tasks' own detail GETs decide. No artificial batches.
@@ -9286,79 +9077,8 @@ async function pollEventsFeed() {
       }
       // #82 (A3): REST fallback path mirrors the WS arrival hook.
       if (fresh.some((e) => isOwnMoveEvent(e))) onOwnArrival();
-    }
-    // #177: the replay boundary is captured from the REST RESPONSE, not
-    // from `fresh` — the first WS batch (same ids, server replays from
-    // cursor 0) can win the race and empty the dedup set, but the response
-    // still defines where replay ends. `events` is bounded by the server
-    // limit (100), so the spread is safe.
-    if (S.bootCursor === Infinity) {
-      S.bootCursor = Math.max(...events.map((e) => e.id));
-    }
-  } else if (S.cursor === 0) {
-    // #177: fresh world with no events yet — everything from id 1 on is
-    // live; the boundary is zero.
-    S.bootCursor = 0;
+    return;
   }
-  // #179: a completed REST fetch proves S.cursor is defined — arm the WS
-  // cursor handshake (one per connection; re-armed in ws.onclose).
-  // #258: a successful REST fill is ONE init source, not the only one —
-  // the hello path (feedInit "done") settles the init before this runs.
-  S.feedFetched = true;
-  sendWsCursor();
-}
-
-// #179/#258: tell the server where our event stream should start — the
-// hello already gives a fresh boot a bounded window at the snapshot tail
-// (tail-100); this declaration re-anchors RECONNECTS at the live cursor.
-// One handshake per connection: re-armed in ws.onclose, armed once init
-// has defined S.cursor (hello tail or first REST events fetch).
-function sendWsCursor() {
-  if (!S.feedFetched || S.wsCursorSent) return;
-  if (!S.ws || S.ws.readyState !== 1) return;
-  try { S.ws.send(JSON.stringify({ type: "cursor", id: S.cursor })); S.wsCursorSent = true; } catch (e) { /* closing */ }
-}
-
-function parseJsonOrNull(raw) {
-  try { return JSON.parse(raw); } catch (e) { return null; }
-}
-
-function connectWs() {
-  if (!S.user || S.ws) return;
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/ws`);
-  ws.onmessage = (msg) => {
-    try {
-      const data = parseJsonOrNull(msg.data);
-      if (!data) return;
-      // #258: the hello carries the per-world snapshot tail — handle it
-      // BEFORE any events frame, only while init is still pending. The
-      // stream starts 100 events below the tail; the boot replay marker is
-      // the TAIL itself. A late hello (init already settled) or one with a
-      // garbage cursor is ignored — reconnect handshake semantics (#179).
-      if (data.type === "hello" && S.feedInit === "pending"
-          && Number.isSafeInteger(data.cursor) && data.cursor >= 0) {
-        S.cursor = Math.max(0, data.cursor - 100);
-        S.bootCursor = data.cursor;  // the TAIL, not the window start
-        S.feedFetched = true;
-        S.feedInit = "done";
-        if (S.helloDeadline) { clearTimeout(S.helloDeadline); S.helloDeadline = null; }
-        sendWsCursor();
-      }
-      if (data.type === "events" && data.events) {
-        for (const ev of data.events) {
-          if (ev.id > S.cursor) S.cursor = ev.id;
-        }
-        // #139: WS can re-deliver around a reconnect — push and render only
-        // events not already buffered (dedup by id).
-        const seen = new Set(S.feed.map(e => e.id));
-        const fresh = data.events.filter((e) => !seen.has(e.id));
-        if (fresh.length) {
-          S.feed.push(...fresh);
-          // #311: the feed-box render + island preview moved OUT of the
-          // transport into the view listeners (worldFeedPublishAll) — the
-          // frame handler is view-agnostic now.
-          worldFeedPublishAll(fresh);
           // #304: completion/failure events are RECHECK TRIGGERS only (at
           // committed publication) — the payloads carry no task_id; the
           // tracked nonterminal tasks' own detail GETs decide.
@@ -9366,25 +9086,6 @@ function connectWs() {
             || e.event_type === "TASK_FAILED")) {
             triggerTaskRechecks();
           }
-          // #144: a CONTROL_CHANGED fired from another tab/session leaves
-          // stale action pills behind — re-render the world view (it re-reads
-          // the character). ws.onmessage fires on ALL views, so only refresh
-          // when the world view is actually on screen (never hijack
-          // #/profile or #/chat); viewWorld() only reads state, so no
-          // event/POST feedback loop is possible.
-          // #177/#258: a (re)connect can replay a bounded history window
-          // (hello tail-100) — or a larger backlog via an explicit/legacy
-          // cursor declaration; a replayed CONTROL_CHANGED must not reload
-          // the world view. React only to LIVE events: id beyond the boot
-          // replay marker and logged within a small window of the current
-          // game time (covers backlogs larger than the fetch window).
-          // #262: own-character completion events (TASK_COMPLETED,
-          // ITEM_CONSUMED, own CHARACTER_MOVED) must refresh the needs panel
-          // too — the own-actor branch gates on ID freshness ONLY (no
-          // game_timestamp window: backdated DIRECT completions, #261, would
-          // fail a 15-minute liveness check). liveOwnArrival is computed once
-          // per frame: when it fires, the general refresh is suppressed and
-          // onOwnArrival() still runs (max one full render per WS frame).
           const liveOwnArrival = fresh.some((e) => isOwnMoveEvent(e)
               && e.id > S.bootCursor
               && S.world && typeof e.game_timestamp === "number"
@@ -9407,36 +9108,46 @@ function connectWs() {
           // liveness gate above keeps historical own-MOVE replay from
           // churning the map.
           if (liveOwnArrival) onOwnArrival();
-        }
-      }
-    } catch (e) { /* ignore malformed */ }
-  };
-  ws.onclose = () => {
-    S.wsTries += 1;
-    if (S.ws === ws) S.ws = null;  // #161: only clear the reference while this socket is still the current one (no stomp)
-    S.wsCursorSent = false;  // #179: the next connection re-handshakes with the current S.cursor
-    // #258: socket-scoped deadline cleanup — this socket died without a
-    // hello, so its deadline timer is dead weight. Clearing the slot is
-    // safe: a replacement socket can only exist after this handler (or
-    // stopFeed) removed THIS one, and the deadline callback re-checks
-    // socket identity anyway — a stale timer never closes/clears a
-    // replacement socket.
-    if (S.helloDeadline) { clearTimeout(S.helloDeadline); S.helloDeadline = null; }
-    if (S.feedInit === "pending") {
-      // #258: connect failure before hello — the REST fallback is
-      // permanent for this page session (never reset by navigation).
-      S.feedInit = "rest";
-    }
-    if (S.wsTries <= 3) armReconnect(2000 * S.wsTries);  // #311: tracked, token+navGen-checked reconnect
-    /* иначе остаётся polling */
-  };
-  ws.onopen = () => { S.wsTries = 0; sendWsCursor(); };
-  if (S.wsTries > 0) ws.addEventListener?.("open", () => {
-    if (S.ws === ws) reconcileCommonTime();
-  });
-  S.ws = ws;
-  armHelloDeadline(ws);  // #258: the 5s hello window starts when the connect is initiated
 }
+
+// #502 D1: the static-module controller. The factory receives the shared
+// state object (data), the fetch wrapper (api — carries the per-flight
+// currency exemption) and the four app-level callbacks.
+const sessionController = createSessionController({
+  data: S,
+  api,
+  onConnectionChange: (kind) => {
+    if (kind === "lost") ensureConnBanner();
+    else if (kind === "recovered") {
+      hideConnBanner();
+      toast("Связь восстановлена");
+    } else {
+      hideConnBanner();
+    }
+  },
+  onReconnect: () => reconcileCommonTime(),
+  onCommittedEvents: (fresh, source) => onCommittedEvents(fresh, source),
+  refreshSnapshot: (flight, guardedRead) => refreshSnapshot(flight, guardedRead),
+});
+
+// #311: the single session-owned controller binding (entry-level adapter
+// over the session module; idempotent start, subscribe/attachView, teardown).
+const worldFeedController = {
+  start: (sessionCtx) => sessionController.start(sessionCtx),
+  subscribe: (listener) => sessionController.subscribe(listener),
+  stop: () => sessionController.stop(),
+  teardown: () => sessionController.teardown(),
+  onRoute: () => sessionController.onRoute(),
+  attachView: (listener) => sessionController.attachView(listener),
+  initialPoll: () => sessionController.initialPoll(),
+};
+
+// #311/#502: the callable pollEvents() adapter (the poll timer historically
+// and the vm harnesses call it by name).
+async function pollEvents() {
+  return sessionController.poll();
+}
+
 
 /* ---------- #399 PR4 A4: client presence (heartbeat + reconnect) ----------
    The client half of the presence authority, gated on the additive /world
@@ -11083,6 +10794,16 @@ function thoughtsRender() {
    chatPendingPresence hands the entry revalidation's verdict from viewChat
    to the fresh runtime renderChat builds. */
 let chatRuntime = null;
+
+// #502 D5: a dialogue view departure stops the «Печатает…» timer immediately
+// (the render-identity check already discards in-flight ops; the timer must
+// not outlive the view).
+function stopChatTypingTimer() {
+  if (chatRuntime && chatRuntime.typingTimer != null) {
+    clearInterval(chatRuntime.typingTimer);
+    chatRuntime.typingTimer = null;
+  }
+}
 let chatPendingPresence = null;
 
 /* #478 PR-7b: meeting layer — local location chat tab, reminder entry claim,

@@ -46,8 +46,13 @@ import os
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 APP_JS = os.path.join(ROOT, "backend/app/web/app.js")
+# R4 (#502): the transparent-event transport moved to the session module;
+# moved literals are re-anchored there with identical counts/order, while the
+# app-level live gate stays in app.js (onCommittedEvents).
+SESSION_JS = os.path.join(ROOT, "backend/app/web/session-controller.js")
 
 JS = ""
+MOD = ""
 
 # (a) the replay gate field, appended as the LAST S property (#175 tail + #177).
 BOOT_CURSOR_INIT_TAIL = 'chatDraft: "",\n  bootCursor: Infinity };'
@@ -115,9 +120,11 @@ POLL_EARLY_RETURN = "if (S.ws && S.ws.readyState === 1) return;"
 
 
 def setup_module(module):
-    global JS
+    global JS, MOD
     with open(APP_JS, "r", encoding="utf-8") as f:
         JS = f.read()
+    with open(SESSION_JS, "r", encoding="utf-8") as f:
+        MOD = f.read()
 
 
 # ---------- (a) the S initializer carries the replay gate ----------
@@ -135,21 +142,29 @@ def test_boot_cursor_init_pin():
     # reset) => 10 total, 9 S.-prefixed. There is no separate fallback
     # guard — the fallback is `} else if (S.cursor === 0) {` + a bare
     # assign.
-    assert JS.count("bootCursor") == 10
-    assert JS.count("S.bootCursor") == 9
+    # #502: the census splits across app.js (init field + the app-level live
+    # gate reads) and session-controller.js (transport writes/reads). Exact
+    # per-file counts; the same total (10 / 9) as before the split.
+    assert JS.count("bootCursor") == 5
+    assert MOD.count("bootCursor") == 5
+    assert JS.count("bootCursor") + MOD.count("bootCursor") == 10
+    assert JS.count("S.bootCursor") == 4
+    assert MOD.count("S.bootCursor") == 5
+    assert JS.count("S.bootCursor") + MOD.count("S.bootCursor") == 9
 
 
 # ---------- (b) the boot cursor is captured from the first REST fill ----------
 
 def test_boot_capture_in_poll_events_feed():
-    # The capture block exists exactly once, INSIDE pollEventsFeed.
-    assert JS.count(BOOT_CAPTURE_BLOCK) == 1
-    poll_def = JS.index("async function pollEventsFeed() {")
-    connect_ws = JS.index("function connectWs() {")
-    capture = JS.index(BOOT_CAPTURE_BLOCK)
+    # The capture block exists exactly once, INSIDE pollEventsFeed
+    # (#502: pollEventsFeed moved to session-controller.js).
+    assert MOD.count(BOOT_CAPTURE_BLOCK) == 1
+    poll_def = MOD.index("async function pollEventsFeed() {")
+    connect_ws = MOD.index("function connectWs() {")
+    capture = MOD.index(BOOT_CAPTURE_BLOCK)
     assert poll_def < capture < connect_ws
     # ...and AFTER the dedup push (the response is the source of truth).
-    push_rest = JS.index("S.feed.push(...fresh)", poll_def)
+    push_rest = MOD.index("S.feed.push(...fresh)", poll_def)
     assert push_rest < capture
     # Anti-regression (the round-2 race fix): the capture sits OUTSIDE the
     # `if (fresh.length)` block — its guard must come strictly after the
@@ -159,21 +174,31 @@ def test_boot_capture_in_poll_events_feed():
     # empty the dedup set, and the boundary would never be captured — the
     # liveness gates would then reject ALL events (replay AND live) for
     # the whole session.
+    # #502: the REST fresh block's reactions moved to app.js
+    # (onCommittedEvents); the capture guard stays in the module AFTER the
+    # fresh block. The order pin is preserved per file: the module invokes
+    # the app callback inside the fresh block, strictly before the capture
+    # guard, and the app-level REST hook exists exactly once.
     fresh_tail = JS.index(
         "      if (fresh.some((e) => isOwnMoveEvent(e))) onOwnArrival();")
-    guard = JS.index("if (S.bootCursor === Infinity) {")
-    assert fresh_tail < guard
-    # Once-only semantics: the guard form occurs exactly once file-wide.
-    assert JS.count("if (S.bootCursor === Infinity) {") == 1
-    # The capture reads the RESPONSE events, not the buffer...
     assert JS.count(
+        "      if (fresh.some((e) => isOwnMoveEvent(e))) onOwnArrival();") == 1
+    commit_rest = MOD.index('onCommittedEvents(fresh, "rest");', poll_def)
+    guard = MOD.index("if (S.bootCursor === Infinity) {")
+    assert commit_rest < guard
+    assert fresh_tail >= 0
+    # Once-only semantics: the guard form occurs exactly once file-wide.
+    assert MOD.count("if (S.bootCursor === Infinity) {") == 1
+    # The capture reads the RESPONSE events, not the buffer...
+    assert MOD.count(
         "S.bootCursor = Math.max(...events.map((e) => e.id));") == 1
     # ...and the old feed-based form is gone (it raced with the first WS batch).
+    assert MOD.count("Math.max(...S.feed.map((e) => e.id))") == 0
     assert JS.count("Math.max(...S.feed.map((e) => e.id))") == 0
     # Fresh-world fallback: zero events at page load => boundary is zero.
-    assert JS.count(FALLBACK_BLOCK) == 1
-    assert JS.count("} else if (S.cursor === 0) {") == 1
-    assert JS.count("S.bootCursor = 0;") == 1
+    assert MOD.count(FALLBACK_BLOCK) == 1
+    assert MOD.count("} else if (S.cursor === 0) {") == 1
+    assert MOD.count("S.bootCursor = 0;") == 1
 
 
 # ---------- (c)+(d) the world-view refresh is live-only ----------
@@ -207,11 +232,16 @@ def test_own_arrival_liveness_gate():
     # The WS hook reuses the liveOwnArrival gate (#262: computed once, shared
     # with the refresh condition — arrival suppresses the general refresh but
     # still runs the hook).
+    # #502: connectWs moved to the module; the gate blocks stay in app.js
+    # (onCommittedEvents). Per-file order: the module's WS handler commits
+    # then invokes the app callback; the app callback keeps gate -> hook.
     assert JS.count(OWN_ARRIVAL_GATE_BLOCK) == 1
-    connect_ws = JS.index("function connectWs() {")
+    connect_ws = MOD.index("function connectWs() {")
+    commit_ws = MOD.index('onCommittedEvents(fresh, "ws");', connect_ws)
+    assert connect_ws < commit_ws
     cc_gate = JS.index(CONTROL_CHANGED_GATE_BLOCK)
     own_gate = JS.index(OWN_ARRIVAL_GATE_BLOCK)
-    assert connect_ws < cc_gate < own_gate
+    assert cc_gate < own_gate
     # The REST fallback keeps its ungated hook on purpose: it early-returns
     # while the socket is live (see (f)), so its "fresh" set can only be
     # REST-fallback deliveries (exactly 1 site — the WS one was rewritten).
@@ -224,7 +254,7 @@ def test_own_arrival_liveness_gate():
 def test_poll_events_feed_ws_guard_intact():
     # The REST fallback must keep short-circuiting while the WS is the live
     # channel (m139 pins it too; duplicated here so #177 cannot weaken it).
-    assert JS.count(POLL_EARLY_RETURN) == 1
-    poll_def = JS.index("async function pollEventsFeed() {")
-    rest_fetch = JS.index("const data = await api(`/world/events?since=")
-    assert poll_def < JS.index(POLL_EARLY_RETURN, poll_def) < rest_fetch
+    assert MOD.count(POLL_EARLY_RETURN) == 1
+    poll_def = MOD.index("async function pollEventsFeed() {")
+    rest_fetch = MOD.index("const data = await api(`/world/events?since=")
+    assert poll_def < MOD.index(POLL_EARLY_RETURN, poll_def) < rest_fetch
