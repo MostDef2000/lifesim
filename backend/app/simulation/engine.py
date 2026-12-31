@@ -615,6 +615,261 @@ def run_offers_phase(session, world_id: str, timestamp: int, settings=None):
         session.flush()
 
 
+# ---------- #488 demo entry: entry route segment + next-event projection ----------
+
+# Stable entry-segment types (identity is (world_id, type), NEVER the display
+# name of a random location) and the settlement->pier chain insert order.
+ENTRY_SEGMENT_ANCHOR_TYPES = ("settlement", "pier")
+ENTRY_SEGMENT_SPECS = (
+    # (stable type, display name, capacity, axis fraction settlement->pier)
+    ("garden", "Огород", 12, 0.30),
+    ("trail", "Тропа", 12, 0.55),
+    ("station", "Станция", 12, 0.78),
+)
+ENTRY_SEGMENT_DEFAULT_SHORTCUT_MINUTES = 10
+# Anna's help offer cutoff (18:00 game time) — the existing #480 rule; the
+# entry projection derives availability from it, no new NPC/schedule.
+ANNA_HELP_CUTOFF_MINUTE = 1080
+EXILA_STATE_LABELS = {
+    "pier_greeting": "у причала",
+    "roaming": "на острове",
+    "resting_home": "дома",
+    "boat_away": "ушла на катере",
+}
+
+
+def _entry_anchor(session, world_id: str, loc_type: str):
+    """Resolve a segment anchor by (world, stable type). More than one row of
+    the same type is an ambiguous collision — fail visibly, never guess."""
+    from app.db.models import Location
+
+    rows = (
+        session.query(Location)
+        .filter_by(world_id=world_id, type=loc_type)
+        .order_by(Location.id)
+        .all()
+    )
+    if len(rows) > 1:
+        raise RuntimeError(
+            f"ambiguous {loc_type} locations for world {world_id}: "
+            f"ids={[row.id for row in rows]}"
+        )
+    return rows[0] if rows else None
+
+
+def _entry_segment_location(session, world_id, loc_type, *, name, capacity,
+                            x, y, parent_id):
+    """Existing segment location for (world, stable type) or a savepoint
+    insert. A single same-type row with a foreign name is an identity
+    collision (visible failure); never silently reused."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.db.models import Location
+
+    rows = (
+        session.query(Location)
+        .filter_by(world_id=world_id, type=loc_type)
+        .order_by(Location.id)
+        .all()
+    )
+    if len(rows) > 1:
+        raise RuntimeError(
+            f"ambiguous {loc_type} locations for world {world_id}: "
+            f"ids={[row.id for row in rows]}"
+        )
+    if rows:
+        row = rows[0]
+        if row.name != name:
+            raise RuntimeError(
+                f"{loc_type} location identity collision for world {world_id}: "
+                f"id={row.id} name={row.name!r} expected={name!r}"
+            )
+        return row, False
+    candidate = Location(
+        world_id=world_id, type=loc_type, name=name, parent_id=parent_id,
+        capacity=capacity, x=x, y=y, access_level="public",
+    )
+    try:
+        with session.begin_nested():
+            session.add(candidate)
+            session.flush()
+        return candidate, True
+    except IntegrityError:
+        if candidate in session:
+            session.expunge(candidate)
+        again = (
+            session.query(Location)
+            .filter_by(world_id=world_id, type=loc_type)
+            .order_by(Location.id)
+            .all()
+        )
+        if len(again) != 1 or again[0].name != name:
+            raise
+        return again[0], False
+
+
+def _entry_link_added(session, world_id, from_id, to_id, travel_minutes):
+    """Insert one directed LocationLink when absent (idempotent)."""
+    from app.db.models import LocationLink
+
+    existing = (
+        session.query(LocationLink)
+        .filter_by(world_id=world_id, from_location_id=from_id,
+                   to_location_id=to_id)
+        .first()
+    )
+    if existing is not None:
+        return False
+    session.add(LocationLink(
+        world_id=world_id, from_location_id=from_id, to_location_id=to_id,
+        travel_minutes=int(travel_minutes),
+    ))
+    return True
+
+
+def ensure_entry_segment(session, world, timestamp=None):
+    """Idempotently ensure the entry route segment for a world.
+
+    Chain: settlement -> garden -> trail -> station -> pier, bidirectional,
+    with the settlement <-> pier shortcut retained (created only when absent).
+    Locations resolve by (world, stable type); an ambiguous collision raises.
+    Coordinates lie on the settlement-pier axis when both anchors carry
+    coordinates. Houses, house links and the BFS router are untouched.
+    Returns a summary dict, or None when settlement/pier are missing (nothing
+    written). Caller owns the transaction/commit.
+    """
+    from app.db.models import LocationLink
+
+    world_id = getattr(world, "id", world)
+    if not isinstance(world_id, str) or not world_id:
+        raise ValueError("world id is required")
+    settlement = _entry_anchor(session, world_id, "settlement")
+    pier = _entry_anchor(session, world_id, "pier")
+    if settlement is None or pier is None:
+        return None
+
+    # Shortcut travel minutes: existing settlement<->pier link value when
+    # present, else the documented default. The shortcut itself is never
+    # modified when present; it is only created when entirely absent.
+    shortcut_links = (
+        session.query(LocationLink)
+        .filter_by(world_id=world_id)
+        .filter(
+            ((LocationLink.from_location_id == settlement.id)
+             & (LocationLink.to_location_id == pier.id))
+            | ((LocationLink.from_location_id == pier.id)
+               & (LocationLink.to_location_id == settlement.id))
+        )
+        .all()
+    )
+    if shortcut_links:
+        total_minutes = max(1, int(shortcut_links[0].travel_minutes))
+    else:
+        total_minutes = ENTRY_SEGMENT_DEFAULT_SHORTCUT_MINUTES
+
+    has_coords = (
+        settlement.x is not None and settlement.y is not None
+        and pier.x is not None and pier.y is not None
+    )
+    nodes = [settlement]
+    created = []
+    for loc_type, name, capacity, fraction in ENTRY_SEGMENT_SPECS:
+        x = y = None
+        if has_coords:
+            x = round(settlement.x + (pier.x - settlement.x) * fraction, 2)
+            y = round(settlement.y + (pier.y - settlement.y) * fraction, 2)
+        row, was_created = _entry_segment_location(
+            session, world_id, loc_type, name=name, capacity=capacity,
+            x=x, y=y, parent_id=settlement.id,
+        )
+        if was_created:
+            created.append(loc_type)
+        nodes.append(row)
+    nodes.append(pier)
+
+    # Leg travel minutes: proportional to the axis distance, at least 1 each.
+    fractions = [0.0] + [spec[3] for spec in ENTRY_SEGMENT_SPECS] + [1.0]
+    links_added = 0
+    for idx in range(len(nodes) - 1):
+        leg = max(1, round(total_minutes * (fractions[idx + 1] - fractions[idx])))
+        a, b = nodes[idx], nodes[idx + 1]
+        if _entry_link_added(session, world_id, a.id, b.id, leg):
+            links_added += 1
+        if _entry_link_added(session, world_id, b.id, a.id, leg):
+            links_added += 1
+    session.flush()
+
+    shortcut_retained = bool(shortcut_links)
+    if not shortcut_links:
+        if _entry_link_added(session, world_id, settlement.id, pier.id,
+                             total_minutes):
+            links_added += 1
+        if _entry_link_added(session, world_id, pier.id, settlement.id,
+                             total_minutes):
+            links_added += 1
+        session.flush()
+
+    return {
+        "settlement_id": settlement.id,
+        "garden_id": nodes[1].id,
+        "trail_id": nodes[2].id,
+        "station_id": nodes[3].id,
+        "pier_id": pier.id,
+        "created": created,
+        "links_added": links_added,
+        "shortcut_retained": shortcut_retained,
+    }
+
+
+def ensure_entry_segment_locked(session, world, timestamp=None):
+    """Standalone ensure under the common BEGIN IMMEDIATE writer lock.
+
+    Requires a fresh session; caller owns the commit.
+    """
+    from app.api import command_receipts
+
+    with command_receipts.writer_txn(session):
+        return ensure_entry_segment(session, world, timestamp)
+
+
+def next_entry_event(now_ts):
+    """Additive next-event projection from game time only.
+
+    Candidates: Anna's help-offer cutoff (18:00 = minute 1080; before the
+    cutoff today, else tomorrow) and the next Exila schedule boundary —
+    whichever comes first (Anna wins an exact tie). Returns
+    ``{"kind", "at_game_ts", "label"}`` or None for an unusable timestamp.
+    """
+    try:
+        ts = int(now_ts)
+    except (TypeError, ValueError):
+        return None
+    if ts < 0:
+        return None
+    day_start = (ts // 1440) * 1440
+    minute = ts % 1440
+    if minute < ANNA_HELP_CUTOFF_MINUTE:
+        anna_at = day_start + ANNA_HELP_CUTOFF_MINUTE
+    else:
+        anna_at = day_start + 1440 + ANNA_HELP_CUTOFF_MINUTE
+    candidates = [(
+        anna_at, 0, "anna_cutoff", "Анна: помощь до 18:00",
+    )]
+    today = ts // 1440
+    exila_boundaries = sorted(
+        day * 1440 + hour * 60
+        for day in (today, today + 1)
+        for hour in SCHEDULE_BOUNDARY_HOURS
+    )
+    exila_at = next((b for b in exila_boundaries if b > ts), None)
+    if exila_at is not None:
+        state, _role = derived_state(exila_at)
+        label = f"Эксила: {EXILA_STATE_LABELS.get(state, state)}"
+        candidates.append((exila_at, 1, "exila_schedule", label))
+    at, _order, kind, label = min(candidates)
+    return {"kind": kind, "at_game_ts": at, "label": label}
+
+
 @dataclass
 class WorldClockState:
     game_timestamp: int
