@@ -28,7 +28,6 @@ from app.db.models import (
     DialogueMessage,
     DialogueSession,
     Location,
-    Memory,
     Relationship,
     RelationshipEvent,
 )
@@ -241,14 +240,30 @@ def apply_dialogue_encounter(
 def build_context(
     session: Session, world_id: str, user_char: Character, npc: Character
 ) -> Dict[str, Any]:
-    """World state for the §65 pipeline: memories, relationship, location."""
-    memories = (
-        session.query(Memory)
-        .filter_by(world_id=world_id, character_id=npc.id)
-        .order_by(Memory.importance.desc(), Memory.id.desc())
-        .limit(5)
-        .all()
-    )
+    """World state for the §65 pipeline: memories, relationship, location.
+
+    #530 D6: unfiltered legacy Memory summaries are NOT projected
+    into dialogue context anymore. ``npc_memories`` now carries only
+    the fail-closed personal-knowledge projection (knower=npc,
+    audience=player character): allowlisted predicates, the npc's
+    own active evidence about the interlocutor, bounded summaries —
+    never raw payloads, private goals, inventory, other-session
+    dialogues or generated summaries.
+    """
+    from app.db.models import WorldClock as _WorldClock530
+    from app.social.knowledge import pending_verification, project_knowledge
+
+    _clock530 = session.query(_WorldClock530).filter_by(
+        world_id=world_id).first()
+    _now530 = int(_clock530.game_timestamp) if _clock530 is not None else 0
+    knowledge_projection = project_knowledge(
+        session, world_id, npc.id, user_char.id,
+        purpose="dialogue", now=_now530)
+    memories = [s["summary"] for s in knowledge_projection]
+    # Fix round MAJOR-4: told-but-unverified facts the npc carries
+    # (the verification-question choice in fallback_reply reads this).
+    pending_verification_count = len(
+        pending_verification(session, world_id, npc.id))
     rel = (
         session.query(Relationship)
         .filter_by(world_id=world_id, character_a=user_char.id, character_b=npc.id)
@@ -281,7 +296,9 @@ def build_context(
     )
     context = {
         "npc_name": f"{npc.first_name} {npc.last_name}".strip(),
-        "npc_memories": [m.summary for m in memories],
+        "npc_memories": memories,
+        "knowledge_projection": knowledge_projection,
+        "pending_verification_count": pending_verification_count,
         "relationship": (
             {
                 "trust": rel.trust, "affection": rel.affection, "respect": rel.respect,
@@ -317,7 +334,13 @@ def fallback_reply(context: Dict[str, Any], player_name: str) -> str:
     base = _fallback_base(context, player_name)
     trip = context.get("npc_recent_trip")
     if trip:
-        return f"{base} Только что вернулся с материка: {trip}."
+        base = f"{base} Только что вернулся с материка: {trip}."
+    # Fix round MAJOR-4: a told-but-unverified fact turns the reply
+    # into a verification question (doubt made audible) — the wired
+    # choice pending_verification feeds. Absent key (hand-built
+    # contexts in older tests) reads as zero: byte-identical legacy.
+    if int(context.get("pending_verification_count", 0) or 0) > 0:
+        base = f"{base} Мне тут рассказали новость — надо бы проверить."
     return base
 
 
@@ -389,6 +412,30 @@ def llm_reply(
     player_roles = _roles_titles(context.get("player_roles"))
     if player_roles:
         roles_block += f"Роли собеседника: {player_roles}\n"
+    # #530 D6: re-project immediately before inference (a stale
+    # context projection is discarded, never trusted). The prompt
+    # carries only bounded allowlisted summaries — no legacy memory
+    # summaries, raw payloads or other-session material.
+    # Fix round MAJOR-3: fingerprint the evidence state before
+    # inference; after the transport returns, a changed fingerprint
+    # (evidence admitted/refuted/ACL-changed mid-call) discards the
+    # stale inference entirely — the caller falls back deterministically.
+    _fp_before530 = None
+    try:
+        from app.social.knowledge import (
+            project_knowledge,
+            projection_fingerprint,
+        )
+
+        _fp_before530 = projection_fingerprint(
+            session, world_id, session_row.npc_id,
+            session_row.character_id)
+        _fresh530 = project_knowledge(
+            session, world_id, session_row.npc_id,
+            session_row.character_id, purpose="dialogue")
+        _mem530 = "; ".join(s["summary"] for s in _fresh530[:3]) or "нет"
+    except Exception:
+        _mem530 = "нет"  # fail closed: never fall back to stale context
     prompt = (
         "identity: {name}\n"
         "{roles_block}"
@@ -404,7 +451,7 @@ def llm_reply(
             loc=context.get("npc_location"),
             trust=context.get("relationship", {}).get("trust", 0.0),
             aff=context.get("relationship", {}).get("affection", 0.0),
-            mem="; ".join(context.get("npc_memories", [])[:3]) or "нет",
+            mem=_mem530,
             hist=_json.dumps(history[-4:], ensure_ascii=False),
             msg=user_message,
         )
@@ -425,4 +472,44 @@ def llm_reply(
     reply = (reply or "").strip()
     if not reply or len(reply) > 2000:
         return None
+    # Fix round MAJOR-3: re-check after inference. Evidence or ACL
+    # changes during the transport call invalidate the reply.
+    if _fp_before530 is not None:
+        try:
+            from app.social.knowledge import projection_fingerprint
+
+            _fp_after530 = projection_fingerprint(
+                session, world_id, session_row.npc_id,
+                session_row.character_id)
+            if _fp_after530 != _fp_before530:
+                return None
+        except Exception:
+            return None  # fail closed: cannot prove freshness
     return reply
+
+
+def knowledge_fingerprint(session: Session, world_id: str, knower_id: str,
+                          audience_id: str = None):
+    """Fix round MAJOR-3: evidence-state fingerprint for callers that
+    bracket an inference (app.py dialogue routes)."""
+    from app.social.knowledge import projection_fingerprint
+
+    return projection_fingerprint(session, world_id, knower_id, audience_id)
+
+
+def refresh_projection_context(session: Session, world_id: str,
+                               user_char: Character, npc: Character,
+                               context: Dict[str, Any]) -> Dict[str, Any]:
+    """Fix round MAJOR-3 (fallback path): rebuild ONLY the knowledge
+    projection fields of an existing context from current evidence,
+    so a deterministic fallback never speaks from a stale projection."""
+    from app.social.knowledge import pending_verification, project_knowledge
+
+    projection = project_knowledge(
+        session, world_id, npc.id, user_char.id, purpose="dialogue")
+    context = dict(context)
+    context["knowledge_projection"] = projection
+    context["npc_memories"] = [s["summary"] for s in projection]
+    context["pending_verification_count"] = len(
+        pending_verification(session, world_id, npc.id))
+    return context
