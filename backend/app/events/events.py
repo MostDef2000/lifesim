@@ -74,6 +74,11 @@ class EventType(Enum):
     # Player delivery is NOT emitted here — it rides the enriched
     # TASK_COMPLETED of the HELP_UNLOAD task (D10/D11).
     OBJECT_CRATE_CHANGED = "OBJECT_CRATE_CHANGED"
+    # #529 (society S1): resident plan transitions (decision/step_result/
+    # refusal/postponed/goal_revised discriminator in the payload). Appended
+    # AFTER the #489 tail so legacy enum ordinal pins stay intact; the
+    # catalog count moves 49 -> 50.
+    RESIDENT_PLAN = "RESIDENT_PLAN"
 
 def log_event(
     session: Session,

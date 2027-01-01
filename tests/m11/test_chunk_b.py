@@ -123,7 +123,7 @@ class TestStructuralPins:
     def test_event_types_46(self):
         from app.events.events import EventType
 
-        assert len(EventType) == 49
+        assert len(EventType) == 50
 
     def test_fire_events_exist(self, env):
         settings, factory, client_for = env

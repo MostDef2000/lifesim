@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.actions import arbiter
 from app.actions.utility import choose_action
+from app.characters import resident as resident_planner
 from app.config.config import Settings
 from app.db.models import (
     Account,
@@ -595,7 +596,25 @@ def activate(
                             )
                             .first()
                         )
-                    if (
+                    # #529 (D6): a resident MOVE re-proves its route at
+                    # activation; an invalid route is cancelled and the
+                    # plan settles as refused instead of teleporting.
+                    resident_move_invalid = (
+                        next_task.task_type == "MOVE"
+                        and resident_planner.is_resident_task(next_task)
+                        and not resident_planner.validate_move_params(
+                            session, character.world_id, character, params
+                        )
+                    )
+                    if resident_move_invalid:
+                        _cancel_planned_task(
+                            next_task, "route_unavailable", timestamp
+                        )
+                        resident_planner.settle_task_outcome(
+                            session, character.world_id, character,
+                            next_task, "cancelled", timestamp, settings,
+                        )
+                    elif (
                         wish is not None
                         and check_stale_authority
                         and (
@@ -741,6 +760,14 @@ def complete_task(
         pass
 
     elif task_type == "MOVE":
+        # #529 (D6): a resident MOVE re-proves route/origin/duration/access
+        # at arrival; an invalid arrival is refused with no location change.
+        if resident_planner.is_resident_task(task) and not resident_planner.validate_move_params(
+            session, world_id, character, params
+        ):
+            fail_task(session, world_id, character, task, game_timestamp,
+                      "цель недоступна")
+            return
         # Final path node
         path = params.get("path", [])
         if path:
@@ -1047,6 +1074,20 @@ def complete_task(
             .first()
             if target_id else None
         )
+        # #529 (D6): resident SOCIALIZE binds the exact target -- a busy,
+        # refusing or departed partner replans, never substitutes.
+        if resident_planner.is_resident_task(task) and (
+            not target_char
+            or not target_char.alive
+            or target_char.location_id != character.location_id
+            or resident_planner.target_busy_during(
+                session, target_char.id,
+                task.started_at or 0, task.ends_at or 0,
+            )
+        ):
+            fail_task(session, world_id, character, task, game_timestamp,
+                      "цель недоступна")
+            return
         if not target_char or not target_char.alive:
             # Enqueued target died: fall back to the best co-located alive
             # candidate; if none, complete as a no-op (restore already
@@ -1241,43 +1282,90 @@ def complete_task(
                       "цель недоступна")
             return
 
-        # Insufficient stock at completion -> fail without partial effects.
-        food_rows = (
-            session.query(WorldObject)
-            .filter(
-                WorldObject.world_id == world_id,
-                WorldObject.location_id == kitchen.id,
-                WorldObject.object_type.like("food%"),
-            )
-            .order_by(WorldObject.id)
-            .all()
+        # #529 (D6): a resident meal binds the exact partner and exactly
+        # the bound community-owned food units -- atomic recheck before
+        # any consumption, never player-owned stock, no double spend.
+        resident_bindings = (
+            params.get("food_bindings")
+            if resident_planner.is_resident_task(task) else None
         )
-        if sum(row.quantity for row in food_rows) < 2:
-            fail_task(session, world_id, character, task, game_timestamp,
-                      "еда кончилась")
-            return
-
-        # Consume exactly 2 units — one ITEM_CONSUMED event per unit (EAT
-        # consumes one unit per event).
-        for _ in range(2):
-            row = (
+        if resident_planner.is_resident_task(task):
+            if (
+                target_char.location_id != kitchen.id
+                or character.location_id != kitchen.id
+                or resident_planner.target_busy_during(
+                    session, target_char.id,
+                    task.started_at or 0, task.ends_at or 0,
+                )
+            ):
+                fail_task(session, world_id, character, task, game_timestamp,
+                          "цель недоступна")
+                return
+            community_org = (
+                session.query(Organization)
+                .filter_by(world_id=world_id, type="community")
+                .first()
+            )
+            bound_ok = bool(resident_bindings)
+            for binding in resident_bindings or []:
+                row = session.get(WorldObject, binding.get("object_id"))
+                if (
+                    row is None
+                    or row.quantity < int(binding.get("quantity", 0))
+                    or row.location_id != kitchen.id
+                    or community_org is None
+                    or row.owner_organization_id != community_org.id
+                ):
+                    bound_ok = False
+                    break
+            if not bound_ok:
+                fail_task(session, world_id, character, task, game_timestamp,
+                          "еда кончилась")
+                return
+            for binding in resident_bindings:
+                consume_object(
+                    session, world_id, game_timestamp,
+                    binding["object_id"], int(binding["quantity"]),
+                    character.id,
+                )
+        else:
+            # Insufficient stock at completion -> fail without partial effects.
+            food_rows = (
                 session.query(WorldObject)
                 .filter(
                     WorldObject.world_id == world_id,
                     WorldObject.location_id == kitchen.id,
                     WorldObject.object_type.like("food%"),
-                    WorldObject.quantity >= 1,
                 )
                 .order_by(WorldObject.id)
-                .first()
+                .all()
             )
-            if row is None:
-                fail_task(session, world_id, character, task,
-                          game_timestamp, "еда кончилась")
+            if sum(row.quantity for row in food_rows) < 2:
+                fail_task(session, world_id, character, task, game_timestamp,
+                          "еда кончилась")
                 return
-            consume_object(
-                session, world_id, game_timestamp, row.id, 1, character.id
-            )
+
+            # Consume exactly 2 units — one ITEM_CONSUMED event per unit (EAT
+            # consumes one unit per event).
+            for _ in range(2):
+                row = (
+                    session.query(WorldObject)
+                    .filter(
+                        WorldObject.world_id == world_id,
+                        WorldObject.location_id == kitchen.id,
+                        WorldObject.object_type.like("food%"),
+                        WorldObject.quantity >= 1,
+                    )
+                    .order_by(WorldObject.id)
+                    .first()
+                )
+                if row is None:
+                    fail_task(session, world_id, character, task,
+                              game_timestamp, "еда кончилась")
+                    return
+                consume_object(
+                    session, world_id, game_timestamp, row.id, 1, character.id
+                )
 
         # Restore hunger (EAT rate) and social (SOCIALIZE rate) over the meal
         # duration for BOTH participants.
@@ -1480,6 +1568,12 @@ def complete_task(
                  **help_event_extra}
     )
     session.flush()
+    # #529: settle the linked resident plan exactly once (a completed MOVE
+    # revalidates and commits the intended next step here).
+    resident_planner.settle_task_outcome(
+        session, world_id, character, task, "completed",
+        game_timestamp, settings,
+    )
     if task_type == HELP_UNLOAD_TASK_TYPE:
         # #489 D10: capture the outcome event id into the terminal crate
         # (provenance kept after the holder clears; no extra version bump).
@@ -1528,6 +1622,12 @@ def fail_task(
         payload={"task_type": task.task_type, "reason": reason}
     )
     session.flush()
+    # #529: a failed resident task settles its plan as refused/waiting.
+    # (fail_task carries no settings; settlement tolerates None.)
+    resident_planner.settle_task_outcome(
+        session, world_id, character, task, "failed",
+        game_timestamp, None,
+    )
 
 # ---------- dependency chains (#460/A06) ----------
 #
@@ -2472,6 +2572,19 @@ def _advance_character(
                 and active_task.task_type == "IDLE"
                 and now < active_task.ends_at
             ):
+                # #529: an eligible resident re-decides through the planner
+                # (system source "need", no PRESENT authority involved);
+                # a waiting plan keeps the character resting this tick.
+                if resident_planner.is_eligible_resident(session, char, settings):
+                    fail_task(
+                        session, world_id, char, active_task, now, "прервано"
+                    )
+                    result = resident_planner.decide(
+                        session, world_id, char, now, settings, now
+                    )
+                    if result["enqueued"]:
+                        continue
+                    return
                 action_type, params, needs_move_id = choose_action(
                     session, world_id, char, now, settings
                 )
@@ -2505,6 +2618,20 @@ def _advance_character(
                     _enqueue_decision(
                         session, world_id, char, action_type, params,
                         needs_move_id, now, settings
+                    )
+                    continue
+
+            # #529 (D6): a resident task whose prerequisites collapsed is
+            # settled BEFORE any gradual restore interval is applied, so
+            # recovery is never banked for invalidated work.
+            if resident_planner.is_resident_task(active_task):
+                invalid = resident_planner.prerequisite_invalidated(
+                    session, char, active_task, settings
+                )
+                if invalid is not None:
+                    fail_task(
+                        session, world_id, char, active_task, now,
+                        "цель недоступна",
                     )
                     continue
 
@@ -2567,6 +2694,10 @@ def _advance_character(
         # PRESENT interval that ended at this boundary.
         if verified_loss is not None:
             start_at = max(start_at, verified_loss)
+        # #529 (D6): resident decisions never backdate to genesis after
+        # late provisioning -- floor at the creation boundary.
+        if resident_planner.is_eligible_resident(session, char, settings):
+            start_at = max(start_at, min(int(char.created_at or 0), now))
         fenced_ids: tuple[int, ...] = ()
         if arbiter.flag_enabled(settings) and not present:
             # #400 W2-B (M02-D1) + M2 (#441): no execution after leave. An
@@ -2607,6 +2738,18 @@ def _advance_character(
                     continue
                 # No queued goal: fall through to utility (GUIDED = goals + AI)
 
+        # #529: eligible ordinary residents decide through the planner
+        # (one committed step, persisted plan, RESIDENT_PLAN events).
+        # Flag OFF / ineligible characters keep the legacy path below.
+        if resident_planner.is_eligible_resident(session, char, settings):
+            result = resident_planner.decide(
+                session, world_id, char, now, settings, start_at
+            )
+            if result["handled"]:
+                if result["enqueued"]:
+                    continue
+                return
+
         # Nothing planned: decide a new action and enqueue it
         action_type, params, needs_move_id = choose_action(
             session, world_id, char, start_at, settings
@@ -2628,6 +2771,12 @@ def progress_tick(session: Session, world_id: str, game_timestamp: int, settings
     `restored_until` marker.
     """
     from app.characters.needs import iter_alive_characters
+
+    # #529 (D5): death settles resident plans before the alive loop.
+    if arbiter.flag_enabled(settings):
+        resident_planner.settle_dead_plans(
+            session, world_id, game_timestamp, settings
+        )
 
     for char in iter_alive_characters(session, world_id):
         # 016 (§35): prisoners make no decisions; pinned + slow decay.

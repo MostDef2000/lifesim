@@ -1,0 +1,1223 @@
+"""#529 (society S1) -- resident initiative: from starting traits to own goals.
+
+The planner sits behind the existing ``_advance_character`` gates in
+``app.actions.lifecycle`` and only ever runs for eligible ordinary residents
+(living, ownerless, ``type=npc``, AUTONOMOUS, not a scripted role) while the
+presence authority flag is ON. With the flag OFF the legacy utility path is
+byte-identical (D4). Owned characters never enter this path.
+
+One decision commits ONE nearest step: a remote action enqueues a MOVE only
+and the intended action is retained in the persisted plan, revalidated after
+arrival. Plan transitions are logged as ``RESIDENT_PLAN`` events (public
+codes only -- never private state, personality or prompts).
+
+ResidentState fields (D1): ``skills`` is read by the planner (the seeded
+``crafting`` skill gates CREATIVE_WORK; a missing skill is unknown, never
+implicit expertise). ``aspiration`` is the persisted goal frame seeded from
+the personality ambition axis -- the planner derives ``goal_key`` from the
+chosen activity today, and the frame is the hand-off surface for #531/#533.
+``habits``/``mood`` are seeded neutral and intentionally not read yet:
+they are the reserved evolution surface for #533 (experience-driven
+habit/skill/personality change), kept in the schema now so #533 needs no
+migration. ``plan.reconsider_on`` IS read: a waiting resident re-evaluates
+before ``retry_at_game`` when a listed trigger matches current facts
+(critical need, resource/access/skill change -- see ``_context_signature``).
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, Optional
+
+from sqlalchemy.orm import Session
+
+from app.actions import arbiter
+from app.db.models import (
+    Character,
+    CharacterPersonality,
+    CharacterTask,
+    Location,
+    LocationLink,
+    Organization,
+    ResidentState,
+    WorldEvent,
+    WorldObject,
+)
+from app.events.events import EventType, log_event
+
+RESIDENT_SCHEMA_VERSION = 1
+BACKOFF_MINUTES = (15, 30, 60)
+# After this many refusals for the same blocked fingerprint the planner
+# stops re-committing that activity until the context signature changes
+# (changed facts), instead of cycling forever at the capped backoff.
+MAX_ATTEMPTS = 3
+_RECONSIDER_DEFAULT = [
+    "completion", "refusal", "critical_need", "resource_change",
+    "access_change", "skill_change",
+]
+
+_BASE_CANDIDATES = frozenset(
+    {"SLEEP", "EAT", "DRINK", "WORK", "BUY_ITEM", "CREATIVE_WORK"}
+)
+_GOAL_KEY = {
+    "SLEEP": "rest",
+    "EAT": "eat",
+    "DRINK": "drink",
+    "WORK": "work",
+    "BUY_ITEM": "acquire_food",
+    "CREATIVE_WORK": "craft",
+    "SOCIALIZE": "socialize",
+    "SHARED_MEAL": "shared_meal",
+}
+_PLAN_ACTIVE = ("moving", "running", "waiting")
+_TASK_TERMINAL = ("completed", "failed", "cancelled")
+
+
+# ---------- eligibility ----------
+
+def is_scripted_role(session: Session, char: Character) -> bool:
+    """Explicit scripted-role exclusion (D4/D6): anything that is not an
+    ordinary AUTONOMOUS resident, plus the provisioned pier concierge
+    (Anna) by her deterministic provisioning id -- never by name."""
+    if getattr(char, "control_mode", None) != "AUTONOMOUS":
+        return True
+    try:
+        from app.simulation.engine import offer_anna_character_id
+
+        if char.id == offer_anna_character_id(char.world_id):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def is_eligible_resident(
+    session: Session, char: Character, settings: Any
+) -> bool:
+    if not arbiter.flag_enabled(settings):
+        return False
+    if not char.alive or char.user_id is not None or char.type != "npc":
+        return False
+    return not is_scripted_role(session, char)
+
+
+# ---------- state ----------
+
+def get_or_create_state(
+    session: Session, char: Character, now: int
+) -> ResidentState:
+    """Load the resident state row, seeding deterministic dispositions.
+
+    Skills are seeded only from supported deterministic capabilities
+    (a craft interest grounds the crafting skill); a missing skill stays
+    unknown and is never read as implicit expertise.
+    """
+    state = session.get(ResidentState, char.id)
+    if state is not None:
+        return state
+    personality = session.get(CharacterPersonality, char.id)
+    interests = []
+    ambition = 50
+    if personality is not None:
+        interests = [str(i).strip().lower() for i in (personality.interests or [])]
+        ambition = int(personality.ambition)
+    skills: Dict[str, Any] = {}
+    if any(
+        key in text
+        for text in interests
+        for key in ("craft", "workshop", "wood", "handmade")
+    ):
+        skills["crafting"] = 1
+    aspiration = {
+        "key": "prosper" if ambition >= 60 else "sustain",
+        "params": {},
+        "status": "active",
+        "reconsider_on": list(_RECONSIDER_DEFAULT),
+    }
+    state = ResidentState(
+        character_id=char.id,
+        schema_version=RESIDENT_SCHEMA_VERSION,
+        revision=0,
+        updated_game=int(now),
+        skills=skills,
+        habits={},
+        mood={"valence": 50},
+        aspiration=aspiration,
+        plan=None,
+    )
+    session.add(state)
+    session.flush()
+    return state
+
+
+def _save_plan(state: ResidentState, plan: Optional[Dict[str, Any]], ts: int) -> None:
+    state.plan = dict(plan) if plan is not None else None
+    state.updated_game = int(ts)
+
+
+def task_params(task: CharacterTask) -> Dict[str, Any]:
+    try:
+        params = json.loads(task.parameters or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return params if isinstance(params, dict) else {}
+
+
+def is_resident_task(task: CharacterTask) -> bool:
+    return "resident_plan_id" in task_params(task)
+
+
+# ---------- small fact helpers ----------
+
+def _community_org(session: Session, world_id: str) -> Optional[Organization]:
+    return (
+        session.query(Organization)
+        .filter_by(world_id=world_id, type="community")
+        .first()
+    )
+
+
+def _has_active_task(session: Session, character_id: str) -> bool:
+    return (
+        session.query(CharacterTask)
+        .filter_by(character_id=character_id, status="active")
+        .first()
+        is not None
+    )
+
+
+def _target_free(session: Session, target: Character) -> bool:
+    """A willing free partner: alive ordinary NPC without active work
+    (an active IDLE rest does not make a resident busy)."""
+    if target is None or not target.alive:
+        return False
+    if target.type != "npc" or target.user_id is not None:
+        return False
+    if is_scripted_role(session, target):
+        return False
+    active = (
+        session.query(CharacterTask)
+        .filter_by(character_id=target.id, status="active")
+        .first()
+    )
+    return active is None or active.task_type == "IDLE"
+
+
+def target_busy_during(
+    session: Session, target_id: str, start: int, end: int
+) -> bool:
+    """True when the target held a non-IDLE task overlapping [start, end).
+
+    Window-based (not current-state) so bulk catch-up evaluates busyness
+    at the task's own interval, not at the tick's final clock.
+    """
+    if not target_id or end <= start:
+        return False
+    from sqlalchemy import or_
+
+    rows = (
+        session.query(CharacterTask)
+        .filter(
+            CharacterTask.character_id == target_id,
+            CharacterTask.task_type != "IDLE",
+            CharacterTask.status.in_(["active", "completed"]),
+            CharacterTask.started_at.isnot(None),
+            CharacterTask.started_at < end,
+            or_(
+                CharacterTask.ends_at.is_(None),
+                CharacterTask.ends_at > start,
+            ),
+        )
+        .limit(1)
+        .all()
+    )
+    return bool(rows)
+
+
+def _reason_code_from_validator(reason: Optional[str]) -> str:
+    text = str(reason or "")
+    if "No food" in text or "food" in text.lower() and "available" in text:
+        return "no_food"
+    if "water" in text.lower():
+        return "no_water"
+    if "Insufficient funds" in text:
+        return "insufficient_funds"
+    if "no food stock" in text.lower():
+        return "stock_unavailable"
+    if "social" in text.lower() or "target" in text.lower():
+        return "partner_unavailable"
+    if "wood_pile" in text or "materials" in text.lower():
+        return "no_materials"
+    return "task_failed"
+
+
+def _backoff(attempts: int) -> int:
+    return BACKOFF_MINUTES[min(max(int(attempts), 0), len(BACKOFF_MINUTES) - 1)]
+
+
+def _blocked_fingerprint(activity: Optional[str], reason_code: Optional[str]) -> str:
+    """The ONE blocked-fingerprint format (activity:reason_code), written
+    by every wait/refusal path and compared by every re-decision."""
+    return f"{activity or 'none'}:{reason_code or 'no_feasible_action'}"
+
+
+def _context_signature(
+    session: Session, world_id: str, char: Character, settings: Any,
+    state: Optional[ResidentState] = None,
+    target_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Coarse fact signature of a waiting resident's world.
+
+    Needs are bucketed (25-point bands) so ordinary decay does not look
+    like a fact change; resource availability, criticality, location,
+    skills and partner freedom are exact. Stored in the plan when a wait
+    begins; a later mismatch on a ``reconsider_on`` trigger re-evaluates
+    the resident before ``retry_at_game``.
+    """
+    from app.db.models import CharacterNeeds, ResourceBalance
+
+    needs = session.get(CharacterNeeds, char.id)
+    thresholds: Dict[str, Any] = {}
+    if settings is not None:
+        thresholds = getattr(settings.needs, "critical_thresholds", {}) or {}
+    else:
+        # fail_task carries no settings; use the config-default thresholds
+        # so stored and recomputed signatures stay comparable.
+        thresholds = {"hunger": 20.0, "thirst": 20.0, "energy": 10.0}
+    buckets: Dict[str, Any] = {}
+    critical: Dict[str, Any] = {}
+    for key in ("hunger", "thirst", "energy", "social"):
+        value = getattr(needs, key, None) if needs is not None else None
+        buckets[key] = int(float(value) // 25) if value is not None else None
+        threshold = thresholds.get(key)
+        critical[key] = bool(
+            value is not None and threshold is not None
+            and float(value) < float(threshold)
+        )
+
+    community = _community_org(session, world_id)
+    kitchen = (
+        session.query(Location)
+        .filter_by(world_id=world_id, type="kitchen")
+        .order_by(Location.id)
+        .first()
+    )
+    food_locations = {char.location_id}
+    if kitchen is not None:
+        food_locations.add(kitchen.id)
+    food_query = session.query(WorldObject).filter(
+        WorldObject.world_id == world_id,
+        WorldObject.location_id.in_(sorted(food_locations)),
+        WorldObject.object_type.like("food%"),
+        WorldObject.quantity >= 1,
+    )
+    if community is not None:
+        from sqlalchemy import or_
+
+        food_query = food_query.filter(or_(
+            WorldObject.owner_character_id == char.id,
+            WorldObject.owner_organization_id == community.id,
+        ))
+    else:
+        food_query = food_query.filter(
+            WorldObject.owner_character_id == char.id
+        )
+    food_ok = food_query.first() is not None
+
+    water_ok = False
+    if community is not None:
+        per_drink = 0.5
+        if settings is not None:
+            per_drink = settings.economy.water_per_drink
+        balance = (
+            session.query(ResourceBalance)
+            .filter_by(
+                world_id=world_id, resource_key="water",
+                owner_type="organization", owner_id=str(community.id),
+            )
+            .first()
+        )
+        water_ok = balance is not None and balance.quantity >= per_drink
+
+    business = (
+        session.query(Organization)
+        .filter_by(world_id=world_id, type="business")
+        .first()
+    )
+    shop_ok = False
+    if business is not None:
+        shop = (
+            session.query(Location)
+            .filter_by(world_id=world_id, type="shop")
+            .order_by(Location.id)
+            .first()
+        )
+        if shop is not None:
+            shop_ok = (
+                session.query(WorldObject)
+                .filter(
+                    WorldObject.world_id == world_id,
+                    WorldObject.location_id == shop.id,
+                    WorldObject.owner_organization_id == business.id,
+                    WorldObject.object_type.like("food%"),
+                    WorldObject.quantity >= 1,
+                )
+                .first()
+                is not None
+            )
+
+    wood_rows = session.query(WorldObject).filter_by(
+        world_id=world_id, owner_character_id=char.id,
+        object_type="wood_pile",
+    ).all()
+    wood_ok = sum(row.quantity for row in wood_rows) >= 1
+
+    partner_free: Optional[bool] = None
+    if target_id:
+        target = session.get(Character, target_id)
+        partner_free = bool(
+            target is not None and _target_free(session, target)
+        )
+
+    skills = state.skills if state is not None else {}
+    return {
+        "location_id": char.location_id,
+        "buckets": buckets,
+        "critical": critical,
+        "food": food_ok,
+        "water": water_ok,
+        "shop": shop_ok,
+        "wood": wood_ok,
+        "skills": [[k, v] for k, v in sorted((skills or {}).items())],
+        "partner_free": partner_free,
+    }
+
+
+def _reconsider_triggered(
+    plan: Dict[str, Any], stored: Any, current: Dict[str, Any]
+) -> bool:
+    """True when a ``reconsider_on`` trigger matches the fact change
+    between the stored wait signature and the current one."""
+    if not isinstance(stored, dict):
+        return False
+    triggers = plan.get("reconsider_on") or _RECONSIDER_DEFAULT
+    if "critical_need" in triggers:
+        stored_crit = stored.get("critical") or {}
+        for key, is_critical in (current.get("critical") or {}).items():
+            if is_critical and not stored_crit.get(key):
+                return True
+    if "resource_change" in triggers:
+        for key in ("food", "water", "shop", "wood", "partner_free"):
+            if stored.get(key) != current.get(key):
+                return True
+    if "access_change" in triggers:
+        if stored.get("location_id") != current.get("location_id"):
+            return True
+    if "skill_change" in triggers:
+        if stored.get("skills") != current.get("skills"):
+            return True
+    return False
+
+
+def _plan_event(
+    session: Session,
+    world_id: str,
+    char: Character,
+    ts: int,
+    kind: str,
+    plan: Dict[str, Any],
+    *,
+    task_id: Optional[int] = None,
+    reason_code: Optional[str] = None,
+    cause_event_id: Optional[int] = None,
+    outcome_event_id: Optional[int] = None,
+    retry_at_game: Optional[int] = None,
+) -> int:
+    payload: Dict[str, Any] = {
+        "v": 1,
+        "kind": kind,
+        "plan_id": plan.get("id"),
+        "revision": plan.get("revision"),
+        "activity": plan.get("activity"),
+        "reason_code": reason_code or plan.get("reason_code"),
+    }
+    if task_id is not None:
+        payload["task_id"] = task_id
+    if cause_event_id is not None:
+        payload["cause_event_id"] = cause_event_id
+    if outcome_event_id is not None:
+        payload["outcome_event_id"] = outcome_event_id
+    if retry_at_game is not None:
+        payload["retry_at_game"] = retry_at_game
+    return log_event(
+        session, world_id, int(ts), EventType.RESIDENT_PLAN,
+        actor_id=char.id, location_id=char.location_id, payload=payload,
+    )
+
+
+def _find_task_event_id(
+    session: Session, world_id: str, character_id: str, task_id: int
+) -> Optional[int]:
+    rows = (
+        session.query(WorldEvent)
+        .filter(
+            WorldEvent.world_id == world_id,
+            WorldEvent.actor_id == character_id,
+            WorldEvent.event_type.in_(
+                [EventType.TASK_COMPLETED.value, EventType.TASK_FAILED.value]
+            ),
+        )
+        .order_by(WorldEvent.id.desc())
+        .limit(20)
+        .all()
+    )
+    for row in rows:
+        try:
+            payload = json.loads(row.payload or "{}")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(payload, dict) and payload.get("task_id") == task_id:
+            return row.id
+    return None
+
+
+# ---------- MOVE route validation (D6) ----------
+
+def validate_move_params(
+    session: Session, world_id: str, char: Character, params: Dict[str, Any]
+) -> bool:
+    """Re-prove a resident MOVE at activation AND at arrival: origin,
+    directed edges, summed duration and destination access. An invalid
+    arrival is refused without any location change (no teleport)."""
+    path = params.get("path")
+    if not isinstance(path, list) or len(path) < 2:
+        return False
+    if path[0] != params.get("from") or path[0] != char.location_id:
+        return False
+    total = 0
+    for a, b in zip(path, path[1:]):
+        link = (
+            session.query(LocationLink)
+            .filter_by(world_id=world_id, from_location_id=a, to_location_id=b)
+            .first()
+        )
+        if link is None:
+            return False
+        total += int(link.travel_minutes)
+    expected = params.get("total_minutes")
+    if expected is not None and int(expected) != total:
+        return False
+    dest = session.get(Location, path[-1])
+    if dest is None or dest.world_id != world_id:
+        return False
+    access = dest.access_level
+    if access not in (None, "public") and dest.id != char.home_location_id:
+        return False
+    return True
+
+
+# ---------- prerequisite revalidation before gradual restore (D6) ----------
+
+def prerequisite_invalidated(
+    session: Session, char: Character, task: CharacterTask, settings: Any
+) -> Optional[str]:
+    """Reason code when a resident task's facts no longer hold, else None.
+
+    Checked BEFORE any gradual restore interval is applied, so a resident
+    never banks recovery for work whose prerequisites have collapsed.
+    """
+    if not is_resident_task(task):
+        return None
+    params = task_params(task)
+    world_id = char.world_id
+    tt = task.task_type
+    if tt == "EAT":
+        obj = session.get(WorldObject, params.get("object_id"))
+        if obj is None or obj.quantity < 1 or obj.location_id != char.location_id:
+            return "no_food"
+        community = _community_org(session, world_id)
+        if obj.owner_character_id == char.id:
+            return None
+        if community is not None and obj.owner_organization_id == community.id:
+            return None
+        return "no_food"
+    if tt == "DRINK":
+        from app.db.models import ResourceBalance
+
+        community = _community_org(session, world_id)
+        if community is None:
+            return "no_water"
+        balance = (
+            session.query(ResourceBalance)
+            .filter_by(
+                world_id=world_id, resource_key="water",
+                owner_type="organization", owner_id=str(community.id),
+            )
+            .first()
+        )
+        per_drink = 0.5
+        if settings is not None:
+            per_drink = settings.economy.water_per_drink
+        if balance is None or balance.quantity < per_drink:
+            return "no_water"
+        return None
+    if tt == "BUY_ITEM":
+        obj = session.get(WorldObject, params.get("object_id"))
+        if obj is None or obj.quantity < 1:
+            return "stock_unavailable"
+        from app.economy import get_balance, open_account
+
+        acc = open_account(session, world_id, "character", char.id)
+        if get_balance(session, acc.id) < int(params.get("price", 0)):
+            return "insufficient_funds"
+        return None
+    if tt == "CREATIVE_WORK":
+        rows = session.query(WorldObject).filter_by(
+            world_id=world_id, owner_character_id=char.id,
+            object_type="wood_pile",
+        ).all()
+        if sum(row.quantity for row in rows) < 1:
+            return "no_materials"
+        return None
+    if tt in ("SOCIALIZE", "SHARED_MEAL"):
+        target = session.get(Character, params.get("target_id"))
+        if target is None or not target.alive:
+            return "partner_unavailable"
+        if target.location_id != char.location_id:
+            return "partner_unavailable"
+        if target_busy_during(
+            session, target.id, task.started_at or 0, task.ends_at or 0
+        ):
+            return "partner_busy"
+        if tt == "SHARED_MEAL":
+            bindings = params.get("food_bindings")
+            if bindings:
+                community = _community_org(session, world_id)
+                for binding in bindings:
+                    row = session.get(WorldObject, binding.get("object_id"))
+                    if (
+                        row is None
+                        or row.quantity < int(binding.get("quantity", 0))
+                        or community is None
+                        or row.owner_organization_id != community.id
+                    ):
+                        return "no_food"
+            else:
+                community = _community_org(session, world_id)
+                if community is None:
+                    return "no_food"
+                rows = session.query(WorldObject).filter(
+                    WorldObject.world_id == world_id,
+                    WorldObject.location_id == char.location_id,
+                    WorldObject.owner_organization_id == community.id,
+                    WorldObject.object_type.like("food%"),
+                ).all()
+                if sum(row.quantity for row in rows) < 2:
+                    return "no_food"
+        return None
+    return None
+
+
+def _shared_meal_bindings(
+    session: Session, world_id: str, kitchen_id: int
+) -> Optional[list]:
+    """Bind exactly 2 community-owned kitchen food units (never player
+    stock), in deterministic object-id order."""
+    community = _community_org(session, world_id)
+    if community is None:
+        return None
+    rows = (
+        session.query(WorldObject)
+        .filter(
+            WorldObject.world_id == world_id,
+            WorldObject.location_id == kitchen_id,
+            WorldObject.owner_organization_id == community.id,
+            WorldObject.object_type.like("food%"),
+            WorldObject.quantity >= 1,
+        )
+        .order_by(WorldObject.id)
+        .all()
+    )
+    bindings = []
+    left = 2
+    for row in rows:
+        if left <= 0:
+            break
+        take = min(int(row.quantity), left)
+        bindings.append({"object_id": row.id, "quantity": take})
+        left -= take
+    return bindings if left == 0 else None
+
+
+# ---------- decision ----------
+
+def _new_plan(
+    state: ResidentState, char: Character, activity: Optional[str],
+    grounded: Dict[str, Any], carry_attempts: int = 0,
+) -> Dict[str, Any]:
+    state.revision = int(state.revision or 0) + 1
+    return {
+        "id": f"{char.id}:plan:{state.revision}",
+        "revision": state.revision,
+        "goal_key": _GOAL_KEY.get(activity or "", "sustain"),
+        "activity": activity,
+        "grounded_params": dict(grounded or {}),
+        "next_step": None,
+        "task_id": None,
+        "status": "waiting",
+        "reason_code": None,
+        "trigger": "need",
+        "context_revision": state.revision,
+        "reconsider_on": list(_RECONSIDER_DEFAULT),
+        "attempts": int(carry_attempts),
+        "retry_at_game": None,
+        "blocked_fingerprint": None,
+        "blocked_context": None,
+        "decision_event_id": None,
+        "outcome_event_id": None,
+    }
+
+
+def decide(
+    session: Session, world_id: str, char: Character, now: int,
+    settings: Any, start_at: int,
+) -> Dict[str, bool]:
+    """One resident decision. Returns {"handled", "enqueued"}; handled
+    False means the caller must keep the legacy path."""
+    if not is_eligible_resident(session, char, settings):
+        return {"handled": False, "enqueued": False}
+    from app.actions.lifecycle import enqueue_task
+    from app.actions.ranker import rank_candidates
+    from app.world.seed_world import find_path
+
+    state = get_or_create_state(session, char, now)
+    # D6: never backdate a new ordinary decision to genesis after late
+    # provisioning -- floor at the creation/decision boundary.
+    ts = max(int(start_at), min(int(char.created_at or 0), int(now)))
+    plan = dict(state.plan) if isinstance(state.plan, dict) else None
+
+    # Reconcile an in-flight plan (restart safety net; terminal hooks
+    # normally settle first).
+    if plan is not None and plan.get("task_id") is not None:
+        task = session.get(CharacterTask, plan["task_id"])
+        if task is None:
+            plan = None
+            _save_plan(state, None, ts)
+        elif task.status in _TASK_TERMINAL:
+            settle_task_outcome(session, world_id, char, task, task.status, ts, settings)
+            plan = dict(state.plan) if isinstance(state.plan, dict) else None
+        else:
+            return {"handled": True, "enqueued": True}
+
+    # Reconsider triggers (round 2): a waiting resident re-evaluates
+    # before retry_at_game when reality changed on a listed trigger
+    # (critical need, resource/access/skill change vs the wait signature).
+    current_sig = _context_signature(
+        session, world_id, char, settings, state,
+        target_id=(
+            (plan.get("grounded_params") or {}).get("target_id")
+            if plan else None
+        ),
+    )
+    if (
+        plan is not None
+        and plan.get("status") == "waiting"
+        and plan.get("retry_at_game") is not None
+        and ts < int(plan["retry_at_game"])
+        and int(now) < int(plan["retry_at_game"])
+        and not _reconsider_triggered(
+            plan, plan.get("blocked_context"), current_sig
+        )
+    ):
+        return {"handled": True, "enqueued": False}
+
+    allowed = set(_BASE_CANDIDATES)
+    if getattr(settings.social, "enabled", False):
+        allowed |= {"SOCIALIZE", "SHARED_MEAL"}
+
+    skip_reason: Optional[str] = None
+    chosen = None
+    chosen_params: Dict[str, Any] = {}
+    shared_choice = None
+    for candidate in rank_candidates(session, world_id, char, ts, settings):
+        if candidate.action_type not in allowed:
+            continue
+        params = dict(candidate.params or {})
+        # Access rule parity with validate_move_params (round 2): never
+        # commit a MOVE toward a destination the arrival check refuses.
+        if candidate.needs_move_location_id is not None:
+            dest = session.get(Location, candidate.needs_move_location_id)
+            if (
+                dest is not None
+                and dest.access_level not in (None, "public")
+                and dest.id != char.home_location_id
+            ):
+                skip_reason = "route_unavailable"
+                continue
+        if candidate.action_type == "CREATIVE_WORK":
+            skills = state.skills if isinstance(state.skills, dict) else {}
+            if not (isinstance(skills.get("crafting"), int) and skills["crafting"] >= 1):
+                skip_reason = "no_materials"
+                continue
+            workshop_id = params.get("workshop_id")
+            workshop = session.get(Location, workshop_id) if workshop_id else None
+            if workshop is not None and workshop.capacity:
+                busy = 0
+                for other in session.query(Character).filter_by(
+                    world_id=world_id, alive=True, location_id=workshop.id
+                ).all():
+                    active = (
+                        session.query(CharacterTask)
+                        .filter_by(
+                            character_id=other.id, status="active",
+                            task_type="CREATIVE_WORK",
+                        )
+                        .first()
+                    )
+                    if active is not None:
+                        busy += 1
+                if busy >= int(workshop.capacity):
+                    skip_reason = "occupied"
+                    continue
+        elif candidate.action_type == "SOCIALIZE":
+            if candidate.needs_move_location_id is not None:
+                skip_reason = "partner_unavailable"
+                continue
+            target = session.get(Character, params.get("target_id"))
+            if target is None or target.location_id != char.location_id:
+                skip_reason = "partner_unavailable"
+                continue
+            if not _target_free(session, target):
+                skip_reason = "partner_busy"
+                continue
+        elif candidate.action_type == "SHARED_MEAL":
+            target = session.get(Character, params.get("target_id"))
+            if target is None or not _target_free(session, target):
+                skip_reason = "partner_busy"
+                continue
+            kitchen_id = candidate.needs_move_location_id or char.location_id
+            bindings = _shared_meal_bindings(session, world_id, kitchen_id)
+            if bindings is None:
+                skip_reason = "no_food"
+                continue
+            params["food_bindings"] = bindings
+        elif candidate.action_type == "EAT":
+            obj = session.get(WorldObject, params.get("object_id"))
+            community = _community_org(session, world_id)
+            if obj is None or not (
+                obj.owner_character_id == char.id
+                or (community is not None and obj.owner_organization_id == community.id)
+            ):
+                skip_reason = "no_food"
+                continue
+        if chosen is None:
+            chosen = candidate
+            chosen_params = params
+        if candidate.action_type == "SHARED_MEAL" and shared_choice is None:
+            shared_choice = (candidate, params)
+        # A feasible shared meal dominates plain SOCIALIZE (same partner,
+        # plus food); keep scanning past a SOCIALIZE pick for one.
+        if shared_choice is not None or chosen.action_type != "SOCIALIZE":
+            break
+
+    if (
+        shared_choice is not None
+        and chosen is not None
+        and chosen.action_type == "SOCIALIZE"
+        and not chosen.critical
+    ):
+        chosen, chosen_params = shared_choice
+
+    # Attempts carry across plans for the same blocked activity so the
+    # backoff escalates 15/30/60 instead of resetting every cycle; after
+    # MAX_ATTEMPTS the same activity is not re-committed until the
+    # context signature changes (changed facts).
+    prev_attempts = int(plan.get("attempts") or 0) if plan else 0
+    prev_fingerprint = plan.get("blocked_fingerprint") if plan else None
+    sig_changed = bool(
+        plan is not None
+        and plan.get("blocked_context") is not None
+        and plan.get("blocked_context") != current_sig
+    )
+    if chosen is not None and plan is not None and plan.get("status") == "waiting":
+        blocked_activity = (prev_fingerprint or "").split(":", 1)[0]
+        if (
+            blocked_activity == chosen.action_type
+            and prev_attempts >= MAX_ATTEMPTS
+            and not sig_changed
+        ):
+            plan["attempts"] = prev_attempts + 1
+            plan["retry_at_game"] = max(ts, int(now)) + _backoff(plan["attempts"])
+            _save_plan(state, plan, ts)
+            return {"handled": True, "enqueued": False}
+    carry_attempts = 0
+    if plan is not None and not sig_changed:
+        blocked_activity = (prev_fingerprint or "").split(":", 1)[0]
+        wanted = chosen.action_type if chosen else (plan.get("activity") or "none")
+        if blocked_activity == wanted:
+            carry_attempts = prev_attempts
+
+    # No specific skip reason means the ranked list was simply empty;
+    # keep the previous blocker's reason so the unchanged-facts check
+    # below recognizes the same blocker instead of re-emitting events.
+    prev_reason = plan.get("reason_code") if plan else None
+    fingerprint = _blocked_fingerprint(
+        plan.get("activity") if plan else None,
+        skip_reason or prev_reason or "no_feasible_action",
+    )
+
+    # Unchanged facts after a wait: extend the backoff silently -- an
+    # identical blocker must not emit endless decisions (D5/D6).
+    if (
+        chosen is None
+        and plan is not None
+        and plan.get("status") == "waiting"
+        and prev_fingerprint == fingerprint
+    ):
+        plan["attempts"] = prev_attempts + 1
+        plan["retry_at_game"] = max(ts, int(now)) + _backoff(plan["attempts"])
+        _save_plan(state, plan, ts)
+        return {"handled": True, "enqueued": False}
+
+    if chosen is None:
+        if plan is None:
+            plan = _new_plan(state, char, None, {}, carry_attempts=carry_attempts)
+        plan["status"] = "waiting"
+        plan["reason_code"] = skip_reason or "no_feasible_action"
+        plan["blocked_fingerprint"] = fingerprint
+        plan["blocked_context"] = current_sig
+        plan["attempts"] = int(plan.get("attempts") or 0) + 1
+        plan["retry_at_game"] = ts + _backoff(plan["attempts"])
+        plan["next_step"] = None
+        plan["task_id"] = None
+        event_id = _plan_event(
+            session, world_id, char, ts, "postponed", plan,
+            reason_code=plan["reason_code"],
+            retry_at_game=plan["retry_at_game"],
+        )
+        plan["decision_event_id"] = event_id
+        _save_plan(state, plan, ts)
+        return {"handled": True, "enqueued": False}
+
+    activity = chosen.action_type
+    if candidate_needs_move(chosen) is not None:
+        dest = candidate_needs_move(chosen)
+        path, total_min = find_path(session, world_id, char.location_id, dest)
+        if not path:
+            if plan is None:
+                plan = _new_plan(
+                    state, char, activity, chosen_params,
+                    carry_attempts=carry_attempts,
+                )
+            plan["status"] = "waiting"
+            plan["activity"] = activity
+            plan["grounded_params"] = dict(chosen_params)
+            plan["reason_code"] = "route_unavailable"
+            plan["blocked_fingerprint"] = _blocked_fingerprint(
+                activity, "route_unavailable"
+            )
+            plan["blocked_context"] = current_sig
+            plan["attempts"] = int(plan.get("attempts") or 0) + 1
+            plan["retry_at_game"] = ts + _backoff(plan["attempts"])
+            plan["next_step"] = None
+            plan["task_id"] = None
+            _plan_event(
+                session, world_id, char, ts, "refusal", plan,
+                reason_code="route_unavailable",
+                retry_at_game=plan["retry_at_game"],
+            )
+            _save_plan(state, plan, ts)
+            return {"handled": True, "enqueued": False}
+        plan = _new_plan(
+            state, char, activity, chosen_params,
+            carry_attempts=carry_attempts,
+        )
+        move_params = {
+            "path": path,
+            "total_minutes": total_min,
+            "from": char.location_id,
+            "resident_plan_id": plan["id"],
+            "resident_revision": plan["revision"],
+            "intended_activity": activity,
+            "intended_params": dict(chosen_params),
+        }
+        task = enqueue_task(
+            session, world_id, char, "MOVE", "need", move_params, ts, settings
+        )
+        if task is None:
+            return {"handled": True, "enqueued": False}
+        plan["status"] = "moving"
+        plan["next_step"] = "MOVE"
+        plan["task_id"] = task.id
+        plan["decision_event_id"] = _plan_event(
+            session, world_id, char, ts, "decision", plan, task_id=task.id
+        )
+        _save_plan(state, plan, ts)
+        return {"handled": True, "enqueued": True}
+
+    plan = _new_plan(
+        state, char, activity, chosen_params,
+        carry_attempts=carry_attempts,
+    )
+    task_params = dict(chosen_params)
+    task_params["resident_plan_id"] = plan["id"]
+    task_params["resident_revision"] = plan["revision"]
+    task = enqueue_task(
+        session, world_id, char, activity, "need", task_params, ts, settings
+    )
+    if task is None:
+        return {"handled": True, "enqueued": False}
+    plan["status"] = "running"
+    plan["next_step"] = activity
+    plan["task_id"] = task.id
+    plan["decision_event_id"] = _plan_event(
+        session, world_id, char, ts, "decision", plan, task_id=task.id
+    )
+    _save_plan(state, plan, ts)
+    return {"handled": True, "enqueued": True}
+
+
+def candidate_needs_move(candidate: Any) -> Optional[int]:
+    return candidate.needs_move_location_id
+
+
+# ---------- settlement ----------
+
+def _wait_after_refusal(
+    session: Session, world_id: str, char: Character, state: ResidentState,
+    plan: Dict[str, Any], ts: int, reason_code: str,
+    cause_event_id: Optional[int], settings: Any = None,
+) -> None:
+    plan["status"] = "waiting"
+    plan["reason_code"] = reason_code
+    plan["blocked_fingerprint"] = _blocked_fingerprint(
+        plan.get("activity"), reason_code
+    )
+    plan["blocked_context"] = _context_signature(
+        session, world_id, char, settings, state,
+        target_id=(plan.get("grounded_params") or {}).get("target_id"),
+    )
+    plan["attempts"] = int(plan.get("attempts") or 0) + 1
+    plan["retry_at_game"] = int(ts) + _backoff(plan["attempts"])
+    plan["next_step"] = None
+    _plan_event(
+        session, world_id, char, ts, "refusal", plan,
+        task_id=plan.get("task_id"), reason_code=reason_code,
+        cause_event_id=cause_event_id,
+        retry_at_game=plan["retry_at_game"],
+    )
+    _save_plan(state, plan, ts)
+
+
+def settle_task_outcome(
+    session: Session, world_id: str, char: Character, task: CharacterTask,
+    outcome: str, ts: int, settings: Any,
+) -> None:
+    """Settle the resident plan linked to a terminal task, exactly once.
+
+    A completed MOVE revalidates the intended action at the arrival
+    location before the next step is committed; anything else settles the
+    plan as completed or waiting-with-backoff. Never re-enqueues a
+    terminal task.
+    """
+    params = task_params(task)
+    plan_id = params.get("resident_plan_id")
+    if not plan_id:
+        return
+    state = session.get(ResidentState, char.id)
+    if state is None or not isinstance(state.plan, dict):
+        return
+    plan = dict(state.plan)
+    if plan.get("id") != plan_id or plan.get("task_id") != task.id:
+        return
+    if plan.get("outcome_event_id") is not None and plan.get("status") in (
+        "completed", "refused",
+    ):
+        return
+    # Already settled as a refusal wait for this exact task (the terminal
+    # hook ran; a later reconcile must not settle it a second time).
+    if plan.get("status") == "waiting" and plan.get("task_id") == task.id:
+        return
+    cause_id = _find_task_event_id(session, world_id, char.id, task.id)
+
+    if task.task_type == "MOVE" and outcome == "completed":
+        from app.actions.lifecycle import enqueue_task
+        from app.actions.validators import validate
+
+        intended = params.get("intended_activity")
+        intended_params = params.get("intended_params") or {}
+        ok, reason, needs_move, validated = validate(
+            session, world_id, char, intended, int(ts), settings,
+            params=dict(intended_params),
+        )
+        if ok and needs_move is None and intended:
+            new_params = dict(intended_params)
+            new_params.update(validated or {})
+            if intended == "SHARED_MEAL":
+                bindings = _shared_meal_bindings(
+                    session, world_id, char.location_id
+                )
+                if bindings is None:
+                    _wait_after_refusal(
+                        session, world_id, char, state, plan, ts,
+                        "no_food", cause_id, settings,
+                    )
+                    return
+                new_params["food_bindings"] = bindings
+            if intended == "SOCIALIZE":
+                target = session.get(Character, new_params.get("target_id"))
+                if target is None or target.location_id != char.location_id:
+                    _wait_after_refusal(
+                        session, world_id, char, state, plan, ts,
+                        "partner_unavailable", cause_id, settings,
+                    )
+                    return
+                if not _target_free(session, target):
+                    _wait_after_refusal(
+                        session, world_id, char, state, plan, ts,
+                        "partner_busy", cause_id, settings,
+                    )
+                    return
+            new_params["resident_plan_id"] = plan_id
+            new_params["resident_revision"] = plan.get("revision")
+            new_task = enqueue_task(
+                session, world_id, char, intended, "need", new_params,
+                int(ts), settings,
+            )
+            if new_task is not None:
+                plan["status"] = "running"
+                plan["next_step"] = intended
+                plan["task_id"] = new_task.id
+                plan["grounded_params"] = dict(new_params)
+                plan["reason_code"] = None
+                _plan_event(
+                    session, world_id, char, ts, "step_result", plan,
+                    task_id=task.id, cause_event_id=cause_id,
+                    outcome_event_id=cause_id,
+                )
+                _save_plan(state, plan, ts)
+                return
+        _wait_after_refusal(
+            session, world_id, char, state, plan, ts,
+            _reason_code_from_validator(reason), cause_id, settings,
+        )
+        return
+
+    if outcome == "completed":
+        plan["status"] = "completed"
+        plan["outcome_event_id"] = cause_id
+        plan["next_step"] = None
+        plan["retry_at_game"] = None
+        _plan_event(
+            session, world_id, char, ts, "step_result", plan,
+            task_id=task.id, cause_event_id=cause_id,
+            outcome_event_id=cause_id,
+        )
+        _save_plan(state, plan, ts)
+        return
+
+    if task.task_type == "MOVE":
+        reason_code = "route_unavailable"
+    else:
+        reason_code = (
+            prerequisite_invalidated(session, char, task, settings)
+            or "task_failed"
+        )
+    _wait_after_refusal(
+        session, world_id, char, state, plan, ts, reason_code, cause_id,
+        settings,
+    )
+
+
+def settle_dead_plans(
+    session: Session, world_id: str, ts: int, settings: Any
+) -> None:
+    """Death settles resident plans (D5): no plan outlives its resident."""
+    rows = (
+        session.query(ResidentState)
+        .join(Character, ResidentState.character_id == Character.id)
+        .filter(Character.world_id == world_id, Character.alive.is_(False))
+        .all()
+    )
+    for state in rows:
+        plan = state.plan
+        if not isinstance(plan, dict) or plan.get("status") not in _PLAN_ACTIVE:
+            continue
+        char = session.get(Character, state.character_id)
+        if char is None:
+            continue
+        plan = dict(plan)
+        plan["status"] = "refused"
+        plan["reason_code"] = "dead"
+        plan["next_step"] = None
+        _plan_event(
+            session, world_id, char, ts, "refusal", plan,
+            task_id=plan.get("task_id"), reason_code="dead",
+        )
+        _save_plan(state, plan, ts)
+
+
+# ---------- public projection (D7) ----------
+
+def project_activities(
+    session: Session, world_id: str, location_id: int
+) -> list:
+    """Read-only visible-resident activity projection for one location.
+
+    Restricted to planner-managed residents (a ResidentState row exists)
+    and to the exact D7 shape -- no extra keys.
+    """
+    chars = (
+        session.query(Character)
+        .filter_by(
+            world_id=world_id, location_id=location_id, alive=True, type="npc",
+        )
+        .order_by(Character.id)
+        .all()
+    )
+    entries = []
+    for char in chars:
+        state = session.get(ResidentState, char.id)
+        if state is None:
+            continue
+        plan = state.plan if isinstance(state.plan, dict) else None
+        task = (
+            session.query(CharacterTask)
+            .filter_by(character_id=char.id, status="active")
+            .first()
+        )
+        if task is None:
+            task = (
+                session.query(CharacterTask)
+                .filter_by(character_id=char.id, status="planned")
+                .order_by(CharacterTask.id)
+                .first()
+            )
+        plan_active = plan is not None and plan.get("status") in _PLAN_ACTIVE
+        if task is None and not plan_active:
+            continue
+        if task is not None:
+            activity = task.task_type
+            if task.status == "active":
+                phase = "moving" if activity == "MOVE" else "running"
+            else:
+                phase = "planned"
+        else:
+            activity = plan.get("activity")
+            phase = "waiting"
+        entry: Dict[str, Any] = {
+            "character_id": char.id,
+            "location_id": char.location_id,
+            "activity": activity,
+            "phase": phase,
+        }
+        if phase == "waiting" and plan is not None and plan.get("reason_code"):
+            entry["public_reason_code"] = plan["reason_code"]
+        if task is not None and task.ends_at is not None:
+            entry["until_game"] = task.ends_at
+        elif plan is not None and plan.get("retry_at_game") is not None:
+            entry["until_game"] = plan["retry_at_game"]
+        if plan is not None and plan.get("status") in ("completed", "refused"):
+            entry["last_result"] = plan["status"]
+        entries.append(entry)
+    return entries

@@ -614,6 +614,55 @@ def _t_object_crate_changed(ev, p, names) -> str:
     return "Ящик на причале"
 
 
+# #529: public reason codes of RESIDENT_PLAN payloads. Unknown codes drop
+# their clause entirely — a raw internal code never reaches the phrase.
+_RESIDENT_REASON = {
+    "occupied": "место занято",
+    "no_food": "нет еды",
+    "no_water": "нет воды",
+    "partner_unavailable": "собеседник недоступен",
+    "partner_busy": "собеседник занят",
+    "no_materials": "нет материалов",
+    "no_feasible_action": "нет подходящего дела",
+    "route_unavailable": "маршрут недоступен",
+    "task_failed": "дело не удалось",
+    "stock_unavailable": "товар закончился",
+    "insufficient_funds": "не хватает денег",
+    "dead": "житель умер",
+}
+
+
+def _t_resident_plan(ev, p, names) -> str:
+    # #529 (society S1): plan transitions only — the payload carries public
+    # codes (kind/activity/reason_code), never private state.
+    who = _who(names, ev.actor_id)
+    task = label(TASK_TYPE, p.get("activity"))
+    kind = p.get("kind")
+    if kind == "decision":
+        verb = _past(names, ev.actor_id, "решил", "решила")
+        text = f"{who} {verb}"
+    elif kind == "step_result":
+        verb = _past(names, ev.actor_id, "завершил шаг", "завершила шаг")
+        text = f"{who} {verb}"
+    elif kind == "refusal":
+        verb = _past(names, ev.actor_id, "отложил дело", "отложила дело")
+        text = f"{who} {verb}"
+    elif kind == "postponed":
+        verb = _past(names, ev.actor_id, "подождёт", "подождёт")
+        text = f"{who} {verb}"
+    elif kind == "goal_revised":
+        verb = _past(names, ev.actor_id, "пересмотрел план", "пересмотрела план")
+        text = f"{who} {verb}"
+    else:
+        return f"{who}: план жителя"
+    if task:
+        text += f" ({task})"
+    reason = _RESIDENT_REASON.get(p.get("reason_code") or "")
+    if reason:
+        text += f": {reason}"
+    return text
+
+
 def _t_object_burning(ev, p, names) -> str:
     obj = label(OBJECT_TYPE, p.get("object_type")) or "имущество"
     return f"Пожар: горит {obj}"
@@ -754,6 +803,7 @@ TEMPLATES = {
     "TRAVEL_EXTERNAL_RETURNED": _t_travel_returned,
     "WEATHER_CHANGED": _t_weather,
     "OBJECT_CRATE_CHANGED": _t_object_crate_changed,
+    "RESIDENT_PLAN": _t_resident_plan,
     "OBJECT_BURNING": _t_object_burning,
     "OBJECT_BURNED": _t_object_burned,
     "OBJECT_DESTROYED": _t_object_destroyed,

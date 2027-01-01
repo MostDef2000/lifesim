@@ -532,7 +532,7 @@ def test_event_count_and_fallback_untouched():
     # now 46 (m2/m11/m4 pins updated deliberately; #465 adds
     # CREATIVE_WORK_COMPLETED; count pin only). #477 adds CREATURE_MOVED/
     # CREATURE_INTERACTED -> 48.
-    assert len(EventType) == 49
+    assert len(EventType) == 50
     # Fallback path (П2) bytes untouched: templates and the trip tail stay.
     import app.api.dialogue as dialogue
 
