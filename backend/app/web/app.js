@@ -6,6 +6,7 @@
    entry/views/scene -> shared DOM helpers; helpers import nothing. */
 import { el } from "./dom.js";
 import { createSessionController } from "./session-controller.js";
+import { createLensController } from "./lens-controller.js";
 
 const app = document.getElementById("app");
 const toastEl = document.getElementById("toast");
@@ -475,13 +476,16 @@ function patchPierActivitySurfaces() {
     chatCap.hidden = !mine;
   }
   if (key !== lastPierActivityKey) {
+    // R6 fix round: getSnapshot() hands the view copies, so marking a
+    // frame stale here never touches controller-owned state; the
+    // controller recomputes the same staleness for every snapshot.
     let lensChanged = false;
-    for (const frame of lensState.stack || []) {
+    for (const frame of (lensController ? lensController.getSnapshot().stack : [])) {
       const ctx = frame && frame.activityContext;
       if (!ctx) continue;
       const now = act && String(act.character_id) === String(ctx.character_id) ? act : null;
       const nowKey = now ? `${now.activity}|${now.slot}` : "";
-      if (nowKey !== `${ctx.activity}|${ctx.slot}` && !frame.activityStale) {
+      if (nowKey !== `${ctx.activity}|${ctx.slot}`) {
         frame.activityStale = true;
         lensChanged = true;
       }
@@ -1416,7 +1420,7 @@ async function api(path, opts = {}) {
     // .detail alone would strand the options list server-side.
     throw Object.assign(new Error(String(detail)),
       { status: res.status, detail, data,
-        ...(lensFlight ? { retryAfter: res.headers.get("Retry-After") } : {}) });
+        ...(lensFlight ? { retryAfter: res.headers?.get?.("Retry-After") } : {}) });
   }
   // #269: validate the world body BEFORE any publication — an empty or
   // malformed 200 is a failure (honest «н/д»), never a cached fake or a
@@ -3820,24 +3824,12 @@ function mmoTopPill() {
     lensButton, diaryLink);
 }
 
-const lensState = { open: false, notice: false, host: null, stack: [], seq: 0,
+/* R6 (#504): lensState is VIEW state only (open/notice/host/drag/marks/
+   hint). The inspection flight, DTOs and breadcrumb stack are owned by
+   lens-controller.js; the view reads them via getSnapshot(). */
+const lensState = { open: false, notice: false, host: null,
   bound: false, drag: null, outline: null, markLayer: null, markWrapper: null, hint: "" };
 const LENS_HINT = "Выберите место или объект. На снимке можно выделить область.";
-/* #491 D3: generic visibility refusal reasons (server detail prefix). */
-const LENS_REFUSAL_REASONS = {
-  OUT_OF_REACH: "Выбранная деталь вне досягаемости с этого места.",
-  NOT_VISIBLE: "Выбранное сейчас не видно с этого места.",
-  CLOSED: "Это место закрыто для осмотра.",
-  UNAVAILABLE: "Осмотр сейчас недоступен.",
-};
-const LENS_HTTP_ERRORS = {
-  403: "Наблюдение недоступно этому персонажу.",
-  404: "Место или объект недоступны для осмотра.",
-  409: "Снимок ещё не готов или его нельзя повторить.",
-  422: "Не удалось осмотреть выбранную область.",
-  429: "Лимит осмотров достигнут. Попробуйте позже.",
-  503: "Сервис осмотра недоступен.",
-};
 const LENS_STALE_REASONS = {
   target_missing: "цель исчезла", observer_moved: "персонаж переместился",
   target_moved: "цель переместилась", appearance_changed: "внешность изменилась",
@@ -3852,7 +3844,7 @@ function tagLensAsset(img, kind, assetId, targetId = S.character?.id) {
 }
 
 function lensFrame() {
-  return lensState.stack[lensState.stack.length - 1];
+  return lensController ? lensController.getSnapshot().frame : null;
 }
 
 function clearLensDrag() {
@@ -3862,13 +3854,11 @@ function clearLensDrag() {
 }
 
 function resetLens() {
-  if (!lensState.host) return;
   clearLensDrag();
-  ++lensState.seq;
-  lensState.stack = [];
+  if (lensController) lensController.reset();
   lensState.open = lensState.notice = false;
   lensState.hint = "";
-  renderLens();
+  if (lensState.host) renderLens();
 }
 
 function toggleLens() {
@@ -3895,26 +3885,15 @@ function lensTargetLabel(target) {
     region: "Район", creature: "Существо" }[kind] || "Снимок";
 }
 
-/* #491 D6: album open is GET-only and timestamped; re-clicking an old
-   photo never generates or mutates world state. */
+/* #491 D6 / R6 (#504): album open is GET-only and timestamped; re-clicking
+   an old photo never generates or mutates world state. The controller owns
+   the frame (and voids any outstanding flight); this adapter only opens
+   the card. */
 function openAlbumObservation(item) {
   if (!item || item.id == null || !S.character) return;
   if (!lensState.open) toggleLens();
-  const area = item.area && typeof item.area === "object"
-    ? item.area : { kind: "full", x: 0, y: 0, w: 10000, h: 10000 };
-  const frame = {
-    body: { observer_character_id: String(S.character.id), target: item.target,
-      area, camera: { view: "scene", yaw: 0, pitch: 0, zoom: 1 } },
-    label: lensTargetLabel(item.target),
-    dto: item,
-    message: item.status === "pending" ? "Готовим снимок…"
-      : (item.status === "ready" ? "" : "Снимок недоступен."),
-    retryable: item.retryable === true,
-    mark: { area },
-  };
-  lensState.stack = [frame];
   lensState.hint = "";
-  renderLens();
+  lensController.openAlbum(item);
 }
 
 function lensMarkArea(frame) {
@@ -3966,7 +3945,10 @@ function paintLensAssetMark(frame, area) {
 }
 
 function renderLens() {
-  const { host, open, notice, stack, hint } = lensState;
+  const { host, open, notice, hint } = lensState;
+  if (!host) return;
+  const snap = lensController ? lensController.getSnapshot() : null;
+  const stack = snap ? snap.stack : [];
   document.body.classList.toggle("m3-lens", open);
   const button = document.querySelector(".m3-lens-slot");
   if (button) {
@@ -3977,7 +3959,7 @@ function renderLens() {
   host.hidden = !open;
   clearLensMark();
   if (!open) { host.replaceChildren(); return; }
-  const frame = lensFrame();
+  const frame = snap ? snap.frame : null;
   const heading = el("h2", { tabindex: "-1" }, "Лупа");
   const restoreFocus = host.contains(document.activeElement);
   const kids = [heading];
@@ -3987,34 +3969,14 @@ function renderLens() {
         stack.map(entry => el("li", entry === frame ? { "aria-current": "step" } : {}, lensLabel(entry)))));
     }
     kids.push(el("button", { type: "button", onclick: async () => {
-      if (stack.length > 1) {
-        ++lensState.seq;
-        lensState.stack.pop();
-        lensState.hint = "";
-        renderLens();
-        return;
-      }
-      // #491 D6: lazy GET-only Back from the album via the safe parent id.
-      const parentId = frame.dto.parent_observation_id;
-      const seq = ++lensState.seq;
-      try {
-        const data = await api(`/visual/observations/${parentId}`);
-        if (seq !== lensState.seq) return;
-        const dto = data?.observation;
-        if (!dto?.id) throw new Error("Missing parent observation");
-        lensState.stack = [{
-          body: { observer_character_id: String(S.character.id), target: dto.target,
-            area: dto.area || { kind: "full", x: 0, y: 0, w: 10000, h: 10000 },
-            camera: { view: "scene", yaw: 0, pitch: 0, zoom: 1 } },
-          label: lensTargetLabel(dto.target),
-          dto, message: "",
-          mark: frame.dto.area ? { area: frame.dto.area } : undefined,
-        }];
-        lensState.hint = "";
-        renderLens();
-      } catch {
-        if (seq === lensState.seq) showLensHint("Не удалось открыть исходный снимок.");
-      }
+      // R6 (#504): Back (pop or lazy GET-only parent) is controller-owned
+      // and flight-guarded; a failed lazy GET surfaces as the hint.
+      lensState.hint = "";
+      const beforeId = lensFrame()?.dto?.id;
+      await lensController.back();
+      const after = lensFrame();
+      if (after && beforeId != null && String(after.dto?.id) === String(beforeId)
+        && after.message) showLensHint(after.message);
     } }, "Назад"));
   }
   kids.push(el("p", { class: "m3-lens-hint", role: "status" }, hint || LENS_HINT));
@@ -4053,6 +4015,8 @@ function renderLens() {
       else if (frame.fragment) kids.push(el("img", { class: "m3-lens-fragment",
         src: frame.fragment, alt: "Фрагмент исходного снимка" }));
       kids.push(el("p", { role: "status" }, frame.message));
+      if (frame.pending) kids.push(el("button", { type: "button",
+        onclick: () => cancelLensObservation() }, "Остановить"));
       if (frame.retryable) kids.push(el("button", { type: "button",
         onclick: () => requestLensObservation(frame, true) }, "Повторить"));
       else if (!frame.pending && frame.preview && frame.body) {
@@ -4090,118 +4054,63 @@ function lensPreviewNode({ url, area, ratio }, dimmed = false) {
   return node;
 }
 
+/* R6 (#504): view adapter — turns a DOM/scene selection into the plain
+   selection data the lens controller owns (target, label, area, camera,
+   optional flat geometry, parent observation ID OR source asset ID, lesson
+   flag, preview descriptor). Image measurements stay here in the view;
+   the controller builds the exact POST body and owns the flight. */
 function startLensObservation(target, label, area, view,
-  { parent, assetId, image, previewArea = area, mark, lesson,
+  { parentObservationId, assetId, image, previewArea = area, mark, lesson,
     geometry, cameraOverride, previewOverride } = {}) {
   if (!lensState.open || !S.user || S.character?.id == null) return;
-  const body = { observer_character_id: String(S.character.id), target, area,
-    camera: cameraOverride || { view, yaw: 0, pitch: 0, zoom: 1 } };
-  // #491: 3D geometry rides only when the selection carried it (legacy
-  // bodies stay byte-identical).
-  if (geometry) {
-    if (geometry.anchor_offset) body.anchor_offset = geometry.anchor_offset;
-    if (geometry.surface_kind) body.surface_kind = geometry.surface_kind;
-    if (geometry.surface_part) body.surface_part = geometry.surface_part;
-    if (typeof geometry.depth === "number") body.depth = geometry.depth;
-    if (geometry.camera3d) body.camera3d = geometry.camera3d;
-    if (geometry.viewport) body.viewport = geometry.viewport;
-    if (geometry.parent_location_id != null) {
-      body.parent_location_id = geometry.parent_location_id;
-    }
-    if (geometry.entity_version != null) body.entity_version = geometry.entity_version;
-  }
-  if (parent) body.parent_observation_id = parent.dto.id;
-  else if (assetId != null) body.source_asset_id = assetId;
-  const frame = { body, label, mark, lesson: lesson === true };
-  // #490 D3: capture the target's CURRENT pier work separately from the
-  // saved observation; a later change marks the frame stale in place
-  // (patchPierActivitySurfaces) without regenerating or rewriting it.
-  const actCtx = pierActivityForCharacter(target && target.id);
-  if (actCtx) {
-    frame.activityContext = {
-      character_id: actCtx.character_id, activity: actCtx.activity,
-      slot: actCtx.slot, day: actCtx.day,
-    };
-  }
-  if (previewOverride) frame.preview = previewOverride;
+  let preview = previewOverride || undefined;
   const url = image?.currentSrc || image?.src;
-  if (!frame.preview && url && image.naturalWidth && image.naturalHeight) {
+  if (!preview && url && image.naturalWidth && image.naturalHeight) {
     const { kind, x, y, w, h } = previewArea;
     const clamp = n => Math.max(0, Math.min(8000, n - 1000));
-    frame.preview = { url, ratio: image.naturalWidth / image.naturalHeight,
+    preview = { url, ratio: image.naturalWidth / image.naturalHeight,
       area: kind === "point" ? { x: clamp(x), y: clamp(y), w: 2000, h: 2000 } : { x, y, w, h } };
   }
-  lensState.stack = parent ? [...lensState.stack, frame] : [frame];
-  requestLensObservation(frame);
+  lensState.hint = "";
+  lensController.startInspect({
+    target, label, area,
+    camera: cameraOverride || { view, yaw: 0, pitch: 0, zoom: 1 },
+    geometry,
+    parentObservationId,
+    sourceAssetId: assetId,
+    lesson: lesson === true,
+    preview,
+    mark,
+  });
+  const frame = lensController.getSnapshot().frame;
+  if (frame) void requestLensObservation(frame);
 }
 
 function lensFlightCurrent(flight) {
-  return lensState.seq === flight.seq && S.user === flight.user
-    && String(S.character?.id) === flight.characterId;
+  return lensController ? lensController.isCurrent(flight) : false;
 }
 
+/* R6 fix round: explicit request cancel (the «Остановить» control while
+   pending) — stops the wait and aborts the flight without closing the
+   card; hiding the card stays a separate, non-cancelling action. */
+function cancelLensObservation() {
+  lensController.cancel();
+}
+
+/* R6 (#504): thin retry adapter — the controller decides fresh POST vs
+   retry:true vs GET-only resume; this adapter only owns the Exila lesson
+   fallback presentation. */
 async function requestLensObservation(frame, retry = false) {
-  const flight = { seq: ++lensState.seq, user: S.user, characterId: frame.body.observer_character_id };
-  frame.dto = null;
-  frame.pending = true;
-  frame.refused = false;
-  frame.retryable = false;
-  frame.message = "Готовим снимок…";
+  void retry;
   lensState.hint = "";
-  renderLens();
-  try {
-    const body = retry ? { ...frame.body, retry: true } : frame.body;
-    let response = await api("/visual/observations", { method: "POST", body, lensFlight: flight });
-    for (let attempt = 0; lensFlightCurrent(flight); attempt++) {
-      const dto = response?.observation;
-      if (!dto?.id) throw new Error("Missing observation");
-      frame.fragment = dto.fragment_url || frame.fragment;
-      if (dto.status !== "pending") {
-        frame.dto = dto;
-        if (dto.status !== "ready" || !dto.asset?.url) {
-          frame.retryable = dto.retryable === true;
-          frame.message = "Снимок недоступен." + (dto.error_code ? ` (${dto.error_code})` : "");
-        }
-        break;
-      }
-      if (attempt === 60) {
-        frame.message = "Снимок ещё не готов. Ожидание остановлено.";
-        break;
-      }
-      if (lensState.open && dto.fragment_url && !frame.preview) renderLens();
-      const nextPoll = new Promise(resolve => setTimeout(resolve, 2000));
-      await nextPoll;
-      if (!lensFlightCurrent(flight)) return;
-      response = await api(`/visual/observations/${dto.id}`, { lensFlight: flight });
-    }
-  } catch (error) {
-    if (!lensFlightCurrent(flight)) return;
-    if (error.status === 503 && frame.lesson) {
-      // #477 PR-6 D4: observations disabled — a guidance fallback, not a
-      // broken lens error state.
-      toast("Осмотр сейчас недоступен — ключ у лап Эксилы, подойди ближе");
-      lensState.stack = [];
-      lensState.hint = "";
-      lensState.notice = false;
-      if (lensState.open) toggleLens();
-      return;
-    }
-    frame.message = LENS_HTTP_ERRORS[error.status] || "Не удалось получить снимок.";
-    const refusal = /OUT_OF_REACH|NOT_VISIBLE|CLOSED|UNAVAILABLE/
-      .exec(String(error.detail || error.message || ""));
-    if (refusal) {
-      frame.message = LENS_REFUSAL_REASONS[refusal[0]];
-      frame.refused = true;
-    }
-    if (error.status === 429 && /^\d+$/.test(error.retryAfter || "")) {
-      frame.message += ` Повторный запрос через ${error.retryAfter} сек.`;
-    }
+  const result = await lensController.retry();
+  const error = result && result.error;
+  if (error && error.status === 503 && frame.lesson) {
+    // #477 PR-6 D4: observations disabled — a guidance fallback, not a
+    // broken lens error state.
+    toast("Осмотр сейчас недоступен — ключ у лап Эксилы, подойди ближе");
+    resetLens();
   }
-  if (!lensFlightCurrent(flight)) return;
-  frame.pending = false;
-  // Closing the card detaches the UI; the current result can only signal via the HUD.
-  lensState.notice = !lensState.open;
-  renderLens();
 }
 
 function lensBounds(node) {
@@ -4252,7 +4161,7 @@ function selectLensSurface(surface, area, { marker, previewArea, displayArea = a
   if (surface.matches(".m3-lens-image")) {
     const parent = lensFrame();
     if (parent?.dto?.target) startLensObservation(parent.dto.target, `${parent.label} — деталь`,
-      area, "macro", { parent, image: surface, mark: { area: displayArea } });
+      area, "macro", { parentObservationId: parent.dto.id, image: surface, mark: { area: displayArea } });
   } else if (surface.matches("img[data-lens-asset]")) {
     startLensObservation({ kind: surface.dataset.lensKind, id: surface.dataset.lensTarget },
       surface.dataset.lensKind === "character" ? "Портрет" : "Сцена",
@@ -9577,6 +9486,28 @@ function onCommittedEvents(fresh, source) {
           if (liveOwnArrival) onOwnArrival();
 }
 
+// R6 (#504): the lens inspection controller. The factory receives the
+// fetch wrapper (api — carries the per-flight currency exemption), the
+// session identity reader and the pier-activity reader; rendering stays
+// in this entry via subscribe -> renderLens.
+const lensController = createLensController({
+  api,
+  getSession: () => ({ user: S.user, character: S.character }),
+  getActivity: (id) => {
+    const a = pierActivityForCharacter(id);
+    return a ? { character_id: a.character_id, activity: a.activity,
+      slot: a.slot, day: a.day } : null;
+  },
+});
+lensController.subscribe((snap) => {
+  // Closing the card detaches the UI; a terminal result can only signal
+  // via the HUD notice pin.
+  if (!["idle", "submitting", "pending", "stopped"].includes(snap.status)) {
+    lensState.notice = !lensState.open;
+  }
+  renderLens();
+});
+
 // #502 D1: the static-module controller. The factory receives the shared
 // state object (data), the fetch wrapper (api — carries the per-flight
 // currency exemption) and the four app-level callbacks.
@@ -9590,6 +9521,7 @@ const sessionController = createSessionController({
       toast("Связь восстановлена");
     } else {
       hideConnBanner();
+      resetLens();  // R6 (#504) D6: session reset voids the lens flight too
     }
   },
   onReconnect: () => reconcileCommonTime(),
