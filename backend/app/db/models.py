@@ -1234,6 +1234,86 @@ class ResidentState(Base):
     plan = Column(JSON, nullable=True)
 
 
+# #530 (society S2): personal knowledge + directed attitudes. Additive
+# tables only: create_all creates them, SchemaMeta stays 0.15.0, no
+# backfill. Knowledge is DIRECTED (knower -> subject) and never reuses
+# the symmetric Relationship row. Absence of a row is "unknown", never
+# a negation. Evidence identity is normalized (knower, proposition,
+# source kind, root event, source actor) so a telling and a direct
+# observation of the same root never double-count.
+class ResidentKnowledge(Base):
+    __tablename__ = "resident_knowledge"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    world_id = Column(String, ForeignKey("worlds.id"), nullable=False)
+    knower_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    subject_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    predicate = Column(String, nullable=False)
+    proposition_key = Column(String, nullable=False)
+    source_kind = Column(String, nullable=False)
+    # #530 fix round: root/source are NOT NULL so the evidence
+    # uniqueness identity can never be bypassed by NULL semantics
+    # (SQLite treats NULLs as distinct in unique indexes).
+    source_actor_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    root_event_id = Column(Integer, ForeignKey("world_events.id"), nullable=False)
+    acquired_event_id = Column(Integer, ForeignKey("world_events.id"), nullable=True)
+    occurred_game = Column(Integer, nullable=False, default=0)
+    learned_game = Column(Integer, nullable=False, default=0)
+    access_scope = Column(String, nullable=False, default="private")
+    confidence = Column(Float, nullable=False, default=0.0)
+    status = Column(String, nullable=False, default="active")
+    resolution_event_id = Column(Integer, ForeignKey("world_events.id"), nullable=True)
+    revision = Column(Integer, nullable=False, default=0)
+    __table_args__ = (
+        UniqueConstraint(
+            "world_id", "knower_id", "proposition_key", "source_kind",
+            "root_event_id", "source_actor_id",
+            name="uq_resident_knowledge_evidence",
+        ),
+        CheckConstraint(
+            "source_kind IN ('participation', 'observation', 'telling', 'assumption')",
+            name="ck_resident_knowledge_source",
+        ),
+        CheckConstraint(
+            "status IN ('active', 'refuted', 'confirmed')",
+            name="ck_resident_knowledge_status",
+        ),
+        CheckConstraint(
+            "confidence BETWEEN 0 AND 1",
+            name="ck_resident_knowledge_confidence",
+        ),
+        Index("ix_resident_knowledge_knower_subject",
+              "world_id", "knower_id", "subject_id", "predicate"),
+    )
+
+
+# #530 (society S2): directed attitude of one resident toward another.
+# Distinct from the symmetric Relationship scalars: from_id -> to_id is
+# personal (Anna may trust the helper while a distant resident does
+# not know them at all). Bounded trust/respect, recomputed from
+# admitted evidence on read/write by social/knowledge.py.
+class ResidentAttitude(Base):
+    __tablename__ = "resident_attitudes"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    world_id = Column(String, ForeignKey("worlds.id"), nullable=False)
+    from_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    to_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    trust = Column(Float, nullable=False, default=0.0)
+    respect = Column(Float, nullable=False, default=0.0)
+    revision = Column(Integer, nullable=False, default=0)
+    last_evidence_event_id = Column(Integer, ForeignKey("world_events.id"), nullable=True)
+    last_reaction_event_id = Column(Integer, ForeignKey("world_events.id"), nullable=True)
+    updated_game = Column(Integer, nullable=False, default=0)
+    __table_args__ = (
+        UniqueConstraint("world_id", "from_id", "to_id",
+                         name="uq_resident_attitudes_pair"),
+        CheckConstraint("from_id != to_id", name="ck_resident_attitudes_distinct"),
+        CheckConstraint("trust BETWEEN -100 AND 100",
+                        name="ck_resident_attitudes_trust"),
+        CheckConstraint("respect BETWEEN -100 AND 100",
+                        name="ck_resident_attitudes_respect"),
+    )
+
+
 def create_engine_factory(settings: Settings):
     engine = create_engine(
         f"sqlite:///{settings.persistence.db_path}",

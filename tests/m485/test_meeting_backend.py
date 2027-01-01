@@ -147,7 +147,7 @@ def _move(factory, cid, loc_id):
 def test_schema_additive_tables_and_unchanged_meta(env):
     names = set(sqla_inspect(env["engine"]).get_table_names())
     assert "chat_messages" in names and "reminders" in names
-    assert len(names) == 65
+    assert len(names) == 67
     with env["factory"]() as s:
         from sqlalchemy import text
 

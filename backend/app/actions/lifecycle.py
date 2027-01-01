@@ -53,6 +53,45 @@ def settle_offer_for_task(session: Session, task: CharacterTask, state: str,
     from app.simulation.engine import _release_crate_for_offer
 
     _release_crate_for_offer(session, offer, int(game_timestamp))
+    # #530 D5 (fix round MAJOR-4): settlement alone (admin cancel,
+    # failure, deadline) does NOT refute pickup predictions. Only a
+    # PERSONALLY WITNESSED release does — per knower, with the same
+    # proven-presence proof. The pickup fact itself stays valid.
+    try:
+        from app.db.models import WorldEvent as _WorldEvent530
+        from app.social.knowledge import refute_witnessed_release
+
+        _char530 = session.get(Character, task.character_id)
+        _crate530 = (
+            session.get(WorldObject, offer.crate_id)
+            if offer.crate_id is not None else None)
+        if _char530 is not None and _crate530 is not None:
+            _release_ev530 = (
+                session.query(_WorldEvent530)
+                .filter_by(world_id=_char530.world_id,
+                           event_type="OBJECT_CRATE_CHANGED")
+                .order_by(_WorldEvent530.id.desc())
+                .all()
+            )
+            _release_id530 = None
+            for _ev530 in _release_ev530:
+                try:
+                    _pl530 = json.loads(_ev530.payload or "{}")
+                except (ValueError, TypeError):
+                    continue
+                if (_pl530.get("kind") == "released"
+                        and _pl530.get("object_id") == _crate530.id):
+                    _release_id530 = _ev530.id
+                    break
+            if _release_id530 is not None:
+                refute_witnessed_release(
+                    session, _char530.world_id, offer.id, _release_id530,
+                    int(game_timestamp),
+                    int(task.started_at or game_timestamp),
+                    int(_crate530.location_id))
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "witnessed-release refutation failed", exc_info=True)
     return offer
 
 
@@ -193,6 +232,16 @@ def _crate_pickup(session: Session, world_id: str, character: Character,
     after = crate_projection(crate)
     _emit_crate_changed(session, world_id, now, crate, "pickup",
                         before, after, actor_id=character.id)
+    # #530 D5: pier observers form a falsifiable pickup prediction.
+    try:
+        from app.social.knowledge import capture_pickup_assumption
+
+        capture_pickup_assumption(
+            session, world_id, character, offer, None, int(now),
+            int(task.started_at or now), int(pier.id))
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "pickup assumption capture failed", exc_info=True)
     return True
 
 
@@ -1197,7 +1246,7 @@ def complete_task(
 
             # 2. Events
             # SOCIAL_INTERACTION
-            log_event(
+            social_event_id = log_event(
                 session, world_id, game_timestamp, EventType.SOCIAL_INTERACTION,
                 actor_id=character.id, target_id=target_id,
                 payload={
@@ -1207,6 +1256,18 @@ def complete_task(
                     "affection_after": affection_after
                 }
             )
+            # #530 D5: an ordinary NPC-NPC interaction passes ONE
+            # directly learned, shareable fact teller -> recipient.
+            if character.user_id is None and target_char.user_id is None:
+                try:
+                    from app.social.knowledge import tell_rumor
+
+                    tell_rumor(session, world_id, character.id, target_id,
+                               int(game_timestamp),
+                               acquired_event_id=int(social_event_id))
+                except Exception:
+                    logging.getLogger(__name__).warning(
+                        "rumor telling failed", exc_info=True)
 
             # RELATIONSHIP_CHANGED (band crossing)
             def get_band(aff):
@@ -1401,7 +1462,7 @@ def complete_task(
             rel.affection if rel is not None
             else settings.social.initial_affection
         )
-        log_event(
+        social_event_id = log_event(
             session, world_id, game_timestamp, EventType.SOCIAL_INTERACTION,
             actor_id=character.id, target_id=target_id,
             payload={
@@ -1413,6 +1474,17 @@ def complete_task(
                 "affection_after": affection_after,
             },
         )
+        # #530 D5: same one-fact NPC-NPC telling as SOCIALIZE.
+        if character.user_id is None and target_char.user_id is None:
+            try:
+                from app.social.knowledge import tell_rumor
+
+                tell_rumor(session, world_id, character.id, target_id,
+                           int(game_timestamp),
+                           acquired_event_id=int(social_event_id))
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "rumor telling failed", exc_info=True)
 
     elif task_type == HELP_UNLOAD_TASK_TYPE:
         # #480 PR-8a: conditional accepted->completed; the winner alone
@@ -1594,6 +1666,31 @@ def complete_task(
                 crate_row.object_metadata = json.dumps(meta, sort_keys=True)
                 session.add(crate_row)
                 session.flush()
+        # #530 D3/D4: personal-knowledge capture AFTER the completion
+        # CAS + completed_event_id, BEFORE the optional visual
+        # reservation. Savepoint-guarded: a capture failure never
+        # rolls back the confirmed gameplay completion.
+        try:
+            from app.db.models import NpcOffer as _NpcOffer530
+            from app.social.knowledge import capture_help_completion
+
+            offer_row530 = (
+                session.query(_NpcOffer530)
+                .populate_existing()
+                .filter_by(id=offer.id)
+                .first()
+            )
+            with session.begin_nested():
+                capture_help_completion(
+                    session, world_id, character, offer_row530,
+                    int(completed_event_id), int(game_timestamp),
+                    int(game_timestamp),
+                    int(task.started_at or game_timestamp),
+                    int(game_timestamp),
+                    help_event_extra.get("pier_id"))
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "help completion knowledge capture failed", exc_info=True)
         _reserve_offer_observation(
             session, world_id, character, task, game_timestamp, settings)
 

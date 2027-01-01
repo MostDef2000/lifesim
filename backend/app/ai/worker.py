@@ -121,6 +121,31 @@ def _build_prompt(session: Session, world_id: str, settings, req: AiRequest
         bundle = build_decision_prompt(
             session, world_id, req.character_id, settings,
             req.context.get("event_type", "UNKNOWN"), now=req.game_timestamp)
+        # #530 D6: the legacy recent_memories line (unfiltered M4
+        # summaries) is replaced before inference by the fail-closed
+        # personal-knowledge projection for this knower/audience.
+        # prompts.py itself is untouched (direct-builder pins stay).
+        # Fix round MAJOR-2: FAIL CLOSED. Any projection failure
+        # replaces the legacy line with [] — the unfiltered summaries
+        # must never reach inference as a fallback.
+        _summaries530 = []
+        try:
+            from app.social.knowledge import project_knowledge
+
+            _proj530 = project_knowledge(
+                session, world_id, req.character_id, req.character_id,
+                purpose="planning", now=req.game_timestamp)
+            _summaries530 = [s["summary"] for s in _proj530]
+        except Exception:
+            logger.warning("knowledge projection failed; failing closed",
+                           exc_info=True)
+            _summaries530 = []
+        _lines530 = []
+        for _line in bundle["prompt"].split("\n"):
+            if _line.startswith("recent_memories:"):
+                _line = "recent_memories: " + json.dumps(_summaries530)
+            _lines530.append(_line)
+        bundle = {**bundle, "prompt": "\n".join(_lines530)}
         req.context = {**req.context,
                        "available_actions": bundle["available_actions"],
                        "nearby": bundle["nearby"]}
@@ -206,12 +231,13 @@ def _apply_decision(session: Session, world_id: str, req: AiRequest,
         session, world_id, req.processed_at or req.game_timestamp,
         EventType.AI_DECISION,
         actor_id=req.character_id, target_id=target,
+        # #530 D6: generated reasoning ("reason") never enters
+        # /world/events — the payload carries only the decision facts.
         payload={
             "request_id": req.id,
             "decision": decision,
             "target_character_id": target,
             "confidence": data.get("confidence"),
-            "reason": data.get("reason"),
             "applied": bool(applied),
         },
     )

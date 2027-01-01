@@ -759,6 +759,8 @@ def create_app(
             Relationship,
             RelationshipEvent,
             Reminder,
+            ResidentAttitude,
+            ResidentKnowledge,
             VisualAsset,
             WorldObject,
         )
@@ -912,6 +914,18 @@ def create_app(
             session.query(RelationshipEvent).filter(or_(
                 RelationshipEvent.character_a.in_(cids),
                 RelationshipEvent.character_b.in_(cids),
+            )).delete(synchronize_session=False)
+            # #530: directed knowledge/attitudes reference characters
+            # in every role (knower/subject/source, from/to) — remove
+            # them before the character rows.
+            session.query(ResidentKnowledge).filter(or_(
+                ResidentKnowledge.knower_id.in_(cids),
+                ResidentKnowledge.subject_id.in_(cids),
+                ResidentKnowledge.source_actor_id.in_(cids),
+            )).delete(synchronize_session=False)
+            session.query(ResidentAttitude).filter(or_(
+                ResidentAttitude.from_id.in_(cids),
+                ResidentAttitude.to_id.in_(cids),
             )).delete(synchronize_session=False)
             session.query(OrgLaw).filter(
                 OrgLaw.enacted_by_character_id.in_(cids)
@@ -5136,12 +5150,22 @@ def create_app(
             .all()
         ]
         history.append({"sender": "user", "content": content})
+        # Fix round MAJOR-3: bracket the inference with an evidence
+        # fingerprint; on the fallback path, refresh the projection
+        # if evidence changed while the provider was pending.
+        from app.api.dialogue import knowledge_fingerprint as _kf530
+        from app.api.dialogue import refresh_projection_context as _rpc530
+
+        _fp530 = _kf530(session, row.world_id, npc.id, user_char.id)
         reply = llm_reply(
             session, state["settings"], row.world_id, row, history, context,
             content,
         )
         if reply is None:
             source = "fallback"
+            if _kf530(session, row.world_id, npc.id, user_char.id) != _fp530:
+                context = _rpc530(
+                    session, row.world_id, user_char, npc, context)
             reply = fallback_reply(context, user_char.first_name)
         else:
             source = "llm"
@@ -5329,11 +5353,20 @@ def create_app(
         ]
         history.append({"sender": "user", "content": content})
         world_id, player_name = row.world_id, user_char.first_name
+        # Fix round MAJOR-3 (legacy path): same fingerprint bracket —
+        # refresh the projection before the deterministic fallback if
+        # evidence changed during inference.
+        from app.api.dialogue import knowledge_fingerprint as _kf530
+        from app.api.dialogue import refresh_projection_context as _rpc530
+
+        _fp530 = _kf530(session, world_id, npc.id, user_char.id)
         session.expunge(row)
         session.rollback()
         reply = llm_reply(session, state["settings"], world_id, row, history, context, content)
         if reply is None:
             source = "fallback"
+            if _kf530(session, world_id, npc.id, user_char.id) != _fp530:
+                context = _rpc530(session, world_id, user_char, npc, context)
             reply = fallback_reply(context, player_name)
         else:
             source = "llm"
