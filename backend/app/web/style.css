@@ -6427,6 +6427,8 @@ body.m3 main.creator-shell:has(> .creator-hero) .creator-hero {
    global toast keeps its original bottom offset outside the 3D screens. */
 body.world3d-active .toast,
 body:has(.world3d-active) .toast { bottom: 128px; }
+/* #529: resident activity label in the place roster (public projection). */
+.place-resident-activity { white-space: nowrap; }
 .conn-banner {
   position: fixed;
   top: 14px;
@@ -6441,3 +6443,4 @@ body:has(.world3d-active) .toast { bottom: 128px; }
   z-index: 10;
 }
 .conn-banner.hidden { display: none; }
+

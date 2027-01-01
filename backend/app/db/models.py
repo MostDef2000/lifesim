@@ -1215,6 +1215,25 @@ class NpcOffer(Base):
     )
 
 
+# #529 (society S1): private resident state — skills/habits/mood/aspiration
+# plus the current plan (JSON). PK-is-FK on characters.id exactly like
+# CharacterProfile/CharacterPersonality; world is reached via Character.
+# Additive table only: create_all creates it, SchemaMeta stays 0.15.0, no
+# backfill. Initial dispositions stay in CharacterPersonality; this table
+# never duplicates them. Missing skill = unknown, never implicit expertise.
+class ResidentState(Base):
+    __tablename__ = "resident_state"
+    character_id = Column(String, ForeignKey("characters.id"), primary_key=True)
+    schema_version = Column(Integer, nullable=False, default=1)
+    revision = Column(Integer, nullable=False, default=0)
+    updated_game = Column(Integer, nullable=False, default=0)
+    skills = Column(JSON, nullable=False, default=dict)
+    habits = Column(JSON, nullable=False, default=dict)
+    mood = Column(JSON, nullable=False, default=dict)
+    aspiration = Column(JSON, nullable=True)
+    plan = Column(JSON, nullable=True)
+
+
 def create_engine_factory(settings: Settings):
     engine = create_engine(
         f"sqlite:///{settings.persistence.db_path}",

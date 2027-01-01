@@ -643,7 +643,7 @@ def test_affection_band_boundaries(aff, band):
 def test_enum_still_46_changed_is_existing_member():
     """The enum is now 46: RELATIONSHIP_CHANGED is an EXISTING member
     (no new member in slice 2), values stay unique."""
-    assert len(EventType) == 49
+    assert len(EventType) == 50
     values = [e.value for e in EventType]
     assert "RELATIONSHIP_CHANGED" in values
     assert len(values) == len(set(values)), "event type values must be unique"

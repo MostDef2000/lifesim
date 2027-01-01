@@ -411,7 +411,7 @@ def test_project_role_events_is_noop_without_a_diff(default_settings):
 def test_event_type_count_46_with_role_events():
     from app.events.events import EventType
 
-    assert len(EventType) == 49
+    assert len(EventType) == 50
     assert "ROLE_ACQUIRED" in EventType.__members__
     assert "ROLE_REVOKED" in EventType.__members__
 

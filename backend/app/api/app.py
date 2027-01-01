@@ -4283,6 +4283,24 @@ def create_app(
             "characters_here": [c.id for c in here],
         }
 
+    @app.get("/locations/{loc_id}/activities")
+    def list_location_activities(
+        loc_id: int, user: User = Depends(current_user), session: Session = Depends(db)
+    ):
+        """#529 (society S1, D7): authenticated read-only projection of
+        visible living residents' current activities at one location.
+        Public codes only (activity/phase/reason) -- never private plan
+        state, personality or prompts. No writes; /world and /tasks
+        shapes are untouched."""
+        from app.characters.resident import project_activities
+        from app.db.models import Location
+
+        wid = state["settings"].world.world_id
+        loc = session.get(Location, loc_id)
+        if loc is None or loc.world_id != wid:
+            raise HTTPException(status_code=404, detail="location not found")
+        return project_activities(session, wid, loc.id)
+
     @app.get("/locations/{loc_id}/objects")
     def list_location_objects(
         loc_id: int, user: User = Depends(current_user), session: Session = Depends(db)

@@ -218,7 +218,7 @@ def test_event_type_count():
     # = 44, +1 (#195 RELATIONSHIP_FORMED) = 45,
     # +1 (#465 CREATIVE_WORK_COMPLETED) = 46
     # +2 (#477 CREATURE_MOVED/CREATURE_INTERACTED) = 48
-    assert len(EventType) == 49
+    assert len(EventType) == 50
     assert "SOCIAL_INTERACTION" in EventType.__members__
     assert "RELATIONSHIP_CHANGED" in EventType.__members__
     assert "CONFLICT" in EventType.__members__

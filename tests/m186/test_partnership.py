@@ -195,7 +195,7 @@ def test_schema_version_and_tables(world):
     # #482 PR-7a: diary_entries: 60 -> 61.
     # #478 PR-7b: chat_messages + reminders: 61 -> 63.
     # #480 PR-8a: npc_offers: 63 -> 64.
-    assert len(tables) == 64, f"Expected 64 tables, found {len(tables)}"
+    assert len(tables) == 65, f"Expected 64 tables, found {len(tables)}"
     assert "partnerships" in tables
     assert "diary_entries" in tables
     assert "chat_messages" in tables
@@ -510,7 +510,7 @@ def test_idempotency_same_pair_cannot_declare_twice(world):
 # ---------- 5. EventType catalog pins ----------
 
 def test_event_type_count_46_and_membership():
-    assert len(EventType) == 49
+    assert len(EventType) == 50
     assert "PARTNERSHIP_DECLARED" in EventType.__members__
     # #61 v2 D2 neighbors stay.
     assert "ROLE_ACQUIRED" in EventType.__members__

@@ -169,6 +169,9 @@ CASES = [
     ("FINE_PAID", M_ID, None, {"amount": 20, "officer": F_ID}, "штраф"),
     ("ARRESTED", M_ID, None, {"release_day": 5, "officer": F_ID}, "арестован"),
     ("RELEASED", M_ID, None, {"officer": F_ID}, "освобождён"),
+    ("RESIDENT_PLAN", M_ID, None,
+     {"v": 1, "kind": "decision", "plan_id": "p1", "revision": 1,
+      "activity": "EAT", "reason_code": None}, "решил"),
 ]
 
 
@@ -178,7 +181,7 @@ def test_table_covers_all_46_event_types():
     """The parametrized table is the coverage proof: it must name every
     EventType value exactly once (46) — a dropped/renamed row fails here."""
     values = {e.value for e in EventType}
-    assert len(values) == 49
+    assert len(values) == 50
     assert {c[0] for c in CASES} == values
     assert len(CASES) == len({c[0] for c in CASES}), "no duplicate rows"
 

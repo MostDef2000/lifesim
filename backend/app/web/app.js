@@ -469,6 +469,12 @@ function patchPierActivitySurfaces() {
     node.textContent = mine ? pierActivityLabel(act.activity) : "";
     node.hidden = !mine;
   });
+  // #529: refresh resident activity labels on snapshot changes once the
+  // roster has been opened (cache populated); never fetch unprompted.
+  if (residentActivitiesLocId != null && residentActivityById.size
+    && document.querySelector("[data-resident-activity-for]")) {
+    loadResidentActivities(residentActivitiesLocId);
+  }
   const chatCap = document.getElementById("chat-activity");
   if (chatCap) {
     const mine = pierActivityForCharacter(S.chatNpcId);
@@ -5064,12 +5070,15 @@ function mapNpcMarkers(visibleLocs, cardW, cardH) {
       const radius = 10 + Math.floor(index / 6) * 5;
       const dx = Math.round(Math.cos(angle) * radius);
       const dy = Math.round(Math.sin(angle) * radius);
+      const actLabel = residentActivityLabel(
+        residentActivityById.get(String(npc.id)));
       markers.push(el("span", {
         class: "map-dynamic-marker npc-person",
         style: `left:${pos.x}%; top:${pos.y}%; --npc-dx:${dx}px; --npc-dy:${dy}px`,
         "data-character-id": npc.id,
         "data-location-id": String(loc.id),
-        title: `${npc.name} · ${loc.name}`,
+        title: actLabel ? `${npc.name} · ${loc.name} · ${actLabel}`
+          : `${npc.name} · ${loc.name}`,
       }, el("span", { class: "npc-glyph", "aria-hidden": "true" })));
     });
   }
@@ -8391,6 +8400,65 @@ function placeDialogueNpcs(locId, occupants) {
 
 /* #490 D3: activity span for a roster occupant — patched in place by
    patchPierActivitySurfaces on snapshot change (data-activity-for). */
+/* #529: resident activity projection (GET /locations/{id}/activities) —
+   public labels only; a decision is never presented as completed work. */
+const residentActivityById = new Map();
+const RESIDENT_ACTIVITY_LABELS = {
+  SLEEP: "спит", EAT: "ест", DRINK: "пьёт", WORK: "работает",
+  BUY_ITEM: "покупает еду", CREATIVE_WORK: "делает сувенир",
+  SOCIALIZE: "общается", SHARED_MEAL: "обедает с соседом",
+  MOVE: "идёт по делам", IDLE: "отдыхает",
+};
+const RESIDENT_ACTIVITY_INFINITIVE = {
+  SLEEP: "спать", EAT: "есть", DRINK: "пить", WORK: "работать",
+  BUY_ITEM: "покупать еду", CREATIVE_WORK: "делать сувенир",
+  SOCIALIZE: "общаться", SHARED_MEAL: "обедать с соседом",
+  MOVE: "идти по делам", IDLE: "отдыхать",
+};
+function residentActivityLabel(entry) {
+  if (!entry) return "";
+  if (entry.phase === "waiting") {
+    return entry.public_reason_code === "occupied"
+      ? "ждёт освобождения" : "ждёт подходящего момента";
+  }
+  if (entry.phase === "planned") {
+    const inf = RESIDENT_ACTIVITY_INFINITIVE[entry.activity];
+    return inf ? `собирается ${inf}` : "";
+  }
+  return RESIDENT_ACTIVITY_LABELS[entry.activity] || "";
+}
+function placeResidentActivitySpan(o) {
+  const entry = o ? residentActivityById.get(String(o.id)) : null;
+  const label = residentActivityLabel(entry);
+  return el("span", { class: "muted place-resident-activity",
+    "data-resident-activity-for": String(o && o.id), hidden: !label }, label);
+}
+let residentActivitiesLocId = null;
+function loadResidentActivities(locId) {
+  if (locId == null) return;
+  // Stubbed fixture APIs (browser tests) don't carry this endpoint and
+  // log a missing-fixture error per call; skip silently there. Also
+  // never fetch when no roster node is mounted to receive the labels.
+  if (window.__api) return;
+  if (!document.querySelector("[data-resident-activity-for]")) return;
+  residentActivitiesLocId = locId;
+  api(`/locations/${encodeURIComponent(locId)}/activities`).then((rows) => {
+    if (!Array.isArray(rows)) return;
+    residentActivityById.clear();
+    for (const row of rows) {
+      if (row && row.character_id != null) {
+        residentActivityById.set(String(row.character_id), row);
+      }
+    }
+    document.querySelectorAll("[data-resident-activity-for]").forEach((node) => {
+      const label = residentActivityLabel(
+        residentActivityById.get(node.dataset.residentActivityFor));
+      node.textContent = label;
+      node.hidden = !label;
+    });
+  }).catch(() => {});
+}
+
 function placeActivitySpan(o) {
   const act = o ? pierActivityForCharacter(o.id) : null;
   return el("span", { class: "muted place-activity",
@@ -8613,7 +8681,7 @@ function renderPlace(locId, place, locs, tasksData) {
     ...(npcs.length
       ? npcs.map((o) => el("div", { class: "place-nearby-row" },
           el("span", {}, o.name || "Без имени"),
-          placeActivitySpan(o),
+          placeActivitySpan(o), placeResidentActivitySpan(o),
           dialogueNpcs.includes(o)
             ? el("button", { class: "place-cta", type: "button",
               // #313: the visible «Поговорить» is ambiguous in the AT
@@ -8742,11 +8810,18 @@ function renderPlace(locId, place, locs, tasksData) {
             ...occupants.map((o) => el("div", { class: "place-roster-row" },
               el("span", {}, o.name || `#${o.id}`),
               el("span", { class: "muted" }, o.kind || ""),
-              placeActivitySpan(o),
+              placeActivitySpan(o), placeResidentActivitySpan(o),
               placePlayerActions(o, locId))))
         : el("p", { class: "muted" }, "Сейчас здесь никого нет."),
       ...placeExilaRosterRow(locId),
       eventsPanel));
+  // #529: resident activities load when the place view mounts (and
+  // refresh when the roster is opened); spans render from the cache on
+  // every subsequent place render. loadResidentActivities guards
+  // against stubbed fixture APIs and missing roster nodes.
+  details.addEventListener("toggle", () => {
+    if (details.open) loadResidentActivities(locId);
+  });
   contextKids.push(details);
 
   // #477 UI F4: the Exila block sits directly under the stage in DOM order
@@ -8762,6 +8837,8 @@ function renderPlace(locId, place, locs, tasksData) {
   // runtime; the camera retargets to the place anchor, yaw/pitch/distance
   // preserved). DOM mode (no opt-in) has no session and stays untouched.
   world3dPlaceAttach(stage, locId);
+  // #529: place-view mount fetch (guarded inside loadResidentActivities).
+  loadResidentActivities(locId);
   // #311: the feed controller starts (idempotent) + the place view attaches
   // its quiet listener — a cold deep-link into a place starts the feed too.
   worldFeedController.start();
