@@ -31,7 +31,8 @@ This project runs inside the Docker sandbox described by the global contract `~/
 
 ## Project-specific rules
 
-Add architecture, runtime contours, protected paths, test commands, release policy, and deployment authority here as the project evolves.
+- **Screenshots/artifacts — own project folder only.** All lifesim screenshots and evidence files go under `/home/mostdef/vibe/projects/ai-playground/shared/lifesim/` (subfolder per task allowed). NEVER write them into the shared root (`shared/`) or as loose `lifesim-*` files there. Applies to every tool/script/worker step that saves captures (Playwright, tests, ad-hoc saves, orchestrator moves).
+- Add architecture, runtime contours, protected paths, test commands, release policy, and deployment authority here as the project evolves.
 
 ## Deploy contract
 
