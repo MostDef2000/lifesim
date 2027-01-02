@@ -370,7 +370,11 @@ def _t_constructed(ev, p, names) -> str:
 def _t_social_interaction(ev, p, names) -> str:
     a = _who(names, ev.actor_id)
     b = _who(names, _sid(p, "target_id") or ev.target_id)
-    text = f"{a} и {b} пообщались"
+    # #532 D4 (MINOR): meal-specific wording; event shape unchanged.
+    if p.get("activity") == "shared_meal":
+        text = f"{a} и {b} вместе поели"
+    else:
+        text = f"{a} и {b} пообщались"
     if dur := _num(p.get("duration")):
         text += f" ({dur} мин)"
     return text

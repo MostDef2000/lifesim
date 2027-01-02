@@ -738,6 +738,31 @@ def activate(
     settle_wish_for_task(
         session, next_task, WISH_STATUS_RUNNING, timestamp
     )
+    # #532 fix round: row-bound agreement tasks share ONE interval from
+    # the proposal params, so a guest activating late (e.g. after an
+    # IDLE rest whose ends_at lies hours ahead) still runs the agreed
+    # window with its host. Params never bind identity — live rows do.
+    if next_task.task_type == "SHARED_MEAL":
+        try:
+            from app.social import resident_proposals as _props532a
+
+            _bound532, _role532 = _props532a.proposal_role_for_task(
+                session, next_task)
+            if _bound532 is not None:
+                _pparams532 = (
+                    _bound532.params
+                    if isinstance(_bound532.params, dict) else {})
+                if _pparams532.get("start_at") is not None \
+                        and _pparams532.get("ends_at") is not None:
+                    next_task.started_at = int(_pparams532["start_at"])
+                    next_task.ends_at = int(_pparams532["ends_at"])
+                if _role532 == "host":
+                    _props532a.claim_proposal_state(
+                        session, _bound532.id, ("accepted",), "running",
+                        int(timestamp))
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "proposal activation binding failed", exc_info=True)
     session.flush()
     return next_task
 
@@ -757,6 +782,19 @@ def complete_task(
     # #480 PR-8a: duplicate terminal calls are no-ops before any side effect.
     if getattr(task, "status", None) in ("completed", "failed", "cancelled"):
         return
+    # #532 fix round CRITICAL: agreement identity is bound by LIVE
+    # host/guest task rows only — forged params bind nothing.
+    _prop_bound532 = None
+    _prop_role532 = None
+    _guest_started532 = False
+    if task_type == "SHARED_MEAL":
+        try:
+            from app.social import resident_proposals as _props532c
+
+            _prop_bound532, _prop_role532 = (
+                _props532c.proposal_role_for_task(session, task))
+        except Exception:
+            _prop_bound532, _prop_role532 = None, None
 
     # #489 D10: enriched HELP completion payload (filled by the HELP branch).
     help_event_extra: Dict[str, Any] = {}
@@ -1306,7 +1344,30 @@ def complete_task(
                     game_timestamp=game_timestamp
                 ))
 
-    elif task_type == "SHARED_MEAL":
+    elif task_type == "SHARED_MEAL" and _prop_role532 == "guest":
+        # #532 fix round: guest completion checks proposal state — a
+        # departed/failed host settles the agreement (safety net; the
+        # fail_task hook normally settles first). Occupation only.
+        try:
+            from app.social import resident_proposals as _props532g
+
+            if _prop_bound532 is not None \
+                    and _prop_bound532.state in ("accepted", "running"):
+                _host_task532 = session.get(
+                    CharacterTask, _prop_bound532.host_task_id)
+                if _host_task532 is not None and _host_task532.status in (
+                        "failed", "cancelled"):
+                    _props532g.settle_proposal_for_task(
+                        session, task, "failed", int(game_timestamp),
+                        settings=settings, reason_code="task_failed")
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "guest proposal state check failed", exc_info=True)
+
+    elif task_type == "SHARED_MEAL" and _prop_role532 != "guest":
+        # #532 D3: an agreed-meal GUEST task is occupation only — it
+        # falls through to the completed tail with no consumption,
+        # restoration, affection or social event. The host owns effects.
         # #466 (044-P2 §6.2): social pilot — consume exactly 2 kitchen food
         # units, restore hunger (EAT rate) and social (SOCIALIZE rate) for
         # BOTH participants, apply the SOCIALIZE affection rule, log
@@ -1337,6 +1398,10 @@ def complete_task(
         # co-location is a decision-time property (same as SOCIALIZE — the
         # target may legally move during the 45-minute window).
         target_id = params.get("target_id")
+        # Fix round CRITICAL: a bound host's partner comes from the
+        # live proposal row, never from (possibly forged) params.
+        if _prop_bound532 is not None and _prop_role532 == "host":
+            target_id = _prop_bound532.recipient_id
         target_char = (
             session.query(Character)
             .filter_by(id=target_id, world_id=world_id)
@@ -1362,6 +1427,8 @@ def complete_task(
                 or resident_planner.target_busy_during(
                     session, target_char.id,
                     task.started_at or 0, task.ends_at or 0,
+                    exclude_task_id=resident_planner.proposal_partner_task_id(
+                        session, task),
                 )
                 # #531 D7: completion-time consent recheck for bound actions.
                 or resident_planner.partner_refuses(
@@ -1392,6 +1459,92 @@ def complete_task(
                 fail_task(session, world_id, character, task, game_timestamp,
                           "еда кончилась")
                 return
+            # #532 fix round: single pair settlement at the first due
+            # boundary. The guest must have started on the shared
+            # interval (or completed its occupation); a guest still
+            # planned at settlement fails the whole pair (below).
+            if _prop_bound532 is not None and _prop_role532 == "host":
+                _guest_task532 = session.get(
+                    CharacterTask, _prop_bound532.guest_task_id)
+                if _guest_task532 is None \
+                        or _guest_task532.status in ("failed", "cancelled"):
+                    fail_task(session, world_id, character, task,
+                              game_timestamp, "цель недоступна")
+                    return
+                if _guest_task532.started_at is None:
+                    # Fix round 3 (MAJOR-2 residual): pair settlement
+                    # drives BOTH tasks at the shared boundary. If the
+                    # guest task is next in the guest's queue and the
+                    # guest is present/eligible, its occupation runs
+                    # now as part of the pair settlement (never hours
+                    # later). Otherwise the pair settles FAILED with
+                    # zero meal effects — fail_task settles the
+                    # proposal, releases the guest, and captures
+                    # failure records rooted at this failure event.
+                    _guest_char532 = session.get(
+                        Character, _guest_task532.character_id)
+                    _pparams532 = (
+                        _prop_bound532.params
+                        if isinstance(_prop_bound532.params, dict) else {})
+                    _ran532 = False
+                    if _guest_char532 is not None \
+                            and _guest_char532.alive \
+                            and _guest_char532.location_id == kitchen.id:
+                        _first_planned532 = (
+                            session.query(CharacterTask)
+                            .filter_by(
+                                character_id=_guest_char532.id,
+                                status="planned")
+                            .order_by(CharacterTask.id)
+                            .first())
+                        _active_other532 = (
+                            session.query(CharacterTask)
+                            .filter_by(
+                                character_id=_guest_char532.id,
+                                status="active")
+                            .first())
+                        if _first_planned532 is not None \
+                                and _first_planned532.id == _guest_task532.id \
+                                and (_active_other532 is None
+                                     or _active_other532.task_type == "IDLE"):
+                            _act532 = activate(
+                                session, _guest_char532,
+                                int(_pparams532.get(
+                                    "start_at", game_timestamp)),
+                                settings)
+                            if _act532 is not None \
+                                    and _act532.id == _guest_task532.id:
+                                _merge_task_parameters(
+                                    _act532, settled_without_run=True)
+                                complete_task(
+                                    session, world_id, _guest_char532,
+                                    _act532,
+                                    int(_pparams532.get(
+                                        "ends_at", game_timestamp)),
+                                    settings)
+                                _ran532 = True
+                    if not _ran532:
+                        fail_task(session, world_id, character, task,
+                                  game_timestamp, "цель недоступна")
+                        return
+                    # Guest ran only via settlement drive: meal effects
+                    # proceed (S1 semantics), but no participation
+                    # capture — the guest never advanced on its own.
+                else:
+                    _guest_started532 = True
+            # #532 D3: conditional running->completed claim BEFORE any
+            # effect, in this same transaction. A lost claim (already
+            # settled by partner failure/cancel) fails this task with
+            # zero consumption — exactly one settlement per agreement.
+            if _prop_bound532 is not None and _prop_role532 == "host":
+                from app.social import resident_proposals as _props532
+
+                if not _props532.claim_proposal_state(
+                        session, _prop_bound532.id, ("accepted", "running"),
+                        "completed", int(game_timestamp)):
+                    fail_task(session, world_id, character, task,
+                              game_timestamp, "цель недоступна")
+                    return
             for binding in resident_bindings:
                 consume_object(
                     session, world_id, game_timestamp,
@@ -1494,6 +1647,32 @@ def complete_task(
             except Exception:
                 logging.getLogger(__name__).warning(
                     "rumor telling failed", exc_info=True)
+        # #532 D5: agreed-meal participation knowledge, rooted at the
+        # social event above. Private predicates only; no attitude change.
+        # Fix round: capture regardless of advice ownership (the
+        # projection fingerprint only covers inference predicates, so
+        # admission cannot stale a prefetched advice decision) — but
+        # only when the guest actually started on the shared interval
+        # (a never-activated guest did not participate).
+        if _prop_bound532 is not None and _prop_role532 == "host" \
+                and _guest_started532:
+            try:
+                from app.social.knowledge import (
+                    capture_shared_meal_completion as _cap532,
+                )
+
+                _prop_bound532.outcome_event_id = int(social_event_id)
+                session.add(_prop_bound532)
+                _cap532(
+                    session, world_id, character.id, target_id,
+                    int(social_event_id), int(game_timestamp),
+                    kitchen.id,
+                    int(task.started_at or game_timestamp),
+                    int(task.ends_at or game_timestamp))
+                session.flush()
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "shared-meal knowledge capture failed", exc_info=True)
 
     elif task_type == HELP_UNLOAD_TASK_TYPE:
         # #480 PR-8a: conditional accepted->completed; the winner alone
@@ -1722,7 +1901,7 @@ def fail_task(
         session, task, WISH_STATUS_FAILED, game_timestamp,
         terminal_reason=reason,
     )
-    log_event(
+    _failed_event_id = log_event(
         session, world_id, game_timestamp, EventType.TASK_FAILED,
         actor_id=character.id,
         # #531 D7: link the actual failure event directly to settlement.
@@ -1736,6 +1915,17 @@ def fail_task(
         session, world_id, character, task, "failed",
         game_timestamp, None,
     )
+    # #532 D3: a failed agreed-meal task settles the whole agreement
+    # (partner released, private failure records rooted at this event).
+    try:
+        from app.social import resident_proposals as _props532f
+
+        _props532f.settle_proposal_for_task(
+            session, task, "failed", int(game_timestamp),
+            failure_event_id=int(_failed_event_id), settings=None)
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "proposal failure settlement failed", exc_info=True)
 
 # ---------- dependency chains (#460/A06) ----------
 #
@@ -2335,6 +2525,40 @@ def _presence_now(session: Session, now_utc: Optional[float] = None) -> float:
     return arbiter.utc_now(now_utc)
 
 
+def live_present_player_ids(
+    session: Session, world_id: str, location_id: int,
+    pinned_now: float | None = None,
+) -> set:
+    """#532 D6: ids of co-located players holding a live PRESENT lease
+    at the tick's single pinned UTC instant (no extra clock sample).
+    Fix round MINOR: the caller passes the tick's pinned instant
+    explicitly; absent that, the session-pinned instant is used."""
+    now = _presence_now(session, pinned_now)
+    out = set()
+    players = (
+        session.query(Character)
+        .filter(
+            Character.world_id == world_id,
+            Character.alive.is_(True),
+            Character.user_id.isnot(None),
+            Character.location_id == location_id,
+        )
+        .all()
+    )
+    for player in players:
+        try:
+            state = lease.get_state(session, player.id)
+        except Exception:
+            continue
+        if state.get("state") != lease.STATE_PRESENT:
+            continue
+        expires_at = state.get("expires_at")
+        if expires_at is not None and float(expires_at) <= now:
+            continue
+        out.add(player.id)
+    return out
+
+
 def _owner_present(
     session: Session, character: Character, settings: Settings
 ) -> bool:
@@ -2895,6 +3119,16 @@ def progress_tick(session: Session, world_id: str, game_timestamp: int, settings
         resident_planner.settle_dead_plans(
             session, world_id, game_timestamp, settings
         )
+        # #532 D1/D3: proposal sweep — dead parties / terminal-bad tasks
+        # fail the agreement; unstarted proposals expire at deadline.
+        try:
+            from app.social import resident_proposals as _props532s
+
+            _props532s.expire_and_settle(
+                session, world_id, int(game_timestamp), settings)
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "resident proposal sweep failed", exc_info=True)
 
     for char in iter_alive_characters(session, world_id):
         # 016 (§35): prisoners make no decisions; pinned + slow decay.

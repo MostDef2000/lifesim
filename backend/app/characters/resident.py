@@ -228,9 +228,17 @@ def _has_active_task(session: Session, character_id: str) -> bool:
     )
 
 
-def _target_free(session: Session, target: Character) -> bool:
+def _target_free(
+    session: Session, target: Character,
+    for_character_id: Optional[str] = None,
+) -> bool:
     """A willing free partner: alive ordinary NPC without active work
-    (an active IDLE rest does not make a resident busy)."""
+    (an active IDLE rest does not make a resident busy).
+
+    #532: a planned agreed-meal guest task is already a commitment,
+    even before the guest's own advance activates it — unless the
+    requester is that agreement's initiator (its own next-decision
+    scan must not read its guest as a stranger's busy partner)."""
     if target is None or not target.alive:
         return False
     if target.type != "npc" or target.user_id is not None:
@@ -242,7 +250,50 @@ def _target_free(session: Session, target: Character) -> bool:
         .filter_by(character_id=target.id, status="active")
         .first()
     )
-    return active is None or active.task_type == "IDLE"
+    if active is not None and active.task_type != "IDLE":
+        # The requester's own agreed-meal guest, already activated, is
+        # likewise not a third-party busy signal for the initiator.
+        if not (
+            for_character_id is not None
+            and active.task_type == "SHARED_MEAL"
+            and _is_own_guest_task(session, active, for_character_id)
+        ):
+            return False
+    planned = (
+        session.query(CharacterTask)
+        .filter_by(character_id=target.id, status="planned")
+        .all()
+    )
+    for task in planned:
+        if not _is_guest_task(session, task):
+            continue
+        if for_character_id is not None and _is_own_guest_task(
+                session, task, for_character_id):
+            continue
+        return False
+    return True
+
+
+def _is_guest_task(session: Session, task: CharacterTask) -> bool:
+    """Row-bound guest check (fix round CRITICAL): params never bind."""
+    from app.social import resident_proposals as _props
+
+    _bound, role = _props.proposal_role_for_task(session, task)
+    return role == "guest"
+
+
+def _is_own_guest_task(
+    session: Session, task: CharacterTask, initiator_id: str
+) -> bool:
+    """True when this guest task belongs to an agreement initiated by
+    ``initiator_id`` (the requester's own guest), bound by live rows."""
+    from app.social import resident_proposals as _props
+
+    bound, role = _props.proposal_role_for_task(session, task)
+    return (
+        role == "guest" and bound is not None
+        and bound.initiator_id == initiator_id
+    )
 
 
 def partner_refuses(
@@ -278,34 +329,53 @@ def partner_refuses(
 
 
 def target_busy_during(
-    session: Session, target_id: str, start: int, end: int
+    session: Session, target_id: str, start: int, end: int,
+    exclude_task_id: Optional[int] = None,
 ) -> bool:
     """True when the target held a non-IDLE task overlapping [start, end).
 
     Window-based (not current-state) so bulk catch-up evaluates busyness
     at the task's own interval, not at the tick's final clock.
+    #532 D4: ``exclude_task_id`` removes ONLY the one validated matching
+    guest task of an agreed meal — never all meal tasks.
     """
     if not target_id or end <= start:
         return False
     from sqlalchemy import or_
 
-    rows = (
-        session.query(CharacterTask)
-        .filter(
-            CharacterTask.character_id == target_id,
-            CharacterTask.task_type != "IDLE",
-            CharacterTask.status.in_(["active", "completed"]),
-            CharacterTask.started_at.isnot(None),
-            CharacterTask.started_at < end,
-            or_(
-                CharacterTask.ends_at.is_(None),
-                CharacterTask.ends_at > start,
-            ),
-        )
-        .limit(1)
-        .all()
+    query = session.query(CharacterTask).filter(
+        CharacterTask.character_id == target_id,
+        CharacterTask.task_type != "IDLE",
+        CharacterTask.status.in_(["active", "completed"]),
+        CharacterTask.started_at.isnot(None),
+        CharacterTask.started_at < end,
+        or_(
+            CharacterTask.ends_at.is_(None),
+            CharacterTask.ends_at > start,
+        ),
     )
+    if exclude_task_id is not None:
+        query = query.filter(CharacterTask.id != int(exclude_task_id))
+    rows = query.limit(1).all()
     return bool(rows)
+
+
+def proposal_partner_task_id(
+    session: Session, task: CharacterTask
+) -> Optional[int]:
+    """#532 D4: the OTHER task of the validated agreement this task
+    belongs to (host <-> guest), else None. Row-bound only (fix round
+    CRITICAL): forged params bind nothing."""
+    from app.social import resident_proposals as _props
+
+    bound, role = _props.proposal_role_for_task(session, task)
+    if bound is None:
+        return None
+    if role == "guest":
+        return bound.host_task_id
+    if role == "host":
+        return bound.guest_task_id
+    return None
 
 
 def _reason_code_from_validator(reason: Optional[str]) -> str:
@@ -450,7 +520,8 @@ def _context_signature(
     if target_id:
         target = session.get(Character, target_id)
         partner_free = bool(
-            target is not None and _target_free(session, target)
+            target is not None
+            and _target_free(session, target, for_character_id=char.id)
         )
 
     skills = state.skills if state is not None else {}
@@ -654,13 +725,19 @@ def prerequisite_invalidated(
             return "no_materials"
         return None
     if tt in ("SOCIALIZE", "SHARED_MEAL"):
+        # #532 D3/D4: an agreed-meal GUEST task is occupation only — no
+        # prerequisites, no gradual recovery, no effects. The host task
+        # owns settlement; proposal failure releases this task.
+        if tt == "SHARED_MEAL" and _is_guest_task(session, task):
+            return None
         target = session.get(Character, params.get("target_id"))
         if target is None or not target.alive:
             return "partner_unavailable"
         if target.location_id != char.location_id:
             return "partner_unavailable"
         if target_busy_during(
-            session, target.id, task.started_at or 0, task.ends_at or 0
+            session, target.id, task.started_at or 0, task.ends_at or 0,
+            exclude_task_id=proposal_partner_task_id(session, task),
         ):
             return "partner_busy"
         if partner_refuses(session, world_id, char.id, target.id, settings):
@@ -695,13 +772,36 @@ def prerequisite_invalidated(
 
 
 def _shared_meal_bindings(
-    session: Session, world_id: str, kitchen_id: int
+    session: Session, world_id: str, kitchen_id: int,
+    exclude_character_id: Optional[str] = None,
 ) -> Optional[list]:
     """Bind exactly 2 community-owned kitchen food units (never player
-    stock), in deterministic object-id order."""
+    stock), in deterministic object-id order.
+
+    #532: units already bound by another resident's planned/active meal
+    are unavailable here, so a competing host sees no_food at decision
+    time instead of double-binding the same units."""
     community = _community_org(session, world_id)
     if community is None:
         return None
+    bound: Dict[int, int] = {}
+    live_tasks = (
+        session.query(CharacterTask)
+        .filter(
+            CharacterTask.task_type == "SHARED_MEAL",
+            CharacterTask.status.in_(["planned", "active"]),
+        )
+        .all()
+    )
+    for live in live_tasks:
+        if exclude_character_id is not None \
+                and live.character_id == exclude_character_id:
+            continue
+        for binding in task_params(live).get("food_bindings") or []:
+            oid = binding.get("object_id")
+            if oid is not None:
+                bound[int(oid)] = bound.get(int(oid), 0) + int(
+                    binding.get("quantity", 0))
     rows = (
         session.query(WorldObject)
         .filter(
@@ -719,7 +819,10 @@ def _shared_meal_bindings(
     for row in rows:
         if left <= 0:
             break
-        take = min(int(row.quantity), left)
+        available = int(row.quantity) - bound.get(row.id, 0)
+        if available <= 0:
+            continue
+        take = min(available, left)
         bindings.append({"object_id": row.id, "quantity": take})
         left -= take
     return bindings if left == 0 else None
@@ -745,6 +848,7 @@ def _scan_feasible(
 
     feasible: List[Tuple[Any, Dict[str, Any]]] = []
     skip_reason: Optional[str] = None
+    meal_no_food = False
     for candidate in rank_candidates(session, world_id, char, ts, settings):
         if candidate.action_type not in allowed:
             continue
@@ -791,18 +895,54 @@ def _scan_feasible(
             if target is None or target.location_id != char.location_id:
                 skip_reason = "partner_unavailable"
                 continue
-            if not _target_free(session, target):
+            if not _target_free(session, target, for_character_id=char.id):
+                skip_reason = "partner_busy"
+                continue
+            # #532: the candidate window itself must be free — a
+            # historical decision must not overlap the target's agreed
+            # meal (completed guest tasks count here, by window).
+            _soc_dur = int(settings.actions.SOCIALIZE.duration_minutes)
+            if target_busy_during(
+                    session, target.id, int(ts), int(ts) + _soc_dur):
                 skip_reason = "partner_busy"
                 continue
         elif candidate.action_type == "SHARED_MEAL":
-            target = session.get(Character, params.get("target_id"))
-            if target is None or not _target_free(session, target):
-                skip_reason = "partner_busy"
-                continue
+            # #532: food availability first (units bound by a competing
+            # agreed meal read as no_food, preserving S1 semantics),
+            # then the pair/motive cooldown, then partner freedom.
             kitchen_id = candidate.needs_move_location_id or char.location_id
-            bindings = _shared_meal_bindings(session, world_id, kitchen_id)
+            bindings = _shared_meal_bindings(
+                session, world_id, kitchen_id,
+                exclude_character_id=char.id)
             if bindings is None:
                 skip_reason = "no_food"
+                meal_no_food = True
+                continue
+            target = session.get(Character, params.get("target_id"))
+            if target is not None:
+                from app.social import resident_proposals as _props532
+
+                if _props532.pair_cooldown_active(
+                        session, world_id, char.id, target.id,
+                        _props532.KIND_SHARED_MEAL, ts):
+                    skip_reason = "partner_refused"
+                    continue
+            if target is None:
+                skip_reason = "partner_busy"
+                continue
+            if not _target_free(session, target, for_character_id=char.id):
+                # #532 D2: a reachable but busy invitee still reaches
+                # evaluation (reasoned postpone), so keep the candidate
+                # flagged instead of silently filtering it out. The
+                # interception in decide() evaluates and falls back.
+                params["_target_busy"] = True
+                params["food_bindings"] = bindings
+                feasible.append((candidate, params))
+                continue
+            _meal_dur = int(settings.actions.SHARED_MEAL.duration_minutes)
+            if target_busy_during(
+                    session, target.id, int(ts), int(ts) + _meal_dur):
+                skip_reason = "partner_busy"
                 continue
             params["food_bindings"] = bindings
         elif candidate.action_type == "EAT":
@@ -815,6 +955,25 @@ def _scan_feasible(
                 skip_reason = "no_food"
                 continue
         feasible.append((candidate, params))
+    # #532: when nothing is feasible and the meal was food-blocked
+    # (including food bound by a competing agreed meal), no_food is the
+    # honest blocker even if a later candidate reported partner_busy.
+    # The meal candidate may not even reach the scan (the validator
+    # filters it when kitchen food is gone), so recheck availability
+    # directly in that case.
+    if not feasible and meal_no_food:
+        skip_reason = "no_food"
+    elif not feasible and skip_reason == "partner_busy":
+        kitchen_loc = (
+            session.query(Location)
+            .filter_by(world_id=world_id, type="kitchen")
+            .order_by(Location.id)
+            .first()
+        )
+        if kitchen_loc is not None and _shared_meal_bindings(
+                session, world_id, kitchen_loc.id,
+                exclude_character_id=char.id) is None:
+            skip_reason = "no_food"
     return feasible, skip_reason
 
 
@@ -866,6 +1025,10 @@ def competing_alternatives(
             continue
         if candidate.action_type == "SHARED_MEAL" \
                 and not params.get("food_bindings"):
+            continue
+        # #532: a busy-target meal is evaluation-only, never an advice
+        # competing candidate.
+        if params.get("_target_busy"):
             continue
         descriptor = _descriptor_for(candidate, params)
         key = (descriptor["intent"], descriptor["addressee_id"])
@@ -1093,6 +1256,224 @@ def _new_plan(
     }
 
 
+def _try_agreed_meal(
+    session: Session, world_id: str, char: Character,
+    state: ResidentState, ts: int, now: int, settings: Any,
+    candidate: Any, params: Dict[str, Any],
+) -> bool:
+    """#532 fix round: iterate reachable meal candidates in order.
+
+    The validator's highest-affection target is tried first (even when
+    busy, for a reasoned postpone); after a decline/postpone the NEXT
+    free ordinary candidate is tried instead of abandoning the meal.
+    Scripted roles (Anna) and non-ordinary residents are excluded.
+    Historical decisions (ts < now) never create proposals, and one
+    outgoing attempt per game hour is enforced at entry."""
+    from app.db.models import Relationship as _Rel532
+    from app.social import resident_proposals as proposals532
+
+    if int(ts) < int(now):
+        return False
+    if proposals532.recent_outgoing_attempt(session, world_id, char.id, ts):
+        return False
+    kitchen = session.get(Location, char.location_id)
+    if kitchen is None or kitchen.type != "kitchen":
+        return False
+    if not params.get("food_bindings"):
+        return False
+    initial = float(settings.social.initial_affection)
+
+    def _aff(other_id):
+        a, b = sorted([char.id, other_id])
+        rel = session.query(_Rel532).filter_by(
+            world_id=world_id, character_a=a, character_b=b).first()
+        return float(rel.affection) if rel is not None else initial
+
+    ordered_ids: List[str] = []
+    first_id = params.get("target_id")
+    if first_id:
+        ordered_ids.append(first_id)
+    others = (
+        session.query(Character)
+        .filter(
+            Character.world_id == world_id,
+            Character.alive.is_(True),
+            Character.location_id == kitchen.id,
+            Character.id != char.id,
+        )
+        .all()
+    )
+    others.sort(key=lambda c: (-_aff(c.id), c.id))
+    ordered_ids.extend(c.id for c in others)
+    seen = set()
+    for index, guest_id in enumerate(ordered_ids):
+        if guest_id in seen:
+            continue
+        seen.add(guest_id)
+        guest = session.get(Character, guest_id)
+        if guest is None or guest.id == char.id:
+            continue
+        if not is_eligible_resident(session, guest, settings):
+            continue
+        if index > 0 and not _target_free(
+                session, guest, for_character_id=char.id):
+            continue
+        if proposals532.pair_day_proposal_exists(
+                session, world_id, char.id, guest.id,
+                proposals532.KIND_SHARED_MEAL, ts):
+            continue
+        if proposals532.pair_cooldown_active(
+                session, world_id, char.id, guest.id,
+                proposals532.KIND_SHARED_MEAL, ts):
+            continue
+        if _try_agreed_meal_with(
+                session, world_id, char, state, ts, settings,
+                candidate, params, guest):
+            return True
+    return False
+
+
+def _try_agreed_meal_with(
+    session: Session, world_id: str, char: Character,
+    state: ResidentState, ts: int, settings: Any,
+    candidate: Any, params: Dict[str, Any], guest: Character,
+) -> bool:
+    """#532 D2/D3 pilot: propose a shared meal to one guest and, on
+    acceptance, commit both role-tagged SHARED_MEAL tasks (host owns
+    consumption/restoration/affection; guest is occupation only) on a
+    SHARED interval recorded in the proposal params.
+
+    Returns True only when both tasks were created and both plans saved.
+    Any refusal/suppression returns False and ordinary planning resumes.
+    """
+    from app.actions.lifecycle import _cancel_planned_task, enqueue_task, fail_task
+    from app.social import resident_proposals as proposals532
+
+    if guest is None or guest.id == char.id:
+        return False
+    if not is_eligible_resident(session, guest, settings):
+        return False
+    if guest.location_id != char.location_id:
+        return False
+    kitchen = session.get(Location, char.location_id)
+    if kitchen is None or kitchen.type != "kitchen":
+        return False
+    bindings = params.get("food_bindings")
+    if not bindings:
+        return False
+    duration = int(settings.actions.SHARED_MEAL.duration_minutes)
+    day_end = (int(ts) // 1440 + 1) * 1440
+    if int(ts) + duration > day_end:
+        return False
+    if proposals532.outstanding_proposal(
+            session, world_id, char.id, guest.id,
+            proposals532.KIND_SHARED_MEAL, ts) is not None:
+        return False
+    if proposals532.pair_day_proposal_exists(
+            session, world_id, char.id, guest.id,
+            proposals532.KIND_SHARED_MEAL, ts):
+        return False
+    proposal, created = proposals532.create_proposal(
+        session, world_id, char.id, guest.id,
+        proposals532.KIND_SHARED_MEAL, proposals532.MOTIVE_SHARED_MEAL,
+        {"kitchen_id": kitchen.id, "duration_minutes": duration,
+         "start_at": int(ts), "ends_at": int(ts) + duration},
+        ts, int(ts) + duration + proposals532.ACCEPTED_GRACE_MINUTES)
+    if not created:
+        return False
+    decision, reason_code = proposals532.evaluate_invitee(
+        session, world_id, char, guest, ts, settings)
+    proposal.decision = decision
+    proposal.reason_code = reason_code
+    if decision != "accepted":
+        proposal.state = decision
+        proposal.updated_at = int(ts)
+        session.add(proposal)
+        session.flush()
+        return False
+
+    # Guest first: an active IDLE rest yields to the agreement.
+    guest_state = get_or_create_state(session, guest, ts)
+    active_guest = (
+        session.query(CharacterTask)
+        .filter_by(character_id=guest.id, status="active")
+        .first()
+    )
+    if active_guest is not None and active_guest.task_type == "IDLE":
+        fail_task(session, world_id, guest, active_guest, ts, "прервано")
+    guest_plan = _new_plan(
+        guest_state, guest, "SHARED_MEAL",
+        {"target_id": char.id, "kitchen_id": kitchen.id})
+    guest_params = {
+        "target_id": char.id,
+        "kitchen_id": kitchen.id,
+        "resident_plan_id": guest_plan["id"],
+        "resident_revision": guest_plan["revision"],
+        "resident_proposal_id": proposal.id,
+        "proposal_role": "guest",
+    }
+    guest_task = enqueue_task(
+        session, world_id, guest, "SHARED_MEAL", "need", guest_params,
+        ts, settings)
+    if guest_task is None:
+        guest_state.revision = int(guest_plan["revision"]) - 1
+        proposal.state = "failed"
+        proposal.reason_code = "task_creation_failed"
+        proposal.updated_at = int(ts)
+        session.add(proposal)
+        session.flush()
+        return False
+
+    host_plan = _new_plan(state, char, "SHARED_MEAL", dict(params))
+    host_params = dict(params)
+    host_params.pop("_target_busy", None)
+    host_params["target_id"] = guest.id
+    host_params["resident_plan_id"] = host_plan["id"]
+    host_params["resident_revision"] = host_plan["revision"]
+    host_params["resident_proposal_id"] = proposal.id
+    host_params["proposal_role"] = "host"
+    host_task = enqueue_task(
+        session, world_id, char, "SHARED_MEAL", "need", host_params,
+        ts, settings)
+    if host_task is None:
+        # Both or neither: release the guest task and undo revisions.
+        _cancel_planned_task(guest_task, "proposal_failed", ts)
+        settle_task_outcome(
+            session, world_id, guest, guest_task, "cancelled", ts, settings)
+        guest_state.revision = int(guest_plan["revision"]) - 1
+        state.revision = int(host_plan["revision"]) - 1
+        proposal.state = "failed"
+        proposal.reason_code = "task_creation_failed"
+        proposal.updated_at = int(ts)
+        session.add(proposal)
+        session.flush()
+        return False
+
+    proposal.state = "accepted"
+    proposal.host_task_id = host_task.id
+    proposal.guest_task_id = guest_task.id
+    proposal.updated_at = int(ts)
+    session.add(proposal)
+    session.flush()
+
+    guest_plan["status"] = "running"
+    guest_plan["next_step"] = "SHARED_MEAL"
+    guest_plan["task_id"] = guest_task.id
+    guest_plan["decision_event_id"] = _plan_event(
+        session, world_id, guest, ts, "decision", guest_plan,
+        task_id=guest_task.id)
+    _save_plan(guest_state, guest_plan, ts)
+
+    host_plan["status"] = "running"
+    host_plan["next_step"] = "SHARED_MEAL"
+    host_plan["task_id"] = host_task.id
+    host_plan["decision_event_id"] = _plan_event(
+        session, world_id, char, ts, "decision", host_plan,
+        task_id=host_task.id)
+    _save_plan(state, host_plan, ts)
+    return True
+
+
 def decide(
     session: Session, world_id: str, char: Character, now: int,
     settings: Any, start_at: int,
@@ -1145,12 +1526,64 @@ def decide(
     ):
         return {"handled": True, "enqueued": False}
 
+    # #532 D6: bounded private invitation to a co-located PRESENT
+    # player this resident personally witnessed helping (fail closed).
+    # The live-present set comes from the lifecycle runtime seam (the
+    # tick's pinned UTC instant); this module never reads presence.
+    from app.actions.lifecycle import live_present_player_ids
+    from app.social import resident_proposals as _props532
+
+    _props532.maybe_send_player_invitation(
+        session, world_id, char, ts, settings,
+        present_player_ids=live_present_player_ids(
+            session, world_id, char.location_id),
+        now=int(now))
+
     # #531 D1/D2: one feasibility scan; deterministic winner first, then
     # a matching ready advice (fully revalidated) may override it.
     feasible, skip_reason = _scan_feasible(
         session, world_id, char, ts, settings, state
     )
     winner = _deterministic_winner(feasible)
+
+    # #532 D2/D3: pilot agreement — a co-located shared-meal winner goes
+    # through a private proposal first. Acceptance commits BOTH role-
+    # tagged tasks or neither; refusal returns control to ordinary
+    # planning over the remaining feasible candidates.
+    # When a ready advice row owns THIS decision (its predecessor is the
+    # just-completed plan task), the advice path decides first and the
+    # deterministic fallback keeps the ordinary S1 meal semantics.
+    _advice_owns_decision = False
+    if advice_enabled(settings) and plan is not None \
+            and plan.get("task_id") is not None:
+        from app.db.models import AiRequest as _AiReq532
+
+        for _arow in session.query(_AiReq532).filter_by(
+                world_id=world_id, character_id=char.id, task="decide",
+                status="done").all():
+            _adv532 = (_arow.context or {}).get("resident_advice") or {}
+            if _adv532.get("predecessor_task_id") == plan.get("task_id"):
+                _advice_owns_decision = True
+                break
+    _meal_pilot = (
+        winner is not None
+        and winner[0].action_type == "SHARED_MEAL"
+        and candidate_needs_move(winner[0]) is None
+        and not _advice_owns_decision
+    )
+    if (
+        _meal_pilot
+        and _try_agreed_meal(
+            session, world_id, char, state, ts, int(now), settings,
+            winner[0], dict(winner[1]))
+    ):
+        return {"handled": True, "enqueued": True}
+    if _meal_pilot:
+        feasible = [
+            entry for entry in feasible
+            if entry[0].action_type != "SHARED_MEAL"
+        ]
+        winner = _deterministic_winner(feasible)
     chosen = winner[0] if winner else None
     chosen_params: Dict[str, Any] = dict(winner[1]) if winner else {}
     advice_request_id: Optional[int] = None
@@ -1434,8 +1867,24 @@ def settle_task_outcome(
             new_params = dict(intended_params)
             new_params.update(validated or {})
             if intended == "SHARED_MEAL":
+                # #532 D4: the pair/motive cooldown is revalidated at
+                # MOVE arrival, not only in the feasibility scan.
+                _meal_target = session.get(
+                    Character, intended_params.get("target_id"))
+                if _meal_target is not None:
+                    from app.social import resident_proposals as _props532b
+
+                    if _props532b.pair_cooldown_active(
+                            session, world_id, char.id, _meal_target.id,
+                            _props532b.KIND_SHARED_MEAL, int(ts)):
+                        _wait_after_refusal(
+                            session, world_id, char, state, plan, ts,
+                            "partner_refused", cause_id, settings,
+                        )
+                        return
                 bindings = _shared_meal_bindings(
-                    session, world_id, char.location_id
+                    session, world_id, char.location_id,
+                    exclude_character_id=char.id,
                 )
                 if bindings is None:
                     _wait_after_refusal(
@@ -1452,7 +1901,8 @@ def settle_task_outcome(
                         "partner_unavailable", cause_id, settings,
                     )
                     return
-                if not _target_free(session, target):
+                if not _target_free(
+                        session, target, for_character_id=char.id):
                     _wait_after_refusal(
                         session, world_id, char, state, plan, ts,
                         "partner_busy", cause_id, settings,
