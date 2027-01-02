@@ -634,6 +634,16 @@ _RESIDENT_REASON = {
     "stock_unavailable": "товар закончился",
     "insufficient_funds": "не хватает денег",
     "dead": "житель умер",
+    # #533 (society S4): emitted only when learned experience actually
+    # changed the committed choice -- no levels/evidence/partners.
+    "learned_shared_initiative": (
+        "после удачных совместных дел охотнее приглашает других "
+        "за общий стол"
+    ),
+    "learned_shared_initiative_avoid": (
+        "после неудачных совместных дел реже приглашает других "
+        "за общий стол"
+    ),
 }
 
 

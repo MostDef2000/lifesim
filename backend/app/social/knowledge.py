@@ -686,6 +686,26 @@ def capture_shared_meal_failure(session: Session, world_id, host_id,
     return result
 
 
+def list_meal_participation_evidence(session: Session, world_id, knower_id,
+                                     after_id):
+    """#533 S4 accessor: this knower's active private shared-meal
+    PARTICIPATION evidence after the given knowledge-id cursor, in
+    deterministic id order. Observation/rumor rows never enter the
+    experience stream."""
+    return (
+        session.query(ResidentKnowledge)
+        .filter_by(
+            world_id=world_id, knower_id=knower_id,
+            source_kind=SOURCE_PARTICIPATION, access_scope="private",
+            status="active")
+        .filter(
+            ResidentKnowledge.predicate.in_(tuple(PRIVATE_PREDICATES)),
+            ResidentKnowledge.id > int(after_id or 0))
+        .order_by(ResidentKnowledge.id.asc())
+        .all()
+    )
+
+
 def _telling_confidence(session, world_id, recipient_id, teller_id) -> float:
     """Confidence from the recipient's DIRECTED trust toward the teller."""
     attitude = directed_attitude(session, world_id, recipient_id, teller_id)
