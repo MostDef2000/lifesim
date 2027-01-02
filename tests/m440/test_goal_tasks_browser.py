@@ -20,7 +20,7 @@ from tests.m383.test_settings_browser import (
 from websockets.sync.client import connect
 
 WEB = Path(__file__).resolve().parents[2] / "backend/app/web"
-SHARED = Path("/home/mostdef/vibe/projects/ai-playground/shared")
+SHARED = Path("/home/mostdef/vibe/projects/ai-playground/shared/lifesim")
 VIEWPORTS = [pytest.param(1440, 900, id="desktop"), pytest.param(390, 844, id="mobile")]
 GOAL_TARGETS = ".topbar .tabs button, .desire-shell button, .desire-shell a"
 TASK_TARGETS = ".topbar .tabs button, .tasks-shell a, .tasks-shell button"

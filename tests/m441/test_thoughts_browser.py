@@ -22,7 +22,7 @@ from websockets.sync.client import connect
 from websockets.sync.server import serve
 
 WEB = Path(__file__).resolve().parents[2] / "backend/app/web"
-SHARED = Path("/home/mostdef/vibe/projects/ai-playground/shared")
+SHARED = Path("/home/mostdef/vibe/projects/ai-playground/shared/lifesim")
 BUBBLE = "#thoughts-bubble"
 WISHES = "/characters/1/wishes"
 LOAD = f"{WISHES}?authority_epoch=7"

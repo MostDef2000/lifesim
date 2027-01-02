@@ -61,7 +61,7 @@
 (async ({ page, baseURL, viewport }) => {
   const BASE = String(baseURL || "http://127.0.0.1:8774").replace(/\/+$/, "");
   const OUT = "/tmp/opencode/playwright-dumps/lifesim-308";
-  const SHARED = "/home/mostdef/vibe/projects/ai-playground/shared";
+  const SHARED = "/home/mostdef/vibe/projects/ai-playground/shared/lifesim";
   const CLOCK = "День 2, 01:00";
   const VIEWPORTS = [[390, 844, "390"], [1440, 900, "1440"]];
   const LODS = [

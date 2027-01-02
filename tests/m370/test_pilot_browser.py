@@ -29,7 +29,7 @@ from app.db.models import Character, Location, User
 
 __all__ = ["arbiter_env"]
 
-SHARED = Path("/home/mostdef/vibe/projects/ai-playground/shared")
+SHARED = Path("/home/mostdef/vibe/projects/ai-playground/shared/lifesim")
 VIEWPORTS = [(1440, 900), (390, 844)]
 
 

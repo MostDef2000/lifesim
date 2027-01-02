@@ -16,7 +16,7 @@ from tests.m383.test_settings_browser import _CDP, _chromium_binary, _make_handl
 from websockets.sync.client import connect
 
 WEB = Path(__file__).resolve().parents[2] / "backend/app/web"
-SHARED = Path("/home/mostdef/vibe/projects/ai-playground/shared")
+SHARED = Path("/home/mostdef/vibe/projects/ai-playground/shared/lifesim")
 VIEWPORTS = [pytest.param(1440, 900, id="desktop"), pytest.param(390, 844, id="mobile")]
 PRESETS = "/personality/presets"
 OWNER = "/characters/7"
