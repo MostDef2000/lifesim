@@ -241,6 +241,20 @@ def proposal_role_for_task(session: Session, task):
     return row, "guest"
 
 
+def proposal_for_outcome(session: Session, world_id, outcome_event_id):
+    """#533 S4 accessor: the shared-meal proposal whose recorded outcome
+    root is this event (row-bound evidence validation), else None."""
+    if outcome_event_id is None:
+        return None
+    return (
+        session.query(ResidentProposal)
+        .filter_by(world_id=world_id, kind=KIND_SHARED_MEAL,
+                   outcome_event_id=int(outcome_event_id))
+        .order_by(ResidentProposal.id.asc())
+        .first()
+    )
+
+
 def claim_proposal_state(session: Session, proposal_id, from_states,
                          to_state, ts, reason_code=None,
                          outcome_event_id=None) -> bool:

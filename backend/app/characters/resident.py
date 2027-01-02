@@ -16,11 +16,12 @@ ResidentState fields (D1): ``skills`` is read by the planner (the seeded
 implicit expertise). ``aspiration`` is the persisted goal frame seeded from
 the personality ambition axis -- the planner derives ``goal_key`` from the
 chosen activity today, and the frame is the hand-off surface for #531/#533.
-``habits``/``mood`` are seeded neutral and intentionally not read yet:
-they are the reserved evolution surface for #533 (experience-driven
-habit/skill/personality change), kept in the schema now so #533 needs no
-migration. ``plan.reconsider_on`` IS read: a waiting resident re-evaluates
-before ``retry_at_game`` when a listed trigger matches current facts
+``habits``/``mood`` are seeded neutral. Since #533 (society S4) the
+``shared_initiative`` habit is learned from repeated agreed-meal
+experience (see ``app.characters.resident_experience``); ``mood`` stays
+unread. No schema migration was needed. ``plan.reconsider_on`` IS read:
+a waiting resident re-evaluates before ``retry_at_game`` when a listed
+trigger matches current facts
 (critical need, resource/access/skill change -- see ``_context_signature``).
 """
 
@@ -1260,6 +1261,7 @@ def _try_agreed_meal(
     session: Session, world_id: str, char: Character,
     state: ResidentState, ts: int, now: int, settings: Any,
     candidate: Any, params: Dict[str, Any],
+    habit_reason: Optional[str] = None,
 ) -> bool:
     """#532 fix round: iterate reachable meal candidates in order.
 
@@ -1328,7 +1330,7 @@ def _try_agreed_meal(
             continue
         if _try_agreed_meal_with(
                 session, world_id, char, state, ts, settings,
-                candidate, params, guest):
+                candidate, params, guest, habit_reason=habit_reason):
             return True
     return False
 
@@ -1337,6 +1339,7 @@ def _try_agreed_meal_with(
     session: Session, world_id: str, char: Character,
     state: ResidentState, ts: int, settings: Any,
     candidate: Any, params: Dict[str, Any], guest: Character,
+    habit_reason: Optional[str] = None,
 ) -> bool:
     """#532 D2/D3 pilot: propose a shared meal to one guest and, on
     acceptance, commit both role-tagged SHARED_MEAL tasks (host owns
@@ -1469,7 +1472,7 @@ def _try_agreed_meal_with(
     host_plan["task_id"] = host_task.id
     host_plan["decision_event_id"] = _plan_event(
         session, world_id, char, ts, "decision", host_plan,
-        task_id=host_task.id)
+        task_id=host_task.id, reason_code=habit_reason)
     _save_plan(state, host_plan, ts)
     return True
 
@@ -1539,6 +1542,14 @@ def decide(
             session, world_id, char.location_id),
         now=int(now))
 
+    # #533 S4: learn from repeated shared-meal experience before the
+    # feasibility scan (never on reads). Habit-local writes only; the
+    # state revision is untouched so prefetched advice stays valid.
+    from app.characters import resident_experience as _exp533
+
+    _exp533.process_shared_initiative(session, world_id, char, state, ts)
+    _habit_level = _exp533.habit_level(state)
+
     # #531 D1/D2: one feasibility scan; deterministic winner first, then
     # a matching ready advice (fully revalidated) may override it.
     feasible, skip_reason = _scan_feasible(
@@ -1565,6 +1576,13 @@ def decide(
             if _adv532.get("predecessor_task_id") == plan.get("task_id"):
                 _advice_owns_decision = True
                 break
+    # #533 S4 D4: learned preference over already-feasible noncritical
+    # co-located candidates. Advice precedence is preserved: when a
+    # ready advice owns this decision the habit does not adjust.
+    _habit_reason: Optional[str] = None
+    if not _advice_owns_decision and _habit_level != 0:
+        winner, _habit_reason = _exp533.adjust_winner(
+            feasible, winner, _habit_level)
     _meal_pilot = (
         winner is not None
         and winner[0].action_type == "SHARED_MEAL"
@@ -1575,10 +1593,13 @@ def decide(
         _meal_pilot
         and _try_agreed_meal(
             session, world_id, char, state, ts, int(now), settings,
-            winner[0], dict(winner[1]))
+            winner[0], dict(winner[1]), habit_reason=_habit_reason)
     ):
         return {"handled": True, "enqueued": True}
     if _meal_pilot:
+        # Unsuccessful invitation -> ordinary planning; the habit did
+        # not change the committed choice, so no explanation is emitted.
+        _habit_reason = None
         feasible = [
             entry for entry in feasible
             if entry[0].action_type != "SHARED_MEAL"
@@ -1600,6 +1621,8 @@ def decide(
         (chosen, chosen_params), advice_request_id = consumed
         chosen_params = dict(chosen_params)
         advice_candidate_id = _descriptor_for(chosen, chosen_params)["candidate_id"]
+        # Advice owns the committed choice; no habit explanation.
+        _habit_reason = None
 
 
     # Attempts carry across plans for the same blocked activity so the
@@ -1724,7 +1747,8 @@ def decide(
         plan["next_step"] = "MOVE"
         plan["task_id"] = task.id
         plan["decision_event_id"] = _plan_event(
-            session, world_id, char, ts, "decision", plan, task_id=task.id
+            session, world_id, char, ts, "decision", plan, task_id=task.id,
+            reason_code=_habit_reason,
         )
         _save_plan(state, plan, ts)
         return {"handled": True, "enqueued": True}
@@ -1784,7 +1808,8 @@ def decide(
     plan["next_step"] = activity
     plan["task_id"] = task.id
     plan["decision_event_id"] = _plan_event(
-        session, world_id, char, ts, "decision", plan, task_id=task.id
+        session, world_id, char, ts, "decision", plan, task_id=task.id,
+        reason_code=_habit_reason,
     )
     _save_plan(state, plan, ts)
     return {"handled": True, "enqueued": True}
