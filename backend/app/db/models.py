@@ -1314,6 +1314,66 @@ class ResidentAttitude(Base):
     )
 
 
+# #532 (society S3): private resident proposals / agreements. Additive
+# table only: create_all creates it, SchemaMeta stays 0.15.0, no backfill.
+# One row per (world, initiator, recipient, kind, game_day); contents are
+# strictly private (never a world-event payload). NPC states:
+# offered -> declined|postponed|accepted -> running -> completed|failed
+# (unstarted may expire). Player invitations: offered -> declined|expired.
+# Host/guest task links are unique when present. Account deletion removes
+# proposals before tasks/characters.
+class ResidentProposal(Base):
+    __tablename__ = "resident_proposals"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    world_id = Column(String, ForeignKey("worlds.id"), nullable=False)
+    initiator_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    recipient_id = Column(String, ForeignKey("characters.id"), nullable=False)
+    kind = Column(String, nullable=False)
+    motive_code = Column(String, nullable=False)
+    params = Column(JSON, nullable=True)
+    decision = Column(String, nullable=True)
+    reason_code = Column(String, nullable=True)
+    state = Column(String, nullable=False)
+    game_day = Column(Integer, nullable=False)
+    created_at = Column(Integer, nullable=False, default=0)
+    deadline_at = Column(Integer, nullable=False, default=0)
+    updated_at = Column(Integer, nullable=False, default=0)
+    host_task_id = Column(Integer, ForeignKey("character_tasks.id"), nullable=True)
+    guest_task_id = Column(Integer, ForeignKey("character_tasks.id"), nullable=True)
+    outcome_event_id = Column(Integer, ForeignKey("world_events.id"), nullable=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "world_id", "initiator_id", "recipient_id", "kind", "game_day",
+            name="uq_resident_proposals_day",
+        ),
+        Index(
+            "uq_resident_proposals_host_task_id",
+            "host_task_id",
+            unique=True,
+            sqlite_where=text("host_task_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_resident_proposals_guest_task_id",
+            "guest_task_id",
+            unique=True,
+            sqlite_where=text("guest_task_id IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "kind IN ('shared_meal', 'player_contact')",
+            name="ck_resident_proposals_kind",
+        ),
+        CheckConstraint(
+            "state IN ('offered', 'declined', 'postponed', 'accepted', "
+            "'running', 'completed', 'failed', 'expired')",
+            name="ck_resident_proposals_state",
+        ),
+        CheckConstraint(
+            "initiator_id != recipient_id",
+            name="ck_resident_proposals_distinct",
+        ),
+    )
+
+
 def create_engine_factory(settings: Settings):
     engine = create_engine(
         f"sqlite:///{settings.persistence.db_path}",

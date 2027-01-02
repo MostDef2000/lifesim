@@ -15915,6 +15915,7 @@ async function viewDiary() {
     const status = el("div", { class: "muted diary-status", role: "status" });
     const unreadLine = el("div", { class: "diary-unread-line", role: "status" });
     const inboxList = el("div", { class: "diary-letters" });
+    const proposalsHost = el("div", { class: "diary-proposals" });
     const sentList = el("div", { class: "diary-sent" });
     const composeHost = el("div", { class: "diary-compose" });
     const markBtn = el("button", {
@@ -15923,6 +15924,7 @@ async function viewDiary() {
       class: "panel diary-panel", "aria-label": "Письма" },
     el("h2", {}, "Письма"), unreadLine, status,
     el("h3", {}, "Входящие"), inboxList, markBtn,
+    el("h3", {}, "Приглашения жителей"), proposalsHost,
     el("h3", {}, "Отправленные"), sentList,
     el("h3", {}, "Написать письмо"), composeHost));
 
@@ -15952,6 +15954,57 @@ async function viewDiary() {
         : [el("div", { class: "muted" }, "Входящих писем нет.")]));
       markBtn.disabled = displayedUnreadIds().length === 0;
     }
+
+    // #532 S3: resident invitations (owner-only projection). Decline is
+    // explicit; ignoring an invitation simply lets it expire.
+    function drawProposals(rows) {
+      const items = (rows || []).filter((p) => p && typeof p === "object");
+      proposalsHost.replaceChildren(...(items.length ? items.map((p) => {
+        const declineBtn = el("button", {
+          type: "button", class: "diary-mark-btn" }, "Отклонить приглашение");
+        declineBtn.onclick = async () => {
+          if (declineBtn.disabled) return;
+          declineBtn.disabled = true;
+          try {
+            await api(`/resident-proposals/${p.id}/decline`, {
+              method: "POST", body: {} });
+            if (!guard()) return;
+            await loadProposals();
+          } catch (e) {
+            if (!guard()) return;
+            declineBtn.disabled = false;
+            toast(e.message, true);
+          }
+        };
+        return el("article", { class: "diary-letter" },
+          el("div", { class: "diary-letter-head" },
+            el("span", { class: "diary-letter-from" }, nameFor(p.initiator_id)),
+            el("span", { class: "muted diary-letter-time" },
+              dayTime(p.created_at))),
+          el("div", { class: "diary-letter-body" },
+            "Житель приглашает обсудить совместную трапезу."),
+          el("div", { class: "diary-compose-actions" }, declineBtn));
+      }) : [el("div", { class: "muted" }, "Приглашений жителей нет.")]));
+    }
+
+    async function loadProposals() {
+      try {
+        const data = await api("/resident-proposals");
+        if (!guard()) return;
+        drawProposals(data && Array.isArray(data.proposals)
+          ? data.proposals : []);
+      } catch (e) {
+        if (!guard()) return;
+        drawProposals([]);
+      }
+    }
+
+    // Button-gated: the letters panel never fetches invitations until
+    // the player asks to see them.
+    const showPropsBtn = el("button", {
+      type: "button", class: "diary-mark-btn" }, "Показать приглашения жителей");
+    showPropsBtn.onclick = () => { loadProposals(); };
+    proposalsHost.replaceChildren(showPropsBtn);
 
     function drawSent() {
       sentList.replaceChildren(...(sentRows.length

@@ -195,7 +195,7 @@ def test_schema_version_and_tables(world):
     # #482 PR-7a: diary_entries: 60 -> 61.
     # #478 PR-7b: chat_messages + reminders: 61 -> 63.
     # #480 PR-8a: npc_offers: 63 -> 64.
-    assert len(tables) == 67, f"Expected 67 tables, found {len(tables)}"
+    assert len(tables) == 68, f"Expected 68 tables, found {len(tables)}"
     assert "partnerships" in tables
     assert "diary_entries" in tables
     assert "chat_messages" in tables

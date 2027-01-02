@@ -761,6 +761,7 @@ def create_app(
             Reminder,
             ResidentAttitude,
             ResidentKnowledge,
+            ResidentProposal,
             VisualAsset,
             WorldObject,
         )
@@ -897,6 +898,14 @@ def create_app(
                 NpcOffer.player_character_id.in_(cids),
                 NpcOffer.npc_character_id.in_(cids),
                 NpcOffer.task_id.in_(tids),
+            )).delete(synchronize_session=False)
+            # #532: proposals reference characters in both roles and the
+            # linked host/guest tasks — delete them before tasks.
+            session.query(ResidentProposal).filter(or_(
+                ResidentProposal.initiator_id.in_(cids),
+                ResidentProposal.recipient_id.in_(cids),
+                ResidentProposal.host_task_id.in_(tids),
+                ResidentProposal.guest_task_id.in_(tids),
             )).delete(synchronize_session=False)
             session.query(CharacterTask).filter(
                 CharacterTask.character_id.in_(cids)
@@ -1865,17 +1874,33 @@ def create_app(
         from app.actions.lifecycle import enqueue_task
         from app.actions.validators import validate
 
-        params = request_params or {}
+        # #532 fix round CRITICAL: reserved server-owned task keys are
+        # stripped from player-supplied params before validation/merge —
+        # a forged proposal id/role/binding can never bind a task.
+        _RESERVED_TASK_KEYS = {
+            "resident_proposal_id", "proposal_role",
+            "proposal_partner_task_id", "resident_plan_id",
+            "resident_revision", "resident_advice_request_id",
+            "resident_advice_candidate_id", "food_bindings",
+            "chain_id", "restored_until",
+        }
+        params = {
+            k: v for k, v in (request_params or {}).items()
+            if k not in _RESERVED_TASK_KEYS
+        }
         ok, reason, _needs_move, vparams = validate(
             session, character.world_id, character, action_type, now_ts,
             state["settings"], params=params,
         )
         if not ok:
             return None, reason
-        enqueue_params = (
-            validated_params if validated_params is not None
-            else {**vparams, **params}
-        )
+        if validated_params is not None:
+            enqueue_params = {
+                k: v for k, v in validated_params.items()
+                if k not in _RESERVED_TASK_KEYS
+            }
+        else:
+            enqueue_params = {**vparams, **params}
         task = enqueue_task(
             session, character.world_id, character, action_type,
             "player", enqueue_params, now_ts, state["settings"],
@@ -6465,6 +6490,29 @@ def create_app(
             task.ends_at = now_ts  # stop-the-clock semantics (§61)
         from app.actions.lifecycle import settle_offer_for_task
         settle_offer_for_task(session, task, "cancelled", now_ts)
+        # #532 D3 + fix round: admin-cancel of one agreed-meal task
+        # releases the pair, rooted at an explicit TASK_FAILED event so
+        # private failure participation records capture correctly.
+        try:
+            from app.events.events import EventType, log_event
+            from app.social import resident_proposals as _props532adm
+
+            _bound532adm, _role532adm = (
+                _props532adm.proposal_role_for_task(session, task))
+            if _bound532adm is not None:
+                _fail_ev532 = log_event(
+                    session, task.world_id if hasattr(task, "world_id")
+                    else session.get(Character, task.character_id).world_id,
+                    now_ts, EventType.TASK_FAILED,
+                    actor_id=task.character_id,
+                    payload={"task_type": task.task_type,
+                             "task_id": task.id, "reason": "admin_cancel"})
+                _props532adm.settle_proposal_for_task(
+                    session, task, "failed", int(now_ts),
+                    failure_event_id=int(_fail_ev532), settings=None,
+                    reason_code="admin_cancelled")
+        except Exception:
+            pass
         # #400 W2-B: admin cancellation is a terminal writer for the wish
         # chain too; an already terminal wish keeps its outcome.
         settle_wish_for_task(
@@ -7318,6 +7366,52 @@ def create_app(
             session, state["settings"].world.world_id, char.id)
         return {"permissions": rows}
 
+    @app.post("/interactions/resident-contact")
+    def resident_contact_preference_route(
+        request: Request, payload: dict = None, session: Session = Depends(db),
+        user: User = Depends(current_user),
+    ):
+        """#532 D6: the player explicitly grants/declines resident-
+        initiated contact from one resident (separate from romance).
+        Fenced by the existing command receipt contract."""
+        from app.social.consent import (
+            CATEGORY_RESIDENT_CONTACT,
+            ConsentError,
+            set_resident_contact_preference,
+        )
+
+        data = payload or {}
+        char = session.query(Character).filter_by(
+            user_id=user.id,
+            world_id=state["settings"].world.world_id,
+        ).first()
+        if char is None:
+            raise HTTPException(status_code=409, detail="no character")
+        npc_id = str(data.get("npc_id", ""))
+        permission = str(data.get("permission", ""))
+        semantic = {
+            "npc_id": npc_id, "permission": permission,
+            "idempotency_key": data.get("idempotency_key"),
+        }
+
+        def mutate(current):
+            npc = session.query(Character).filter_by(
+                id=npc_id, world_id=current.world_id).first()
+            if npc is None:
+                raise HTTPException(status_code=404, detail="npc_not_found")
+            try:
+                result_permission = set_resident_contact_preference(
+                    session, current.world_id, _world_now(session),
+                    current, npc, permission)
+            except ConsentError as exc:
+                raise HTTPException(status_code=exc.status, detail=exc.code)
+            return {
+                "npc_id": npc.id, "permission": result_permission,
+                "category": CATEGORY_RESIDENT_CONTACT,
+            }
+
+        return _run_command(request, session, user, char, semantic, 200, mutate)
+
     @app.post("/wear")
     def wear_route(
         request: Request, payload: dict = None, session: Session = Depends(db),
@@ -7972,6 +8066,59 @@ def create_app(
                 for m in rows
             ],
         }
+
+    @app.get("/resident-proposals")
+    def resident_proposals_route(
+        session: Session = Depends(db),
+        user: User = Depends(current_user),
+    ):
+        """#532 D6: owner-only projection of live resident invitations
+        addressed to the player's character (existing inbox surface)."""
+        from app.social.resident_proposals import project_player_proposals
+
+        char = session.query(Character).filter_by(
+            user_id=user.id,
+            world_id=state["settings"].world.world_id,
+        ).first()
+        if char is None:
+            raise HTTPException(status_code=409, detail="no character")
+        rows = project_player_proposals(
+            session, state["settings"].world.world_id, char.id,
+            _world_now(session))
+        return {"proposals": rows}
+
+    @app.post("/resident-proposals/{proposal_id}/decline")
+    def decline_resident_proposal_route(
+        proposal_id: int, request: Request, payload: dict = None,
+        session: Session = Depends(db),
+        user: User = Depends(current_user),
+    ):
+        """#532 D6: explicit player decline. Leaving/ignoring expires
+        without consequences; declining never creates tasks or messages."""
+        from app.social.resident_proposals import decline_player_proposal
+
+        data = payload or {}
+        char = session.query(Character).filter_by(
+            user_id=user.id,
+            world_id=state["settings"].world.world_id,
+        ).first()
+        if char is None:
+            raise HTTPException(status_code=409, detail="no character")
+        semantic = {
+            "proposal_id": proposal_id,
+            "idempotency_key": data.get("idempotency_key"),
+        }
+
+        def mutate(current):
+            row = decline_player_proposal(
+                session, current.world_id, current.id, proposal_id,
+                _world_now(session))
+            if row is None:
+                raise HTTPException(
+                    status_code=404, detail="proposal_not_found")
+            return {"proposal_id": row.id, "state": row.state}
+
+        return _run_command(request, session, user, char, semantic, 200, mutate)
 
     class MarkReadIn(BaseModel):
         ids: list[int]

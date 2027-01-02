@@ -35,6 +35,14 @@ PREDICATE_HELPED_UNLOAD = "helped_unload"
 PREDICATE_PREDICT_DELIVER = "predict_deliver"
 ALLOWED_PREDICATES = frozenset({PREDICATE_HELPED_UNLOAD, PREDICATE_PREDICT_DELIVER})
 
+# #532 (society S3): private shared-meal participation predicates. These
+# stay OUTSIDE ALLOWED_PREDICATES (never projected into inference or
+# telling) and never evolve directed attitudes in S3.
+PREDICATE_SHARED_MEAL = "shared_meal"
+PREDICATE_SHARED_MEAL_FAILED = "shared_meal_failed"
+PRIVATE_PREDICATES = frozenset(
+    {PREDICATE_SHARED_MEAL, PREDICATE_SHARED_MEAL_FAILED})
+
 SOURCE_PARTICIPATION = "participation"
 SOURCE_OBSERVATION = "observation"
 SOURCE_TELLING = "telling"
@@ -593,6 +601,91 @@ def capture_pickup_assumption(session: Session, world_id, executor, offer,
     return admitted
 
 
+def shared_meal_key(root_event_id) -> str:
+    return f"shared_meal:{root_event_id}"
+
+
+def shared_meal_failed_key(root_event_id) -> str:
+    return f"shared_meal_failed:{root_event_id}"
+
+
+def capture_shared_meal_completion(session: Session, world_id, host_id,
+                                   guest_id, social_event_id, ts,
+                                   kitchen_id, interval_start,
+                                   interval_end) -> dict:
+    """#532 D5: a successful agreed meal admits two distinct PRIVATE
+    participation records rooted at the existing SOCIAL_INTERACTION
+    event (host knows guest, guest knows host). Proven witnesses get
+    only a visible-action observation of the host (no proposal text or
+    reason). No directed-attitude evolution in S3."""
+    result = {"admitted": 0, "witnesses": 0}
+    if (social_event_id is None or host_id == guest_id
+            or not host_id or not guest_id):
+        return result
+    root = int(social_event_id)
+    for knower_id, subject_id in ((host_id, guest_id), (guest_id, host_id)):
+        _row, is_new = admit_evidence(
+            session, world_id=world_id, knower_id=knower_id,
+            subject_id=subject_id, predicate=PREDICATE_SHARED_MEAL,
+            proposition_key=shared_meal_key(root),
+            source_kind=SOURCE_PARTICIPATION, source_actor_id=subject_id,
+            root_event_id=root, acquired_event_id=root,
+            occurred_game=int(ts), learned_game=int(ts),
+            access_scope="private", confidence=1.0)
+        if is_new:
+            result["admitted"] += 1
+    candidates = (
+        session.query(Character)
+        .filter(
+            Character.world_id == world_id,
+            Character.alive.is_(True),
+            Character.id != host_id,
+            Character.id != guest_id,
+        )
+        .all()
+    )
+    for witness in candidates:
+        if not proven_at_location(session, witness, kitchen_id,
+                                  interval_start, interval_end):
+            continue
+        _wrow, is_new = admit_evidence(
+            session, world_id=world_id, knower_id=witness.id,
+            subject_id=host_id, predicate=PREDICATE_SHARED_MEAL,
+            proposition_key=shared_meal_key(root),
+            source_kind=SOURCE_OBSERVATION, source_actor_id=host_id,
+            root_event_id=root, acquired_event_id=root,
+            occurred_game=int(ts), learned_game=int(ts),
+            access_scope="private", confidence=0.9)
+        if is_new:
+            result["admitted"] += 1
+            result["witnesses"] += 1
+    return result
+
+
+def capture_shared_meal_failure(session: Session, world_id, host_id,
+                                guest_id, failure_event_id, ts) -> dict:
+    """#532 D5: a failed agreement admits private participant records
+    rooted at the failure event (both directions). No witnesses, no
+    attitude evolution."""
+    result = {"admitted": 0}
+    if (failure_event_id is None or host_id == guest_id
+            or not host_id or not guest_id):
+        return result
+    root = int(failure_event_id)
+    for knower_id, subject_id in ((host_id, guest_id), (guest_id, host_id)):
+        _row, is_new = admit_evidence(
+            session, world_id=world_id, knower_id=knower_id,
+            subject_id=subject_id, predicate=PREDICATE_SHARED_MEAL_FAILED,
+            proposition_key=shared_meal_failed_key(root),
+            source_kind=SOURCE_PARTICIPATION, source_actor_id=subject_id,
+            root_event_id=root, acquired_event_id=root,
+            occurred_game=int(ts), learned_game=int(ts),
+            access_scope="private", confidence=1.0)
+        if is_new:
+            result["admitted"] += 1
+    return result
+
+
 def _telling_confidence(session, world_id, recipient_id, teller_id) -> float:
     """Confidence from the recipient's DIRECTED trust toward the teller."""
     attitude = directed_attitude(session, world_id, recipient_id, teller_id)
@@ -707,9 +800,14 @@ def projection_fingerprint(session: Session, world_id, knower_id,
     evidence state. Callers fingerprint before inference and compare
     after; any admission/status/revision change discards the stale
     inference instead of finalizing it."""
+    # #532: the fingerprint guards the inference projection, which only
+    # ever carries ALLOWED_PREDICATES — private S3 meal predicates are
+    # outside inference and must not stale an otherwise-valid advice
+    # decision (their admission is not an inference input change).
     rows = (
         session.query(ResidentKnowledge)
         .filter_by(world_id=world_id, knower_id=knower_id)
+        .filter(ResidentKnowledge.predicate.in_(ALLOWED_PREDICATES))
         .order_by(ResidentKnowledge.id.asc())
         .all()
     )

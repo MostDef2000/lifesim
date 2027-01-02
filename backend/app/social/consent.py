@@ -6,6 +6,10 @@
 from sqlalchemy.orm import Session
 
 CATEGORY_ROMANCE = "romance"
+# #532 (society S3): dedicated resident-contact preference, separate from
+# romance. The PLAYER is the decider: actor=resident (initiator),
+# target=player, permission=granted|declined. Absent row fails closed.
+CATEGORY_RESIDENT_CONTACT = "resident_contact"
 PERMISSION_VALUES = ("requested", "granted", "declined")
 
 
@@ -17,7 +21,7 @@ class ConsentError(Exception):
 
 
 def _get_row(session: Session, world_id: str, actor_id: str,
-             target_id: str):
+             target_id: str, category: str = CATEGORY_ROMANCE):
     from app.db.models import InteractionPermission
 
     return (
@@ -26,10 +30,57 @@ def _get_row(session: Session, world_id: str, actor_id: str,
             world_id=world_id,
             actor_character_id=actor_id,
             target_character_id=target_id,
-            interaction_category=CATEGORY_ROMANCE,
+            interaction_category=category,
         )
         .first()
     )
+
+
+def set_resident_contact_preference(session: Session, world_id: str,
+                                    now_ts: int, player, resident,
+                                    permission: str) -> str:
+    """#532 D6: the player grants/declines resident-initiated contact
+    from one resident. Upsert on (actor=resident, target=player)."""
+    if permission not in ("granted", "declined"):
+        raise ConsentError(422, "bad_permission")
+    if player.id == resident.id:
+        raise ConsentError(422, "self_request")
+    from app.db.models import InteractionPermission
+
+    row = _get_row(session, world_id, resident.id, player.id,
+                   CATEGORY_RESIDENT_CONTACT)
+    if row is None:
+        row = InteractionPermission(
+            world_id=world_id,
+            actor_character_id=resident.id,
+            target_character_id=player.id,
+            interaction_category=CATEGORY_RESIDENT_CONTACT,
+            permission=permission,
+            created_at=now_ts,
+            updated_at=now_ts,
+        )
+        session.add(row)
+    else:
+        row.permission = permission
+        row.updated_at = now_ts
+        session.add(row)
+    session.flush()
+    return permission
+
+
+def resident_contact_preference(session: Session, world_id: str,
+                                resident_id: str, player_id: str):
+    """Stored preference or None (absent = unknown, never granted)."""
+    row = _get_row(session, world_id, resident_id, player_id,
+                   CATEGORY_RESIDENT_CONTACT)
+    return row.permission if row is not None else None
+
+
+def resident_contact_granted(session: Session, world_id: str,
+                             resident_id: str, player_id: str) -> bool:
+    """Fail closed: only an explicit granted row allows contact."""
+    return resident_contact_preference(
+        session, world_id, resident_id, player_id) == "granted"
 
 
 def request_romantic(session: Session, world_id: str, now_ts: int,
