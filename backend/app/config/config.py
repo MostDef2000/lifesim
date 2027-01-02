@@ -257,6 +257,13 @@ class LlmConfig(BaseModel):
     visual_prompt_timeout_sec: int = 20
     visual_prompt_max_per_day: int = 200
     visual_prompt_max_per_user_per_day: int = 30
+    # #531 (society S5): switchable local AI advice for autonomous resident
+    # decisions. Explicit opt-in, default OFF (production flags unchanged);
+    # advice is prefetched off-loop and never blocks the deterministic path.
+    resident_advice_enabled: bool = False
+    resident_advice_window_minutes: int = 60
+    resident_advice_grace_minutes: int = 120
+    resident_advice_max_pending: int = 16
 
     @field_validator("transport")
     @classmethod

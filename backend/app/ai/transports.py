@@ -1,6 +1,7 @@
 """M4 AI transports (SPEC §52): LlmTransport protocol, deterministic stub,
 and an Ollama chat-endpoint transport. No new dependencies.
 """
+import hashlib
 import json
 import os
 import urllib.request
@@ -45,7 +46,39 @@ class StubTransport:
             return self._summarize(prompt)
         if schema_hint == "desire":
             return self._desire(prompt)
+        if schema_hint == "resident_advice":
+            return self._resident_advice(prompt)
         raise ValueError(f"unknown schema_hint: {schema_hint}")
+
+    def _resident_advice(self, prompt: str) -> str:
+        # #531: deterministic stub picks the first grounded candidate from
+        # the bounded request line (tests override with custom transports
+        # to pick a non-default admissible reply).
+        for line in prompt.splitlines():
+            if line.startswith("resident_advice_request:"):
+                try:
+                    req = json.loads(line.split(":", 1)[1].strip())
+                except (ValueError, TypeError):
+                    break
+                candidates = req.get("candidates") or []
+                if candidates:
+                    c = candidates[0]
+                    eligible = req.get("eligible_evidence_ids") or []
+                    return json.dumps({
+                        "candidate_id": c.get("candidate_id"),
+                        "intent": c.get("intent"),
+                        "addressee_id": c.get("addressee_id"),
+                        "goal": c.get("goal"),
+                        "object_ids": c.get("object_ids") or [],
+                        "ground_event_ids": eligible[:1],
+                        "confidence": 0.9,
+                    })
+                break
+        return json.dumps({
+            "candidate_id": "none", "intent": "IDLE",
+            "addressee_id": None, "goal": "sustain", "object_ids": [],
+            "ground_event_ids": [], "confidence": 0.9,
+        })
 
     def _decision(self, prompt: str) -> str:
         # The context lists available actions; the stub picks the first one
@@ -223,6 +256,20 @@ class OpenAITransport:
             raise ValueError(
                 f"openai: response exceeds {max_chars} chars")
         return content
+
+
+def llm_config_fingerprint(llm_config) -> str:
+    """#531 D4: opaque server-side profile fingerprint for diagnostics and
+    advice invalidation. Covers transport/base_url/model/timeout and the
+    bearer env-var NAME only — never any credential value."""
+    raw = json.dumps({
+        "transport": getattr(llm_config, "transport", ""),
+        "base_url": getattr(llm_config, "base_url", ""),
+        "model_tier2": getattr(llm_config, "model_tier2", ""),
+        "timeout_sec": getattr(llm_config, "timeout_sec", ""),
+        "bearer_env": getattr(llm_config, "bearer_env", ""),
+    }, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def build_transport(llm_config) -> LlmTransport:

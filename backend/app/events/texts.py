@@ -622,6 +622,7 @@ _RESIDENT_REASON = {
     "no_water": "нет воды",
     "partner_unavailable": "собеседник недоступен",
     "partner_busy": "собеседник занят",
+    "partner_refused": "собеседник отказал",
     "no_materials": "нет материалов",
     "no_feasible_action": "нет подходящего дела",
     "route_unavailable": "маршрут недоступен",

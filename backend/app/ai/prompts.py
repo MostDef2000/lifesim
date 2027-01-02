@@ -176,6 +176,82 @@ def build_decision_prompt(session: Session, world_id: str, character_id: str,
     }
 
 
+def build_resident_advice_prompt(session: Session, world_id: str,
+                                 character_id: str, settings,
+                                 advice: Dict, now: int = 0) -> Dict:
+    """#531 D3: resident-specific bounded advice builder (NOT the legacy
+    free-form decision prompt). Input is the versioned contract stored in
+    the request context: <=3 grounded descriptors, <=5 permitted knowledge
+    facts + eligible evidence IDs. Quantities/costs/params come only from
+    the server descriptors; the reply carries no reasoning prose."""
+    from app.social.knowledge import project_knowledge
+
+    candidates = list(advice.get("candidates") or [])[:3]
+    descriptors = [{
+        "candidate_id": c.get("candidate_id"),
+        "intent": c.get("intent"),
+        "addressee_id": c.get("addressee_id"),
+        "goal": c.get("goal"),
+        "object_ids": list(c.get("object_ids") or []),
+    } for c in candidates]
+    try:
+        facts = project_knowledge(
+            session, world_id, character_id, character_id,
+            purpose="planning", now=now, limit=5, include_event_ids=True)
+    except Exception:
+        facts = []
+    eligible: List[int] = []
+    for fact in facts[:5]:
+        for eid in fact.get("event_ids") or []:
+            if int(eid) not in eligible and len(eligible) < 5:
+                eligible.append(int(eid))
+    # Stored eligible IDs (bound at enqueue) win when present; the fresh
+    # projection above only narrows them (fail closed on stale evidence).
+    stored = advice.get("eligible_evidence_ids")
+    if stored is not None:
+        eligible = [e for e in eligible if int(e) in {int(x) for x in stored}]
+    # Fix round MINOR-5: semantic world revision + own aspiration/goal
+    # codes are part of the bounded contract input.
+    from app.db.models import ResidentState
+
+    _state = session.get(ResidentState, character_id)
+    _aspiration = (
+        _state.aspiration if _state is not None
+        and isinstance(_state.aspiration, dict) else {}
+    )
+    _goal_codes = sorted({
+        str(c.get("goal")) for c in descriptors if c.get("goal")
+    } | ({str(_aspiration.get("key"))} if _aspiration.get("key") else set()))
+    request = {
+        "contract_version": advice.get("contract_version", 1),
+        "snapshot_token": advice.get("snapshot_token"),
+        "semantic_world_revision": advice.get("semantic_world_revision", 0),
+        "game_timestamp": int(now),
+        "aspiration_key": _aspiration.get("key"),
+        "goal_codes": _goal_codes,
+        "candidates": descriptors,
+        "knowledge_facts": [f.get("summary") for f in facts[:5]],
+        "eligible_evidence_ids": eligible,
+    }
+    prompt = (
+        "resident_advice_request: " + json.dumps(request, sort_keys=True)
+        + "\nChoose exactly one candidate by candidate_id. Reply with "
+        "strict JSON: {\"candidate_id\": str, \"intent\": str, "
+        "\"addressee_id\": str|null, \"goal\": str, "
+        "\"object_ids\": [int], \"ground_event_ids\": [int], "
+        "\"confidence\": float}"
+    )
+    return {
+        "prompt": prompt,
+        "resident_candidates": descriptors,
+        "eligible_evidence_ids": eligible,
+        "contract_version": request["contract_version"],
+        "semantic_world_revision": request["semantic_world_revision"],
+        "aspiration_key": request["aspiration_key"],
+        "goal_codes": request["goal_codes"],
+    }
+
+
 def build_dialogue_prompt(session: Session, world_id: str, character_id: str,
                           messages: List[Dict]) -> str:
     identity = character_identity(session, character_id)

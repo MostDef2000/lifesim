@@ -26,9 +26,11 @@ before ``retry_at_game`` when a listed trigger matches current facts
 
 from __future__ import annotations
 
+import hashlib
 import json
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.actions import arbiter
@@ -71,6 +73,46 @@ _GOAL_KEY = {
 }
 _PLAN_ACTIVE = ("moving", "running", "waiting")
 _TASK_TERMINAL = ("completed", "failed", "cancelled")
+
+# #531 (society S5): switchable local AI advice for autonomous decisions.
+ADVICE_CONTRACT_VERSION = 1
+_ADVICE_ACTIONS = frozenset({"WORK", "SOCIALIZE", "SHARED_MEAL"})
+
+
+def advice_enabled(settings: Any) -> bool:
+    """Explicit opt-in resident capability (default off; D6)."""
+    llm = getattr(settings, "llm", None)
+    return bool(
+        llm is not None
+        and getattr(llm, "enabled", False)
+        and getattr(llm, "resident_advice_enabled", False)
+    )
+
+
+def _projection_hash(session: Session, world_id: str, character_id: str) -> str:
+    from app.social.knowledge import projection_fingerprint
+
+    fp = projection_fingerprint(session, world_id, character_id, character_id)
+    return hashlib.sha256(repr(fp).encode("utf-8")).hexdigest()[:16]
+
+
+def _eligible_evidence_ids(
+    session: Session, world_id: str, character_id: str, now: int
+) -> List[int]:
+    from app.social.knowledge import project_knowledge
+
+    try:
+        facts = project_knowledge(
+            session, world_id, character_id, character_id,
+            purpose="planning", now=now, limit=5, include_event_ids=True)
+    except Exception:
+        return []
+    out: List[int] = []
+    for fact in facts:
+        for eid in fact.get("event_ids") or []:
+            if int(eid) not in out and len(out) < 5:
+                out.append(int(eid))
+    return out
 
 
 # ---------- eligibility ----------
@@ -201,6 +243,38 @@ def _target_free(session: Session, target: Character) -> bool:
         .first()
     )
     return active is None or active.task_type == "IDLE"
+
+
+def partner_refuses(
+    session: Session, world_id: str, char_id: str, target_id: str,
+    settings: Any,
+) -> bool:
+    """#531 D7: completion-time consent recheck for bound actions. The
+    partner refuses when directed affection is at/below the configured
+    refusal threshold (missing row = initial affection)."""
+    if not target_id:
+        return False
+    from app.db.models import Relationship
+
+    a, b = sorted([char_id, target_id])
+    rel = (
+        session.query(Relationship)
+        .filter_by(world_id=world_id, character_a=a, character_b=b)
+        .first()
+    )
+    # fail_task settlement carries no settings; fall back to the config
+    # defaults (SocialConfig) so the reason stays comparable.
+    if settings is None:
+        from app.config.config import SocialConfig
+
+        _defaults = SocialConfig()
+        initial, threshold = (
+            _defaults.initial_affection, _defaults.refusal_threshold)
+    else:
+        initial = settings.social.initial_affection
+        threshold = settings.social.refusal_threshold
+    affection = rel.affection if rel is not None else initial
+    return float(affection) <= float(threshold)
 
 
 def target_busy_during(
@@ -589,6 +663,8 @@ def prerequisite_invalidated(
             session, target.id, task.started_at or 0, task.ends_at or 0
         ):
             return "partner_busy"
+        if partner_refuses(session, world_id, char.id, target.id, settings):
+            return "partner_refused"
         if tt == "SHARED_MEAL":
             bindings = params.get("food_bindings")
             if bindings:
@@ -649,102 +725,30 @@ def _shared_meal_bindings(
     return bindings if left == 0 else None
 
 
-# ---------- decision ----------
+# ---------- #531 feasibility scan (one planner, D1) ----------
 
-def _new_plan(
-    state: ResidentState, char: Character, activity: Optional[str],
-    grounded: Dict[str, Any], carry_attempts: int = 0,
-) -> Dict[str, Any]:
-    state.revision = int(state.revision or 0) + 1
-    return {
-        "id": f"{char.id}:plan:{state.revision}",
-        "revision": state.revision,
-        "goal_key": _GOAL_KEY.get(activity or "", "sustain"),
-        "activity": activity,
-        "grounded_params": dict(grounded or {}),
-        "next_step": None,
-        "task_id": None,
-        "status": "waiting",
-        "reason_code": None,
-        "trigger": "need",
-        "context_revision": state.revision,
-        "reconsider_on": list(_RECONSIDER_DEFAULT),
-        "attempts": int(carry_attempts),
-        "retry_at_game": None,
-        "blocked_fingerprint": None,
-        "blocked_context": None,
-        "decision_event_id": None,
-        "outcome_event_id": None,
-    }
+def _scan_feasible(
+    session: Session, world_id: str, char: Character, ts: int,
+    settings: Any, state: ResidentState,
+) -> Tuple[List[Tuple[Any, Dict[str, Any]]], Optional[str]]:
+    """The S1 feasibility scan extracted as a reusable helper (D1).
 
-
-def decide(
-    session: Session, world_id: str, char: Character, now: int,
-    settings: Any, start_at: int,
-) -> Dict[str, bool]:
-    """One resident decision. Returns {"handled", "enqueued"}; handled
-    False means the caller must keep the legacy path."""
-    if not is_eligible_resident(session, char, settings):
-        return {"handled": False, "enqueued": False}
-    from app.actions.lifecycle import enqueue_task
+    Collects every resident-feasible candidate in rank order with its
+    fully bound params; the deterministic winner (incl. shared-meal
+    preference) is derived by ``_deterministic_winner`` exactly as the
+    inline scan did before. No writes."""
     from app.actions.ranker import rank_candidates
-    from app.world.seed_world import find_path
-
-    state = get_or_create_state(session, char, now)
-    # D6: never backdate a new ordinary decision to genesis after late
-    # provisioning -- floor at the creation/decision boundary.
-    ts = max(int(start_at), min(int(char.created_at or 0), int(now)))
-    plan = dict(state.plan) if isinstance(state.plan, dict) else None
-
-    # Reconcile an in-flight plan (restart safety net; terminal hooks
-    # normally settle first).
-    if plan is not None and plan.get("task_id") is not None:
-        task = session.get(CharacterTask, plan["task_id"])
-        if task is None:
-            plan = None
-            _save_plan(state, None, ts)
-        elif task.status in _TASK_TERMINAL:
-            settle_task_outcome(session, world_id, char, task, task.status, ts, settings)
-            plan = dict(state.plan) if isinstance(state.plan, dict) else None
-        else:
-            return {"handled": True, "enqueued": True}
-
-    # Reconsider triggers (round 2): a waiting resident re-evaluates
-    # before retry_at_game when reality changed on a listed trigger
-    # (critical need, resource/access/skill change vs the wait signature).
-    current_sig = _context_signature(
-        session, world_id, char, settings, state,
-        target_id=(
-            (plan.get("grounded_params") or {}).get("target_id")
-            if plan else None
-        ),
-    )
-    if (
-        plan is not None
-        and plan.get("status") == "waiting"
-        and plan.get("retry_at_game") is not None
-        and ts < int(plan["retry_at_game"])
-        and int(now) < int(plan["retry_at_game"])
-        and not _reconsider_triggered(
-            plan, plan.get("blocked_context"), current_sig
-        )
-    ):
-        return {"handled": True, "enqueued": False}
 
     allowed = set(_BASE_CANDIDATES)
     if getattr(settings.social, "enabled", False):
         allowed |= {"SOCIALIZE", "SHARED_MEAL"}
 
+    feasible: List[Tuple[Any, Dict[str, Any]]] = []
     skip_reason: Optional[str] = None
-    chosen = None
-    chosen_params: Dict[str, Any] = {}
-    shared_choice = None
     for candidate in rank_candidates(session, world_id, char, ts, settings):
         if candidate.action_type not in allowed:
             continue
         params = dict(candidate.params or {})
-        # Access rule parity with validate_move_params (round 2): never
-        # commit a MOVE toward a destination the arrival check refuses.
         if candidate.needs_move_location_id is not None:
             dest = session.get(Location, candidate.needs_move_location_id)
             if (
@@ -810,23 +814,360 @@ def decide(
             ):
                 skip_reason = "no_food"
                 continue
-        if chosen is None:
-            chosen = candidate
-            chosen_params = params
-        if candidate.action_type == "SHARED_MEAL" and shared_choice is None:
-            shared_choice = (candidate, params)
-        # A feasible shared meal dominates plain SOCIALIZE (same partner,
-        # plus food); keep scanning past a SOCIALIZE pick for one.
-        if shared_choice is not None or chosen.action_type != "SOCIALIZE":
-            break
+        feasible.append((candidate, params))
+    return feasible, skip_reason
 
+
+def _deterministic_winner(
+    feasible: List[Tuple[Any, Dict[str, Any]]]
+) -> Optional[Tuple[Any, Dict[str, Any]]]:
+    """S1 precedence preserved: rank winner, except a feasible shared
+    meal dominates plain SOCIALIZE (same partner, plus food)."""
+    if not feasible:
+        return None
+    chosen = feasible[0]
+    if chosen[0].action_type == "SOCIALIZE" and not chosen[0].critical:
+        for entry in feasible:
+            if entry[0].action_type == "SHARED_MEAL":
+                return entry
+    return chosen
+
+
+def _descriptor_for(candidate: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+    target_id = params.get("target_id")
+    object_ids: List[int] = []
+    if candidate.action_type == "SHARED_MEAL":
+        object_ids = [
+            int(b["object_id"]) for b in (params.get("food_bindings") or [])
+        ]
+    return {
+        "candidate_id": f"{candidate.action_type}:{target_id or '-'}",
+        "intent": candidate.action_type,
+        "addressee_id": target_id,
+        "goal": _GOAL_KEY.get(candidate.action_type, "sustain"),
+        "object_ids": object_ids,
+    }
+
+
+def competing_alternatives(
+    feasible: List[Tuple[Any, Dict[str, Any]]]
+) -> List[Tuple[Any, Dict[str, Any], Dict[str, Any]]]:
+    """#531 D1: genuinely competing noncritical co-located alternatives
+    with fully bound prerequisites (WORK / SOCIALIZE / SHARED_MEAL)."""
+    out: List[Tuple[Any, Dict[str, Any], Dict[str, Any]]] = []
+    seen = set()
+    for candidate, params in feasible:
+        if candidate.critical or candidate.action_type not in _ADVICE_ACTIONS:
+            continue
+        if candidate.needs_move_location_id is not None:
+            continue
+        if candidate.action_type in ("SOCIALIZE", "SHARED_MEAL") \
+                and not params.get("target_id"):
+            continue
+        if candidate.action_type == "SHARED_MEAL" \
+                and not params.get("food_bindings"):
+            continue
+        descriptor = _descriptor_for(candidate, params)
+        key = (descriptor["intent"], descriptor["addressee_id"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((candidate, params, descriptor))
+        if len(out) >= 3:
+            break
+    return out
+
+
+def maybe_prefetch_advice(
+    session: Session, world_id: str, char: Character, task: CharacterTask,
+    now: int, settings: Any,
+) -> Optional[int]:
+    """#531 D2: during the final bounded window of a healthy resident
+    task, prefetch advice for the NEXT decision. Never waits, never
+    replaces active work, never backdates into catch-up."""
+    if not advice_enabled(settings):
+        return None
+    if not is_eligible_resident(session, char, settings):
+        return None
+    if not is_resident_task(task) or task.status != "active":
+        return None
+    if task.task_type == "MOVE" or task.ends_at is None:
+        return None
+    window = int(getattr(settings.llm, "resident_advice_window_minutes", 60))
+    remaining = int(task.ends_at) - int(now)
+    if remaining <= 0 or remaining > window:
+        return None
+    if prerequisite_invalidated(session, char, task, settings) is not None:
+        return None
+    state = session.get(ResidentState, char.id)
+    if state is None:
+        return None
+    feasible, _skip = _scan_feasible(
+        session, world_id, char, int(task.ends_at), settings, state)
+    competing = competing_alternatives(feasible)
+    if len(competing) < 2:
+        return None
+    from app.ai import gateway as ai_gateway
+    from app.ai.transports import llm_config_fingerprint
+
+    candidates = []
+    for _cand, params, descriptor in competing:
+        entry = dict(descriptor)
+        entry["params"] = dict(params)
+        candidates.append(entry)
+    eligible = _eligible_evidence_ids(session, world_id, char.id, int(now))
+    proj_hash = _projection_hash(session, world_id, char.id)
+    token_raw = json.dumps({
+        "char": char.id, "pred": task.id, "rev": int(state.revision or 0),
+        "completion": int(task.ends_at),
+        "candidates": [c["candidate_id"] for c in candidates],
+        "proj": proj_hash,
+    }, sort_keys=True)
+    token = hashlib.sha256(token_raw.encode("utf-8")).hexdigest()[:16]
+    # Fix round MINOR-5: semantic world revision bound into the contract
+    # (latest world event id at prefetch time).
+    from sqlalchemy import func as _func
+
+    _max_ev = (
+        session.query(_func.max(WorldEvent.id))
+        .filter_by(world_id=world_id)
+        .scalar()
+    )
+    semantic_revision = int(_max_ev or 0)
+    return ai_gateway.enqueue_resident_advice(
+        session, world_id, settings, char.id, int(now),
+        predecessor_task_id=int(task.id),
+        expected_completion=int(task.ends_at),
+        resident_revision=int(state.revision or 0),
+        candidates=candidates,
+        eligible_evidence_ids=eligible,
+        snapshot_token=token,
+        projection_hash=proj_hash,
+        config_id=llm_config_fingerprint(settings.llm),
+        contract_version=ADVICE_CONTRACT_VERSION,
+        semantic_world_revision=semantic_revision,
+    )
+
+
+def _expire_advice(session: Session, row: Any, reason: str) -> None:
+    """Conditional done->expired transition (exactly-once fence)."""
+    result = dict(row.result or {})
+    result["advice_state"] = "expired"
+    result["skip_reason"] = reason
+    session.execute(
+        update(type(row))
+        .where(type(row).id == row.id, type(row).status == "done")
+        .values(status="expired", result=result)
+    )
+    session.flush()
+
+
+def _consume_advice(
+    session: Session, world_id: str, char: Character, state: ResidentState,
+    settings: Any, ts: int,
+    feasible: List[Tuple[Any, Dict[str, Any]]],
+    predecessor_task: Optional[CharacterTask],
+    now: Optional[int] = None,
+    winner_critical: bool = False,
+) -> Optional[Tuple[Tuple[Any, Dict[str, Any]], int]]:
+    """#531 D5: consume matching ready advice exactly once, after full
+    revalidation. Returns ((candidate, params), request_id) or None
+    (advice expired/cancelled, deterministic replanning follows)."""
+    if predecessor_task is None or not advice_enabled(settings):
+        return None
+    from app.ai.transports import llm_config_fingerprint
+    from app.db.models import AiRequest
+
+    rows = (
+        session.query(AiRequest)
+        .filter_by(
+            world_id=world_id, character_id=char.id, task="decide",
+            status="done",
+        )
+        .order_by(AiRequest.id)
+        .all()
+    )
+    row = None
+    for cand_row in rows:
+        adv = (cand_row.context or {}).get("resident_advice") or {}
+        if adv.get("predecessor_task_id") == predecessor_task.id:
+            row = cand_row
+            break
+    if row is None:
+        return None
+    result = row.result if isinstance(row.result, dict) else {}
+    adv = (row.context or {}).get("resident_advice") or {}
+
+    def _fail(reason: str) -> None:
+        _expire_advice(session, row, reason)
+        return None
+
+    if result.get("advice_state") != "ready":
+        return _fail("not_ready")
+    # Fix round MAJOR-1: a critical deterministic winner (survival) always
+    # outranks advised noncritical candidates.
+    if winner_critical:
+        return _fail("critical_override")
+    # Fix round MAJOR-2: freshness is judged on the fresh clock `now`, and
+    # historical/catch-up decisions (ts < now) never consume advice.
+    fresh_now = int(now) if now is not None else int(ts)
+    if int(ts) < fresh_now:
+        return _fail("historical_decision")
+    if int(result.get("contract_version") or 0) != ADVICE_CONTRACT_VERSION:
+        return _fail("contract_version")
+    if result.get("config_id") != llm_config_fingerprint(settings.llm):
+        return _fail("profile_switch")
+    if int(result.get("resident_revision", -1)) != int(state.revision or 0):
+        return _fail("revision_mismatch")
+    if fresh_now > int(result.get("deadline", 0)):
+        return _fail("expired")
+    if predecessor_task.status != "completed":
+        return _fail("predecessor_not_completed")
+    try:
+        current_hash = _projection_hash(session, world_id, char.id)
+    except Exception:
+        return _fail("projection_error")
+    if current_hash != result.get("projection_hash"):
+        return _fail("stale_evidence")
+    eligible_now = {
+        int(x) for x in _eligible_evidence_ids(session, world_id, char.id, ts)
+    }
+    if any(int(x) not in eligible_now
+           for x in (result.get("ground_event_ids") or [])):
+        return _fail("stale_evidence")
+    # Exact tuple must match a currently feasible competing descriptor;
+    # params come from the server scan, never from the reply.
+    match = None
+    for candidate, params, descriptor in competing_alternatives(feasible):
+        if descriptor["candidate_id"] != result.get("candidate_id"):
+            continue
+        if (
+            descriptor["intent"] == result.get("intent")
+            and descriptor["addressee_id"] == result.get("addressee_id")
+            and descriptor["goal"] == result.get("goal")
+            and descriptor["object_ids"] == list(result.get("object_ids") or [])
+        ):
+            match = (candidate, params)
+        break
+    if match is None:
+        return _fail("candidate_no_longer_feasible")
+    # Exactly-once: conditional done->consumed transition in this txn.
+    consumed_result = {**result, "advice_state": "consumed"}
+    done = session.execute(
+        update(AiRequest)
+        .where(AiRequest.id == row.id, AiRequest.status == "done")
+        .values(status="consumed", result=consumed_result)
+    )
+    if int(done.rowcount or 0) != 1:
+        return None
+    session.flush()
+    return match, int(row.id)
+
+
+# ---------- decision ----------
+
+def _new_plan(
+    state: ResidentState, char: Character, activity: Optional[str],
+    grounded: Dict[str, Any], carry_attempts: int = 0,
+) -> Dict[str, Any]:
+    state.revision = int(state.revision or 0) + 1
+    return {
+        "id": f"{char.id}:plan:{state.revision}",
+        "revision": state.revision,
+        "goal_key": _GOAL_KEY.get(activity or "", "sustain"),
+        "activity": activity,
+        "grounded_params": dict(grounded or {}),
+        "next_step": None,
+        "task_id": None,
+        "status": "waiting",
+        "reason_code": None,
+        "trigger": "need",
+        "context_revision": state.revision,
+        "reconsider_on": list(_RECONSIDER_DEFAULT),
+        "attempts": int(carry_attempts),
+        "retry_at_game": None,
+        "blocked_fingerprint": None,
+        "blocked_context": None,
+        "decision_event_id": None,
+        "outcome_event_id": None,
+    }
+
+
+def decide(
+    session: Session, world_id: str, char: Character, now: int,
+    settings: Any, start_at: int,
+) -> Dict[str, bool]:
+    """One resident decision. Returns {"handled", "enqueued"}; handled
+    False means the caller must keep the legacy path."""
+    if not is_eligible_resident(session, char, settings):
+        return {"handled": False, "enqueued": False}
+    from app.actions.lifecycle import enqueue_task
+    from app.world.seed_world import find_path
+
+    state = get_or_create_state(session, char, now)
+    # D6: never backdate a new ordinary decision to genesis after late
+    # provisioning -- floor at the creation/decision boundary.
+    ts = max(int(start_at), min(int(char.created_at or 0), int(now)))
+    plan = dict(state.plan) if isinstance(state.plan, dict) else None
+
+    # Reconcile an in-flight plan (restart safety net; terminal hooks
+    # normally settle first).
+    if plan is not None and plan.get("task_id") is not None:
+        task = session.get(CharacterTask, plan["task_id"])
+        if task is None:
+            plan = None
+            _save_plan(state, None, ts)
+        elif task.status in _TASK_TERMINAL:
+            settle_task_outcome(session, world_id, char, task, task.status, ts, settings)
+            plan = dict(state.plan) if isinstance(state.plan, dict) else None
+        else:
+            return {"handled": True, "enqueued": True}
+
+    # Reconsider triggers (round 2): a waiting resident re-evaluates
+    # before retry_at_game when reality changed on a listed trigger
+    # (critical need, resource/access/skill change vs the wait signature).
+    current_sig = _context_signature(
+        session, world_id, char, settings, state,
+        target_id=(
+            (plan.get("grounded_params") or {}).get("target_id")
+            if plan else None
+        ),
+    )
     if (
-        shared_choice is not None
-        and chosen is not None
-        and chosen.action_type == "SOCIALIZE"
-        and not chosen.critical
+        plan is not None
+        and plan.get("status") == "waiting"
+        and plan.get("retry_at_game") is not None
+        and ts < int(plan["retry_at_game"])
+        and int(now) < int(plan["retry_at_game"])
+        and not _reconsider_triggered(
+            plan, plan.get("blocked_context"), current_sig
+        )
     ):
-        chosen, chosen_params = shared_choice
+        return {"handled": True, "enqueued": False}
+
+    # #531 D1/D2: one feasibility scan; deterministic winner first, then
+    # a matching ready advice (fully revalidated) may override it.
+    feasible, skip_reason = _scan_feasible(
+        session, world_id, char, ts, settings, state
+    )
+    winner = _deterministic_winner(feasible)
+    chosen = winner[0] if winner else None
+    chosen_params: Dict[str, Any] = dict(winner[1]) if winner else {}
+    advice_request_id: Optional[int] = None
+    advice_candidate_id: Optional[str] = None
+    predecessor_task = None
+    if plan is not None and plan.get("task_id") is not None:
+        predecessor_task = session.get(CharacterTask, plan["task_id"])
+    consumed = _consume_advice(
+        session, world_id, char, state, settings, ts, feasible,
+        predecessor_task, now=int(now),
+        winner_critical=bool(winner is not None and winner[0].critical),
+    )
+    if consumed is not None:
+        (chosen, chosen_params), advice_request_id = consumed
+        chosen_params = dict(chosen_params)
+        advice_candidate_id = _descriptor_for(chosen, chosen_params)["candidate_id"]
+
 
     # Attempts carry across plans for the same blocked activity so the
     # backoff escalates 15/30/60 instead of resetting every cycle; after
@@ -962,11 +1303,50 @@ def decide(
     task_params = dict(chosen_params)
     task_params["resident_plan_id"] = plan["id"]
     task_params["resident_revision"] = plan["revision"]
+    if advice_request_id is not None:
+        # #531 D5: task/plan linkage recorded together with consumption.
+        task_params["resident_advice_request_id"] = advice_request_id
+        task_params["resident_advice_candidate_id"] = advice_candidate_id
+        plan["advice_request_id"] = advice_request_id
+        plan["advice_candidate_id"] = advice_candidate_id
     task = enqueue_task(
         session, world_id, char, activity, "need", task_params, ts, settings
     )
     if task is None:
+        if advice_request_id is not None:
+            # Fix round MINOR-4: no task, no consumption — revert the
+            # advice to ready (retry/expire later) and undo the plan
+            # revision bump (_new_plan already incremented it).
+            from app.db.models import AiRequest
+
+            _adv_row = session.get(AiRequest, advice_request_id)
+            if _adv_row is not None and _adv_row.status == "consumed":
+                _reverted = dict(_adv_row.result or {})
+                _reverted.pop("task_id", None)
+                _reverted.pop("plan_id", None)
+                _reverted["advice_state"] = "ready"
+                session.execute(
+                    update(AiRequest)
+                    .where(
+                        AiRequest.id == advice_request_id,
+                        AiRequest.status == "consumed",
+                    )
+                    .values(status="done", result=_reverted)
+                )
+                session.flush()
+            state.revision = int(plan["revision"]) - 1
         return {"handled": True, "enqueued": False}
+    if advice_request_id is not None:
+        from app.db.models import AiRequest
+
+        _adv_row = session.get(AiRequest, advice_request_id)
+        if _adv_row is not None and isinstance(_adv_row.result, dict):
+            _adv_row.result = {
+                **_adv_row.result,
+                "task_id": task.id,
+                "plan_id": plan["id"],
+            }
+            session.flush()
     plan["status"] = "running"
     plan["next_step"] = activity
     plan["task_id"] = task.id
