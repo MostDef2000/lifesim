@@ -23,8 +23,12 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.ai import gateway as ai_gateway
-from app.ai.prompts import build_decision_prompt, build_dialogue_prompt
-from app.ai.schemas import validate_response
+from app.ai.prompts import (
+    build_decision_prompt,
+    build_dialogue_prompt,
+    build_resident_advice_prompt,
+)
+from app.ai.schemas import validate_resident_advice, validate_response
 from app.ai.transports import LlmTransport, build_transport
 from app.db.models import AiRequest, Character, CharacterTask, DialogueTurn
 from app.events.events import EventType, log_event
@@ -41,6 +45,72 @@ def _is_planning(req: AiRequest) -> bool:
     """A planning row is a ``decide`` row carrying the persisted marker;
     every other row stays on the legacy drain."""
     return bool((req.context or {}).get("planning"))
+
+
+def _is_resident_advice(req: AiRequest) -> bool:
+    """#531 D4: versioned resident discriminator inside the planning row."""
+    return bool((req.context or {}).get("resident_advice"))
+
+
+def _projection_hash(session: Session, world_id: str, character_id: str) -> str:
+    import hashlib
+
+    from app.social.knowledge import projection_fingerprint
+
+    fp = projection_fingerprint(session, world_id, character_id, character_id)
+    return hashlib.sha256(repr(fp).encode("utf-8")).hexdigest()[:16]
+
+
+def _expire_stale_resident_advice(session: Session, world_id: str,
+                                  game_timestamp: int) -> int:
+    """#531 D6: fresh-clock expiry before claim — advice past its deadline
+    is failed terminally and never reaches inference."""
+    rows = (
+        session.query(AiRequest)
+        .filter(
+            AiRequest.world_id == world_id,
+            AiRequest.task == "decide",
+            AiRequest.status.in_(["pending", "claimed", "done"]),
+        )
+        .all()
+    )
+    expired = 0
+    for row in rows:
+        if not _is_resident_advice(row):
+            continue
+        adv = (row.context or {}).get("resident_advice") or {}
+        deadline = adv.get("deadline")
+        if deadline is None or int(deadline) >= int(game_timestamp):
+            continue
+        if row.status == "done":
+            # Fix round MINOR-4: ready advice never consumed past its
+            # deadline expires terminally (counted in metrics).
+            result = dict(row.result or {})
+            result["advice_state"] = "expired"
+            result["skip_reason"] = "expired"
+            done = session.execute(
+                update(AiRequest)
+                .where(
+                    AiRequest.id == row.id,
+                    AiRequest.status == "done",
+                )
+                .values(status="expired", result=result,
+                        processed_at=int(game_timestamp))
+            )
+        else:
+            done = session.execute(
+                update(AiRequest)
+                .where(
+                    AiRequest.id == row.id,
+                    AiRequest.status == row.status,
+                )
+                .values(status="failed", error="advice expired",
+                        processed_at=int(game_timestamp))
+            )
+        expired += done.rowcount or 0
+    if expired:
+        session.commit()
+    return expired
 
 
 def _counts_today(session: Session, world_id: str, day_start: int) -> Dict:
@@ -117,6 +187,13 @@ _SCHEMA_HINTS = {
 
 def _build_prompt(session: Session, world_id: str, settings, req: AiRequest
                   ) -> Dict:
+    if req.task == "decide" and _is_resident_advice(req):
+        # #531 D3: resident-specific bounded builder — never the legacy
+        # free-form reason prompt, never available_actions overwrite.
+        return build_resident_advice_prompt(
+            session, world_id, req.character_id, settings,
+            req.context.get("resident_advice") or {},
+            now=req.game_timestamp)
     if req.task == "decide":
         bundle = build_decision_prompt(
             session, world_id, req.character_id, settings,
@@ -380,6 +457,10 @@ def _claim_planning_request(
             .order_by(AiRequest.id)
             .all()
         )
+        # Fix round MAJOR-3: priority first (critical < interactive <
+        # background), FIFO by id within a priority.
+        _rank = ai_gateway.PRIORITY_RANK
+        rows.sort(key=lambda r: (_rank.get(r.priority, 2), r.id))
         candidate = next((r for r in rows if _is_planning(r)), None)
         if candidate is None:
             return None
@@ -424,6 +505,10 @@ def _tier0_decision(session: Session, world_id: str, settings,
     ranker and ZERO transport calls."""
     if req.task != "decide":
         return None
+    if _is_resident_advice(req):
+        # #531 D1: resident advice is only for genuinely competing
+        # noncritical goals — Tier 0 never resolves it deterministically.
+        return None
     character = session.query(Character).filter_by(
         world_id=world_id, id=req.character_id).first()
     if character is None:
@@ -456,7 +541,8 @@ def _infer_planning(session: Session, world_id: str, settings,
 
     prompt_bundle = _build_prompt(session, world_id, settings, req)
     prompt = prompt_bundle["prompt"]
-    schema_hint = _SCHEMA_HINTS["decide"]
+    resident = _is_resident_advice(req)
+    schema_hint = "resident_advice" if resident else _SCHEMA_HINTS["decide"]
     # End the read transaction before the blocking transport call.
     session.rollback()
 
@@ -467,8 +553,12 @@ def _infer_planning(session: Session, world_id: str, settings,
         except Exception as exc:  # transport failure -> retry -> failed
             error = f"transport error: {exc}"
             continue
-        ok, data, error = validate_response(
-            "decide", raw, prompt_bundle, settings.llm.min_confidence)
+        if resident:
+            ok, data, error = validate_resident_advice(
+                raw, prompt_bundle, settings.llm.min_confidence)
+        else:
+            ok, data, error = validate_response(
+                "decide", raw, prompt_bundle, settings.llm.min_confidence)
         if ok:
             break
         data = None
@@ -515,9 +605,46 @@ def _finalize_planning(
             )
             current_epoch = None if presence is None else int(presence.epoch)
             stale_epoch = current_epoch != epoch_snapshot
+            # #531 D3/D5/D6: resident advice is revalidated at finalization
+            # (fresh clock deadline, profile fingerprint, evidence
+            # projection) and stored — never executed by the worker.
+            resident = _is_resident_advice(req)
+            if resident and data is not None and not stale_epoch:
+                adv = (req.context or {}).get("resident_advice") or {}
+                from app.ai.transports import llm_config_fingerprint
+
+                if int(game_timestamp) > int(adv.get("deadline", 0)):
+                    data, error = None, "advice expired"
+                elif adv.get("config_id") != llm_config_fingerprint(
+                        settings.llm):
+                    data, error = None, "profile switched"
+                else:
+                    try:
+                        current_hash = _projection_hash(
+                            session, world_id, req.character_id)
+                    except Exception:
+                        current_hash = None
+                    if current_hash != adv.get("projection_hash"):
+                        data, error = None, "stale evidence"
             values: Dict = {"processed_at": game_timestamp}
             if stale_epoch:
                 values.update(status="failed", error="stale authority epoch")
+            elif data is not None and resident:
+                adv = (req.context or {}).get("resident_advice") or {}
+                stored = {
+                    **data,
+                    "advice_state": "ready",
+                    "contract_version": adv.get("contract_version", 1),
+                    "config_id": adv.get("config_id"),
+                    "snapshot_token": adv.get("snapshot_token"),
+                    "predecessor_task_id": adv.get("predecessor_task_id"),
+                    "resident_revision": adv.get("resident_revision"),
+                    "expected_completion": adv.get("expected_completion"),
+                    "deadline": adv.get("deadline"),
+                    "projection_hash": adv.get("projection_hash"),
+                    "applied": False,
+                }
+                values.update(status="done", result=stored, error=None)
             elif data is not None:
                 values.update(status="done", result=data, error=None)
             else:
@@ -539,8 +666,13 @@ def _finalize_planning(
                     .filter_by(id=request_id)
                     .one()
                 )
-                applied = _apply_decision(session, world_id, req, settings)
-                req.result = {**data, "applied": bool(applied)}
+                if resident:
+                    # #531 D4: the worker persists advice; S1 consumes it.
+                    # Never execute resident tasks here.
+                    pass
+                else:
+                    applied = _apply_decision(session, world_id, req, settings)
+                    req.result = {**data, "applied": bool(applied)}
     session.commit()
 
 
@@ -566,6 +698,8 @@ def run_planning_phase(
     # Startup sweep (M01-R1): an abandoned claim is released before the
     # claim loop; a fresh claim is never stolen.
     _reap_stale_claims(session, world_id, game_timestamp)
+    # #531 D6: fresh-clock expiry of resident advice before any claim.
+    _expire_stale_resident_advice(session, world_id, game_timestamp)
 
     while True:
         claimed = _claim_planning_request(session, world_id, game_timestamp)

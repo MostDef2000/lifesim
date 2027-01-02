@@ -162,6 +162,177 @@ def enqueue_decide(
     )
 
 
+# #531 D6/D8: resident-advice admission + diagnostics. In-memory skip
+# counters and queue high-water complement the durable AiRequest rows
+# (metrics are computed from rows; skips that never became rows live here).
+_ADVICE_SKIPS: Dict[str, int] = {}
+_ADVICE_HIGH_WATER = {"value": 0}
+
+
+def _record_advice_skip(reason: str) -> None:
+    _ADVICE_SKIPS[reason] = _ADVICE_SKIPS.get(reason, 0) + 1
+
+
+def reset_resident_advice_instrumentation() -> None:
+    """Fix round MINOR-7: reset-safe in-process instrumentation (tests
+    call this per fixture so counters/high-water are deterministic)."""
+    _ADVICE_SKIPS.clear()
+    _ADVICE_HIGH_WATER["value"] = 0
+
+
+def _is_resident_advice_row(row) -> bool:
+    return bool(((row.context or {}).get("resident_advice")))
+
+
+def _advice_queue_depth(session: Session, world_id: str) -> int:
+    rows = (
+        session.query(AiRequest)
+        .filter(
+            AiRequest.world_id == world_id,
+            AiRequest.task == "decide",
+            AiRequest.status.in_(["pending", "claimed"]),
+        )
+        .all()
+    )
+    return sum(1 for r in rows if _is_resident_advice_row(r))
+
+
+def enqueue_resident_advice(
+    session: Session,
+    world_id: str,
+    settings,
+    character_id: str,
+    game_timestamp: int,
+    *,
+    predecessor_task_id: int,
+    expected_completion: int,
+    resident_revision: int,
+    candidates: list,
+    eligible_evidence_ids: list,
+    snapshot_token: str,
+    projection_hash: str,
+    config_id: str,
+    contract_version: int = 1,
+    semantic_world_revision: int = 0,
+) -> Optional[int]:
+    """#531 D2/D4/D6: bounded admission for one prefetched advice request.
+
+    Reuses the #401 planning caps (one per day + one per rolling 360 game
+    minutes per character, every status counts) and the planning marker;
+    adds a versioned resident discriminator, semantic dedupe on the
+    predecessor task, and a bounded pending queue. Returns the request id
+    or None (skip reason recorded for metrics)."""
+    if not settings.llm.enabled or not getattr(
+            settings.llm, "resident_advice_enabled", False):
+        _record_advice_skip("disabled")
+        return None
+    # Fix round (flag mismatch): the planning consumer only drains when
+    # presence authority is ON; refuse enqueue instead of stranding rows
+    # that would never be drained or expired.
+    from app.actions import arbiter
+
+    if not arbiter.flag_enabled(settings):
+        _record_advice_skip("planning_disabled")
+        return None
+    if _planning_capped(session, world_id, character_id, game_timestamp):
+        _record_advice_skip("cap")
+        return None
+    # Semantic dedupe: one outstanding/ready advice per predecessor task.
+    existing = (
+        session.query(AiRequest)
+        .filter(
+            AiRequest.world_id == world_id,
+            AiRequest.character_id == character_id,
+            AiRequest.task == "decide",
+            AiRequest.status.in_(["pending", "claimed", "done"]),
+        )
+        .all()
+    )
+    for row in existing:
+        adv = (row.context or {}).get("resident_advice") or {}
+        if adv.get("predecessor_task_id") == predecessor_task_id:
+            _record_advice_skip("duplicate")
+            return None
+    max_pending = int(getattr(settings.llm, "resident_advice_max_pending", 16))
+    if _advice_queue_depth(session, world_id) >= max_pending:
+        _record_advice_skip("queue_full")
+        return None
+    grace = int(getattr(settings.llm, "resident_advice_grace_minutes", 120))
+    request_id = enqueue(
+        session, world_id, character_id, "decide",
+        {
+            "event_id": int(predecessor_task_id),
+            "event_type": "RESIDENT_ADVICE",
+            "planning": _planning_marker(),
+            "resident_advice": {
+                "contract_version": int(contract_version),
+                "predecessor_task_id": int(predecessor_task_id),
+                "expected_completion": int(expected_completion),
+                "deadline": int(expected_completion) + grace,
+                "resident_revision": int(resident_revision),
+                "candidates": candidates,
+                "eligible_evidence_ids": [int(x) for x in eligible_evidence_ids],
+                "snapshot_token": snapshot_token,
+                "projection_hash": projection_hash,
+                "config_id": config_id,
+                "semantic_world_revision": int(semantic_world_revision),
+            },
+        },
+        "background", game_timestamp,
+    )
+    session.info[_PLANNING_PENDING_INFO] = True
+    depth = _advice_queue_depth(session, world_id)
+    if depth > _ADVICE_HIGH_WATER["value"]:
+        _ADVICE_HIGH_WATER["value"] = depth
+    return request_id
+
+
+def resident_advice_metrics(session: Session, world_id: str) -> Dict[str, Any]:
+    """#531 D8 diagnostics: queue depth/high-water, calls, skips by
+    reason, expired/consumed counts and game-minute latency — computed
+    from durable AiRequest rows (works with 0 or >0 players online)."""
+    rows = (
+        session.query(AiRequest)
+        .filter(AiRequest.world_id == world_id, AiRequest.task == "decide")
+        .all()
+    )
+    rows = [r for r in rows if _is_resident_advice_row(r)]
+    by_status: Dict[str, int] = {}
+    skips: Dict[str, int] = dict(_ADVICE_SKIPS)
+    latencies = []
+    for r in rows:
+        by_status[r.status] = by_status.get(r.status, 0) + 1
+        if r.processed_at is not None and r.created_at is not None:
+            latencies.append(int(r.processed_at) - int(r.created_at))
+        result = r.result if isinstance(r.result, dict) else {}
+        reason = result.get("skip_reason") or r.error
+        if r.status in ("failed", "expired") and reason:
+            key = str(reason).split(":")[0].strip() or "failed"
+            skips[key] = skips.get(key, 0) + 1
+    depth = by_status.get("pending", 0) + by_status.get("claimed", 0)
+    if depth > _ADVICE_HIGH_WATER["value"]:
+        _ADVICE_HIGH_WATER["value"] = depth
+    # Fix round MINOR-7: clock-expired pending/claimed rows are failed
+    # with error "advice expired" by the worker sweep; count them as
+    # expired alongside status="expired" rows.
+    clock_expired = sum(
+        1 for r in rows
+        if r.status == "failed" and (r.error or "") == "advice expired"
+    )
+    return {
+        "queue_depth": depth,
+        "queue_high_water": _ADVICE_HIGH_WATER["value"],
+        "calls": len(rows),
+        "by_status": by_status,
+        "consumed": by_status.get("consumed", 0),
+        "expired": by_status.get("expired", 0) + clock_expired,
+        "skips_by_reason": skips,
+        "latency_game_minutes_avg": (
+            (sum(latencies) / len(latencies)) if latencies else 0.0),
+        "latency_game_minutes_max": max(latencies) if latencies else 0,
+    }
+
+
 def enqueue_classify(session, world_id, settings, character_id, event_id,
                      event_type, game_timestamp) -> Optional[int]:
     if not settings.llm.enabled:

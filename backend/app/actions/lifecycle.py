@@ -1133,6 +1133,11 @@ def complete_task(
                 session, target_char.id,
                 task.started_at or 0, task.ends_at or 0,
             )
+            # #531 D7: completion-time consent recheck for bound actions.
+            or resident_planner.partner_refuses(
+                session, world_id, character.id,
+                target_char.id if target_char else None, settings,
+            )
         ):
             fail_task(session, world_id, character, task, game_timestamp,
                       "цель недоступна")
@@ -1357,6 +1362,10 @@ def complete_task(
                 or resident_planner.target_busy_during(
                     session, target_char.id,
                     task.started_at or 0, task.ends_at or 0,
+                )
+                # #531 D7: completion-time consent recheck for bound actions.
+                or resident_planner.partner_refuses(
+                    session, world_id, character.id, target_char.id, settings,
                 )
             ):
                 fail_task(session, world_id, character, task, game_timestamp,
@@ -1716,7 +1725,9 @@ def fail_task(
     log_event(
         session, world_id, game_timestamp, EventType.TASK_FAILED,
         actor_id=character.id,
-        payload={"task_type": task.task_type, "reason": reason}
+        # #531 D7: link the actual failure event directly to settlement.
+        payload={"task_type": task.task_type, "task_id": task.id,
+                 "reason": reason}
     )
     session.flush()
     # #529: a failed resident task settles its plan as refused/waiting.
@@ -2755,6 +2766,16 @@ def _advance_character(
             if not present and active_task.ends_at - active_task.started_at > max_dur:
                 fail_task(session, world_id, char, active_task, now, "время вышло")
                 continue
+
+            # #531 D2: healthy resident task in its final window prefetches
+            # advice for the NEXT decision (never waits, never replaces).
+            try:
+                resident_planner.maybe_prefetch_advice(
+                    session, world_id, char, active_task, now, settings
+                )
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "resident advice prefetch failed", exc_info=True)
 
             # Still in progress and healthy — done for this character
             return

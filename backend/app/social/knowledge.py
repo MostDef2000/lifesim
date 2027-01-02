@@ -721,7 +721,8 @@ def projection_fingerprint(session: Session, world_id, knower_id,
 
 
 def project_knowledge(session: Session, world_id, knower_id, audience_id,
-                      purpose="dialogue", now=0, limit=5) -> list:
+                      purpose="dialogue", now=0, limit=5,
+                      include_event_ids=False) -> list:
     """#530 D6: the single fail-closed projection before inference.
 
     Only the knower's own active, allowlisted predicates project, and
@@ -756,10 +757,13 @@ def project_knowledge(session: Session, world_id, knower_id, audience_id,
             "source_kinds": set(),
             "verified_roots": set(),
             "telling_roots": set(),
+            "event_ids": set(),
             "confidence": 0.0,
         })
         entry["source_kinds"].add(row.source_kind)
         entry["confidence"] = max(entry["confidence"], float(row.confidence))
+        if row.root_event_id is not None:
+            entry["event_ids"].add(int(row.root_event_id))
         if row.predicate == PREDICATE_HELPED_UNLOAD:
             if row.source_kind in (SOURCE_PARTICIPATION, SOURCE_OBSERVATION):
                 entry["verified_roots"].add(row.root_event_id)
@@ -776,7 +780,7 @@ def project_knowledge(session: Session, world_id, knower_id, audience_id,
             )
         else:
             text = f"{subject_id}:predict_deliver active"
-        summaries.append({
+        _summary = {
             "subject_id": subject_id,
             "predicate": predicate,
             "source_kinds": sorted(entry["source_kinds"]),
@@ -784,7 +788,13 @@ def project_knowledge(session: Session, world_id, knower_id, audience_id,
             "telling_root_count": telling,
             "confidence": entry["confidence"],
             "summary": text,
-        })
+        }
+        # #531 D3: planning-only opt-in — bounded authorized evidence IDs
+        # for the resident-advice contract. Default off keeps every
+        # existing projection byte-identical (no fingerprint/raw exposure).
+        if include_event_ids:
+            _summary["event_ids"] = sorted(entry["event_ids"])[:5]
+        summaries.append(_summary)
         if len(summaries) >= max(1, int(limit)):
             break
     return summaries

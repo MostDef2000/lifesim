@@ -104,6 +104,80 @@ def _validate_dialogue(data: Dict) -> Tuple[bool, Optional[Dict], str]:
     }, ""
 
 
+RESIDENT_ADVICE_KEYS = frozenset({
+    "candidate_id", "intent", "addressee_id", "goal",
+    "object_ids", "ground_event_ids", "confidence",
+})
+
+
+def validate_resident_advice(
+    raw: str,
+    context: Dict[str, Any],
+    min_confidence: float,
+) -> Tuple[bool, Optional[Dict], str]:
+    """#531 D3: strict bounded contract. Rejects unknown fields, wrong
+    types, invented IDs, mismatched tuples, invalid confidence and
+    oversized replies. Quantities come only from server descriptors."""
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return False, None, "invalid JSON"
+    if not isinstance(data, dict):
+        return False, None, "response is not a JSON object"
+    if len(raw) > 4096:
+        return False, None, "response oversized"
+    if set(data.keys()) != set(RESIDENT_ADVICE_KEYS):
+        return False, None, "resident advice fields mismatch"
+    # Fix round MINOR-5: the bounded contract input must carry the
+    # semantic world revision + own aspiration/goal codes.
+    if not isinstance(context.get("semantic_world_revision"), int) \
+            or isinstance(context.get("semantic_world_revision"), bool):
+        return False, None, "semantic_world_revision missing from contract"
+    if "goal_codes" not in context or "aspiration_key" not in context:
+        return False, None, "aspiration/goal codes missing from contract"
+    candidate_id = data.get("candidate_id")
+    if not isinstance(candidate_id, str) or not candidate_id:
+        return False, None, "candidate_id must be a non-empty string"
+    descriptors = context.get("resident_candidates") or []
+    descriptor = next(
+        (c for c in descriptors if c.get("candidate_id") == candidate_id),
+        None)
+    if descriptor is None:
+        return False, None, "candidate_id not in grounded candidates"
+    if data.get("intent") != descriptor.get("intent"):
+        return False, None, "intent does not match candidate"
+    if data.get("addressee_id") != descriptor.get("addressee_id"):
+        return False, None, "addressee_id does not match candidate"
+    if data.get("goal") != descriptor.get("goal"):
+        return False, None, "goal does not match candidate"
+    object_ids = data.get("object_ids")
+    if (not isinstance(object_ids, list)
+            or any(isinstance(x, bool) or not isinstance(x, int)
+                   for x in object_ids)
+            or object_ids != list(descriptor.get("object_ids") or [])):
+        return False, None, "object_ids do not match candidate"
+    ground = data.get("ground_event_ids")
+    if (not isinstance(ground, list) or len(ground) > 5
+            or any(isinstance(x, bool) or not isinstance(x, int)
+                   for x in ground)):
+        return False, None, "ground_event_ids invalid"
+    eligible = {int(x) for x in (context.get("eligible_evidence_ids") or [])}
+    if any(int(x) not in eligible for x in ground):
+        return False, None, "ground_event_ids not eligible"
+    ok, err = _confidence_ok(data, min_confidence)
+    if not ok:
+        return False, None, err
+    return True, {
+        "candidate_id": candidate_id,
+        "intent": data["intent"],
+        "addressee_id": data["addressee_id"],
+        "goal": data["goal"],
+        "object_ids": list(object_ids),
+        "ground_event_ids": [int(x) for x in ground],
+        "confidence": float(data["confidence"]),
+    }, ""
+
+
 def target_is_valid_character(session, world_id: str,
                               character_id: Optional[str]) -> bool:
     if not character_id:
